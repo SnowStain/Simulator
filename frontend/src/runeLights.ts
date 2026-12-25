@@ -7,6 +7,7 @@ export interface RuneLightTarget {
 }
 export interface RuneLightState {
   status:string;
+  mode?:string;
   active_until?:number;
   activated_arms?:number[];
   lit?:number[];
@@ -23,11 +24,14 @@ export function runeActive(state:RuneLightState,time:number){
 export function runeArmLight(state:RuneLightState,arm:number,time:number):RuneArmLight {
   if(runeActive(state,time))return 'active';
   const target=state.targets?.find(t=>t.arm===arm);
+  // When the next pair immediately reuses the last arm, its new cue wins.
+  if(state.mode==='large'&&state.status==='activating'&&(target?.lit||state.lit?.includes(arm)))return 'target';
   const at=target?.last_hit_at;
   if(at!==undefined&&at!==null&&time>=at&&time-at<RUNE_IMPACT_SECONDS)
     return target?.last_hit_valid?'hit':'impact';
   if(state.status!=='activating')return 'off';
   if(target?.lit||state.lit?.includes(arm))return 'target';
-  if(target?.hit||state.activated_arms?.includes(arm))return 'hit';
+  // Large pairs may reuse an arm. Past groups must not light stale targets.
+  if(state.mode!=='large'&&(target?.hit||state.activated_arms?.includes(arm)))return 'hit';
   return 'off';
 }

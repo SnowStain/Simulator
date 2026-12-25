@@ -287,6 +287,10 @@ fn drone_impact_experience_is_shared_with_living_infantry() {
     d.vz = -3.0 * plate.normal[2];
     let before = m.outposts["blue"].hp;
     m.drone_strikes();
+    assert_eq!(m.outposts["blue"].hp, before);
+    let d = &mut m.robots[i].drones[0];
+    d.ready_at_outpost("blue", [d.x, d.y, d.z]);
+    m.drone_strikes();
     assert_eq!(before - m.outposts["blue"].hp, 200.0);
     assert_eq!(red_xp(&m), (200.0, 200.0));
 }

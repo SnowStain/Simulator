@@ -6,7 +6,7 @@ export function EntryControls({robot,stage,check,paused,connection,report}:{
   robot:Robot;season:Season;check:Prematch;stage:'self_check'|'countdown';paused:boolean;connection:DriverConnection;report:(e:Error)=>void;
 }){
   if(stage==='countdown')return <div className="drive-countdown-rule" role="status">
-    {check.outside?<strong style={{color:'#ff7373'}}>{robot.slot} 号超出己方基地 5 米范围，开赛红牌生效</strong>:
+    {robot.role==='aerial'?'指挥席就绪 · 开赛后 M 切换地图，J 指挥哨兵，I 选目标，L 开舱':check.outside?<strong style={{color:'#ff7373'}}>{robot.slot} 号超出己方基地 5 米范围，开赛红牌生效</strong>:
       '可自由驾驶 · 距己方基地超过 5 米判红牌'}
   </div>;
   return <SelfCheck robot={robot} check={check} connection={connection} paused={paused} report={report}/>;

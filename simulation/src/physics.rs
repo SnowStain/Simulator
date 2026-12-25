@@ -1368,7 +1368,11 @@ impl PhysicsWorld {
                         * 0.5
                         * (1.0 + n(d, "jump_thrust_gain") * self.jump_strength[i])
                         * if climbing { 0.55 } else { 1.0 };
-                    self.leg_cmd[i] = leg_max;
+                    // Preserve the 305's 105 mm push stroke from its standing setpoint.
+                    // Full extension is still available for climbing and landing.
+                    self.leg_cmd[i] = if r.model_slot == Some(305) && !climbing {
+                        (n(d, "leg_nominal_m") + 0.105).min(leg_max)
+                    } else { leg_max };
                     // A step climb keeps the legs long through the carry: tucking them at the end
                     // of the stroke dropped the hull onto the step face, where it balanced out of
                     // reach of the drive and no further climb could start.
@@ -2378,7 +2382,7 @@ impl PhysicsWorld {
         let disc = n(&d, "rotor_count") * std::f64::consts::PI * n(&d, "rotor_radius_m").powi(2);
         for k in 0..r.drones.len() {
             let handle = self.drone_bodies[i][k];
-            let dr = r.drones[k].clone();
+            let dr = &r.drones[k];
             let cmd = &action.rpc["drones"][(k + 1).to_string()];
             let body = &mut self.bodies[handle];
             body.reset_forces(true);
@@ -2390,10 +2394,18 @@ impl PhysicsWorld {
                     body.set_body_type(RigidBodyType::KinematicPositionBased, true);
                     body.set_next_kinematic_translation(vector![dr.dock[0], dr.dock[1], dr.dock[2]]);
                     body.set_linvel(Vector::zeros(), true);
-                    if usable && (cmd["launch"] == true || cmd.get("move").is_some() || cmd.get("goto").is_some()) {
+                    if dr.charge_until > 0.0 && r.alive && !r.red_card {
+                        let capacity = n(&d, "battery_wh");
+                        let remaining = (dr.charge_until - now + PHYSICS_DT).max(PHYSICS_DT);
+                        if dr.charge_until <= now + 1e-8 {
+                            r.drones[k].battery_wh = capacity;
+                            r.drones[k].charge_until = 0.;
+                        } else {
+                            r.drones[k].battery_wh = dr.battery_wh + (capacity - dr.battery_wh) * PHYSICS_DT / remaining;
+                        }
+                    } else if usable && (cmd["launch"] == true || cmd.get("move").is_some() || cmd.get("goto").is_some()) {
                         body.set_body_type(RigidBodyType::Dynamic, true);
                         r.drones[k].state = "flying".into();
-                        r.drones[k].launch_until = now + 0.6;
                     }
                     r.drones[k].power_w = 0.0;
                     continue;
@@ -2410,14 +2422,25 @@ impl PhysicsWorld {
                         continue;
                     }
                     r.drones[k].state = "flying".into();
-                    r.drones[k].launch_until = now + 0.4;
                 }
                 _ => {
+                    if usable && dr.approach.is_some() {
+                        let drone = &mut r.drones[k];
+                        let point = drone.guided_return(now).unwrap();
+                        body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+                        body.set_next_kinematic_translation(Vector::from(point));
+                        drone.quaternion = [0.,0.,0.,1.];
+                        let hover = (mass*9.81).powf(1.5)/(2.0*1.225*disc).sqrt()/n(&d,"hover_efficiency") + n(&d,"avionics_w");
+                        drone.power_w = hover;
+                        drone.battery_wh = (drone.battery_wh - hover*PHYSICS_DT/3600.).max(0.);
+                        continue;
+                    }
                     if body.body_type() != RigidBodyType::Dynamic {
                         body.set_body_type(RigidBodyType::Dynamic, true);
                     }
                 }
             }
+            let dr = &r.drones[k];
             if !usable {
                 r.drones[k].state = if dr.integrity <= 1e-9 { "disabled".into() } else { "down".into() };
                 r.drones[k].power_w = 0.0;
@@ -2425,29 +2448,14 @@ impl PhysicsWorld {
             }
             let ground = field_height(arena, p.x, p.y, true);
             let ceiling = 2.35;
-            let dock = vector![dr.dock[0], dr.dock[1], dr.dock[2]];
             let mut wanted = Vector::zeros();
             if now < dr.launch_until {
-                wanted.z = climb;
+                wanted.z = (ceiling-0.1-p.z)/(dr.launch_until-now).max(PHYSICS_DT);
             } else if cmd["land"] == true {
                 wanted = vector![0.0, 0.0, -0.6];
                 if p.z - ground < radius + 0.04 && v.norm() < 0.3 {
                     r.drones[k].state = "down".into();
                     continue;
-                }
-            } else if cmd["dock"] == true {
-                let above = dock + vector![0.0, 0.0, 0.3];
-                let flat = vector![dock.x - p.x, dock.y - p.y, 0.0];
-                if flat.norm() > 0.08 {
-                    wanted = (above - p) * 2.0;
-                } else {
-                    wanted = (dock - p) * 1.5;
-                    if (dock - p).norm() < 0.05 && v.norm() < 0.4 {
-                        r.drones[k].state = "docked".into();
-                        body.set_body_type(RigidBodyType::KinematicPositionBased, true);
-                        body.set_next_kinematic_translation(dock);
-                        continue;
-                    }
                 }
             } else if let Some(g) = cmd["goto"].as_array().filter(|g| g.len() == 3) {
                 let target = vector![g[0].as_f64().unwrap_or(p.x), g[1].as_f64().unwrap_or(p.y), g[2].as_f64().unwrap_or(p.z)];

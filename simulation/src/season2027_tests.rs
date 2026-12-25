@@ -343,8 +343,7 @@ fn an_aerial_robot_strike_damages_enemy_outpost_armor_and_wears_its_guard() {
     let n = plate.normal;
     let start = [plate.center[0] + n[0] * 0.5, plate.center[1] + n[1] * 0.5, plate.center[2]];
     let speed = 3.0;
-    m.robots[a].drones[0].state = "flying".into();
-    m.robots[a].drones[0].launch_until = 0.0;
+    m.robots[a].drones[0].ready_at_outpost("red", start);
     m.physics.as_mut().unwrap().place_drone(a, 0, start, [-n[0] * speed, -n[1] * speed, 0.0]);
     let before = m.outposts["red"].hp;
     let mut struck = false;
@@ -984,8 +983,7 @@ fn drones_pushed_into_a_spinning_outpost_stay_outside_its_armor_and_tower() {
     let plate = Engine::structure_plates_2027(&m.outposts["red"], true)[1];
     let n = plate.normal;
     let start = [plate.center[0] + n[0] * 0.4, plate.center[1] + n[1] * 0.4, plate.center[2]];
-    m.robots[a].drones[0].state = "flying".into();
-    m.robots[a].drones[0].launch_until = 0.0;
+    m.robots[a].drones[0].ready_at_outpost("red", start);
     m.physics.as_mut().unwrap().place_drone(a, 0, start, [-n[0] * 0.8, -n[1] * 0.8, 0.0]);
     let mut contacts = 0;
     for tick in 0..150 {

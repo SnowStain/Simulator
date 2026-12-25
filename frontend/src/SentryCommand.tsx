@@ -3,7 +3,7 @@ import {Radio,X} from 'lucide-react';
 import type {Frame,MatchEvent,Robot,TeamId} from './types';
 import {MiniMap} from './broadcast';
 import {POSTURE_NAMES,PostureChoices} from './pilot';
-import {ammoLimit,ammoPrices,type AmmoEconomy} from './pilotHud';
+import {ammoLimit,ammoPrices,disengageWait,type AmmoEconomy} from './pilotHud';
 import {logisticsOf} from './logistics';
 import {commandFee,makeOrder,mapPoint,orderReceipt,postOrder,quoteOrder,type SentryAction,type SentryOrder,type SentrySetup} from './sentryOrders';
 import './sentryCommand.css';
@@ -33,13 +33,13 @@ export function SentrySettings({value,disabled,onChange}:{value:SentrySetup;disa
   </section>;
 }
 
-type ComposeProps={frame:Frame;robot:Robot;economy:Record<string,AmmoEconomy>|null;paused:boolean;waiting:boolean;
+type ComposeProps={destination?:[number,number];frame:Frame;robot:Robot;economy:Record<string,AmmoEconomy>|null;paused:boolean;waiting:boolean;
   send:(action:SentryAction,description:string)=>void};
-export function SentryForm({frame,robot,economy,paused,waiting,send}:ComposeProps){
-  const [page,setPage]=useState<Page>(robot.alive?'标记':'复活');
-  const [point,setPoint]=useState<[string,string]>(['','']);
+export function SentryForm({frame,robot,economy,paused,waiting,send,destination}:ComposeProps){
+  const [page,setPage]=useState<Page>(destination||robot.alive?'标记':'复活');
+  const [point,setPoint]=useState<[string,string]>(destination?[String(destination[0]),String(destination[1])]:['','']);
   const [remote,setRemote]=useState(false),[batches,setBatches]=useState('1');
-  const [instant,setInstant]=useState(false);
+  const [instant,setInstant]=useState(!robot.sentry_manual_confirmation);
   const [stance,setStance]=useState<Extract<SentryAction,{posture:string}>>();
   const mode=robot.sentry_mode??'automatic',team=frame.teams[robot.team];
   const prices=ammoPrices(economy,'2027','17mm'),price=remote?prices.remote:prices.local;
@@ -55,15 +55,22 @@ export function SentryForm({frame,robot,economy,paused,waiting,send}:ComposeProp
   const title=page==='购弹'?`${remote?'远程':'本地'}购弹 ${Number(batches)*price.batch} 发`
     :page==='复活'?(instant?'立即复活':'确认复活')
     :page==='姿态'&&stance?`${stance.posture_enhanced?'强化':''}${POSTURE_NAMES[stance.posture]}姿态`
-    :page==='标记'?'转发标记':'远程回血';
+    :page==='标记'?'前往标记点':'远程回血';
   const marked=robot.commander_marker;
+  const wait=disengageWait(frame,robot);
+  const delivery=(due:number)=>Math.max(0,due-frame.time).toFixed(1)+' 秒';
   return <>
     <div className="sentry-summary">
       <b>{mode==='automatic'?'自动':'半自动'} · {robot.alive?`HP ${Math.ceil(robot.hp)} · ${robot.ammo} 发`:'已阵亡'}</b>
       <span>队伍金币 {Math.floor(team.resources)}</span>
     </div>
+    {robot.alive&&<div className="command-deliveries">
+      <span>{wait>0?'脱战还需 '+wait.toFixed(1)+' 秒':'已脱战 · 可远程补给'}</span>
+      {robot.pending_ammo?.map(([due,amount],k)=><b key={k}>{amount} 发 · {delivery(due)}后送达</b>)}
+      {robot.pending_heal!=null&&<b>回血 · {delivery(robot.pending_heal)}后生效</b>}
+    </div>}
     <div className="sentry-tabs" role="group" aria-label="指挥手操作">
-      {pages.map(label=><button key={label} disabled={waiting} aria-pressed={page===label} onClick={()=>setPage(label)}>{label}</button>)}
+      {pages.map(label=><button key={label} disabled={waiting} aria-pressed={page===label} onClick={()=>setPage(label)}>{label==='复活'&&!robot.alive?'买活':label}</button>)}
     </div>
     <section className="sentry-body" inert={waiting}>
       {page==='标记'&&<>
@@ -71,14 +78,14 @@ export function SentryForm({frame,robot,economy,paused,waiting,send}:ComposeProp
           const [mx,my]=mapPoint(frame.arena,e.currentTarget.getBoundingClientRect(),e.clientX,e.clientY);
           setPoint([String(mx),String(my)]);
         }}>
-          <MiniMap frame={frame} selected={robot.id} team={robot.team}/>
+          <MiniMap frame={frame} selected={robot.id} team={robot.team} ghosts={[]}/>
           {x>=0&&y>=0&&<i style={{left:`${x/frame.arena.width*100}%`,top:`${y/frame.arena.height*100}%`}}/>}
         </div>
         <div className="sentry-row">
           <label>X 米<input type="number" min={0} max={frame.arena.width} step=".01" value={point[0]} onChange={e=>setPoint([e.target.value,point[1]])}/></label>
           <label>Y 米<input type="number" min={0} max={frame.arena.height} step=".01" value={point[1]} onChange={e=>setPoint([point[0],e.target.value])}/></label>
         </div>
-        <p>点击小地图或输入坐标。标记转给哨兵，由策略决定如何响应。</p>
+        <p>点击地图或输入坐标。哨兵自动寻路，到达后恢复策略移动。</p>
         {marked&&<p>上次转发 ({marked.point[0].toFixed(2)}, {marked.point[1].toFixed(2)}) m · {marked.time.toFixed(1)} s</p>}
       </>}
       {page==='购弹'&&<>
@@ -96,7 +103,7 @@ export function SentryForm({frame,robot,economy,paused,waiting,send}:ComposeProp
       {page==='复活'&&<>
         <div className="sentry-row">
           <label><input type="radio" name="sentry-respawn" checked={!instant} onChange={()=>setInstant(false)}/>确认读条复活</label>
-          <label><input type="radio" name="sentry-respawn" checked={instant} onChange={()=>setInstant(true)}/>购买立即复活</label>
+          <label><input type="radio" name="sentry-respawn" checked={instant} onChange={()=>setInstant(true)}/>买活 · 立即复活</label>
         </div>
         <p>{robot.sentry_manual_confirmation?'进度满后由策略自主确认，或由指挥手确认。':'进度满后自动复活。'}{!robot.alive&&`读条进度 ${Math.floor(robot.respawn_progress)} / ${Math.ceil(robot.respawn_required)}。`}</p>
       </>}
@@ -110,30 +117,32 @@ export function SentryForm({frame,robot,economy,paused,waiting,send}:ComposeProp
       {reason&&!waiting&&<p className="sentry-warn">{reason}</p>}
       <div className="sentry-submit">
         <span>{nameOf(robot)}哨兵</span>
-        <button disabled={waiting||!!reason} onClick={()=>send(action,title)}>{waiting?'等待回执':'下达指令'}</button>
+        <button disabled={waiting||!!reason} onClick={()=>send(action,title)} >{waiting?'等待回执':page==='复活'&&instant?'确认买活':'下达指令'}</button>
       </div>
     </footer>
   </>;
 }
 
 type Pending={order:SentryOrder;firstEvent:number;label:string};
-type CommandProps={matchId:string;frame:Frame;events:MatchEvent[];paused:boolean;piloting:boolean};
+type CommandProps={matchId:string;frame:Frame;events:MatchEvent[];paused:boolean;piloting:boolean;
+  station?:{envelope:import('./sentryOrders').CommandEnvelope;team:TeamId;open:boolean;close:()=>void;destination?:[number,number]}};
 
 // The command path is independent of the debug player lease and the bot loop.
 // One explicit submit creates one identifier. A lost HTTP reply may be retried
 // with the original order while the websocket independently delivers the receipt.
-export function SentryCommander({matchId,frame,events,paused,piloting}:CommandProps){
+export function SentryCommander({matchId,frame,events,paused,piloting,station}:CommandProps){
   const [selected,setSelected]=useState('');
-  const [open,setOpen]=useState(false);
+  const [expanded,setOpen]=useState(false);
+  const open=station?.open??expanded;
   const [economy,setEconomy]=useState<Record<string,AmmoEconomy>|null>(null);
   const [status,setStatus]=useState({text:'',error:false});
   const [waiting,setWaiting]=useState<Pending|null>(null),[sending,setSending]=useState(false);
   const current=useRef<Pending|null>(null),dialog=useRef<HTMLDialogElement>(null);
-  const sentries=frame.robots.filter(r=>r.role==='sentry');
+  const sentries=frame.robots.filter(r=>r.role==='sentry'&&(!station||r.team===station.team));
   const robot=sentries.find(r=>r.id===selected)??sentries[0];
 
   useEffect(()=>{
-    if(!open||piloting)return;
+    if(!open||piloting||station)return;
     const panel=dialog.current;
     panel?.showModal();
     return ()=>panel?.close();
@@ -165,7 +174,7 @@ export function SentryCommander({matchId,frame,events,paused,piloting}:CommandPr
     current.current=pending;
     setWaiting(pending);setSending(true);setStatus({text:pending.label+' · 提交中',error:false});
     try{
-      const reply=await postOrder(pending.order);
+      const reply=await postOrder(pending.order,station?.envelope);
       if(current.current!==pending)return;
       if(reply.error){
         if(!paused){current.current=null;setWaiting(null);}
@@ -186,18 +195,19 @@ export function SentryCommander({matchId,frame,events,paused,piloting}:CommandPr
   }
   if(!robot)return null;
   const receipt=status.text&&<small role="status" className={`sentry-receipt ${status.error?'error':''}`}>{status.text}</small>;
-  return <section className="sentry-orders">
+  return <section className={station?'command-sentry':'sentry-orders'}>
+    {!station&&<>
     <button disabled={piloting} onClick={()=>setOpen(true)} aria-haspopup="dialog"><Radio size={15}/>哨兵指挥</button>
     <small>{piloting?'调试接管与指挥操作分开。请先退出驾驶。':'策略继续自主运行。自动哨兵每次有效干预加收 50 金币，半自动免指挥费。'}</small>
-    {!open&&receipt}
-    {open&&!piloting&&<dialog ref={dialog} className="sentry-dialog" role="dialog" aria-label="哨兵指挥" onKeyDown={e=>e.stopPropagation()} onClose={()=>setOpen(false)}>
+    {!open&&receipt}</>}
+    {open&&!piloting&&<dialog open={station?true:undefined} ref={dialog} className="sentry-dialog" role="dialog" aria-label="哨兵指挥" onKeyDown={e=>e.stopPropagation()} onClose={()=>setOpen(false)}>
       <header>哨兵指挥
         <select className="sentry-select" aria-label="指挥目标" value={robot.id} disabled={!!waiting} onChange={e=>setSelected(e.target.value)}>
           {sentries.map(r=><option key={r.id} value={r.id}>{nameOf(r)} · {r.sentry_mode==='semi_automatic'?'半自动':'自动'}</option>)}
         </select>
-        <button aria-label="关闭指挥面板" onClick={()=>dialog.current?.close()}><X size={15}/></button>
+        <button aria-label="关闭指挥面板" onClick={()=>station?station.close():dialog.current?.close()}><X size={15}/></button>
       </header>
-      <SentryForm key={robot.id} frame={frame} robot={robot} economy={economy} paused={paused} waiting={!!waiting}
+      <SentryForm key={robot.id+String(station?.destination)} destination={station?.destination} frame={frame} robot={robot} economy={economy} paused={paused} waiting={!!waiting}
         send={(action,description)=>void submit({firstEvent:events.length,label:`${nameOf(robot)} · ${description}`,
           order:makeOrder(matchId,robot,action)})}/>
       {receipt}

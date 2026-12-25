@@ -22,7 +22,7 @@ test('305 jumps on a single Z edge or Space, never from repeats or browser short
 });
 const input=(codes=[],spin=0,fire=false,yaw=0)=>command(yaw,0,new Set(codes),spin,{fire,boost:false,limit:65});
 
-test('follow the gimbal at rest, turning, strafing and in reverse; spin and park remain independent',()=>{
+test('follow the gimbal at rest, turning, strafing and in reverse; spin and coast remain independent',()=>{
   for(const yaw of [0,Math.PI/2,-Math.PI/2,Math.PI*2+0.01,Math.PI*2-0.01]){
     for(const key of ['KeyW','KeyA','KeyS','KeyD']){
       const moving=input([key],0,false,yaw);
@@ -39,10 +39,11 @@ test('follow the gimbal at rest, turning, strafing and in reverse; spin and park
       assert.equal(park.yaw_rate,undefined);
       assert.notEqual(park.brake,false);
     }
-    const stop=input(['KeyX','KeyA'],0,false,yaw);
-    assert.equal(stop.heading,undefined);
-    assert.equal(stop.yaw_rate,undefined);
-    assert.equal(stop.brake,true);
+    const side=input(['KeyX','KeyA'],0,false,yaw);
+    assert.equal(side.heading,side.aim);
+    assert.equal(side.brake,undefined);
+    assert.equal(side.climb,undefined);
+    assert.ok(Math.abs(Math.hypot(...side.move)-1)<1e-8);
     const spinning=input([],1,false,yaw);
     assert.equal(spinning.yaw_rate,1);
     assert.equal(spinning.heading,undefined);
@@ -105,5 +106,62 @@ test('only a changed continuous level may leave the next input slot free',()=>{
   assert.equal(send(input([],0,true),undefined,true,120).canPipeline,false);
   assert.equal(send(input(),'blue-3',false,130).canPipeline,false);
   assert.equal(send({...motion,jump:1},undefined,false,140).canPipeline,false);
+  assert.equal(send({...motion,rune_start:true},undefined,false,145).canPipeline,false);
   assert.equal(send({...motion,buy_ammo:{remote:false,amount:20}},undefined,false,150).canPipeline,false);
+});
+
+test('X climbs under throttle and F never climbs, release keeps natural braking',()=>{
+  const drive=(...keys)=>command(0,0,new Set(keys),0,{fire:false,boost:false,limit:65,climb:true});
+  assert.equal(drive('KeyF','KeyW').climb,undefined);
+  assert.equal(drive('KeyX','KeyW').climb,1);
+  assert.equal(drive('KeyX','KeyW').move[0],1);
+  assert.equal(drive('KeyX','KeyW').brake,undefined);
+  assert.equal(drive('KeyX').move[0],0);
+  assert.equal(drive().climb,undefined);
+  assert.equal(drive().brake,undefined);
+});
+
+const runeSource=fs.readFileSync(path.join(__dirname,'../frontend/src/pilotRune.ts'),'utf8');
+const runeScope={exports:{}};
+vm.runInNewContext(ts.transpileModule(runeSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,runeScope);
+const {RunePress,runeAvailability,runeWindow}=runeScope.exports;
+const pilot={alive:true,role:'infantry',team:'red'};
+const live=(time=0,overrides={})=>({status:'running',time,runes:{red:{status:'idle',small_chances:1,large_chances:0,...overrides}}});
+
+test('F requires one uninterrupted two-second hold, survives keyup before sampling, ends on acknowledgment',()=>{
+  const p=new RunePress();
+  p.begin(0);
+  assert.equal(p.sample(1999,live(),pilot),false);
+  p.release(1999);
+  assert.equal(p.sample(2000,live(),pilot),false);
+  p.begin(2100);p.begin(3000);
+  assert.equal(p.progress(3100),.5);
+  p.release(4100);
+  assert.equal(p.sample(4100,live(),pilot),true);
+  assert.equal(p.sample(4150,live(),pilot),true);
+  assert.equal(p.sample(4200,live(4,{status:'activating'}),pilot),false);
+  assert.equal(p.sample(30000,live(30),pilot),false);
+  p.begin(31000);p.clear();
+  assert.equal(p.sample(34000,live(),pilot),false);
+  p.begin(35000);
+  assert.equal(p.sample(37000,live(),pilot),true);
+  assert.equal(p.sample(39000,live(),pilot),false);
+});
+test('F obeys eligibility, independent chances and the stage change',()=>{
+  for(const robot of [{role:'heavy'},{alive:false},{weak:true},{red_card:true}])
+    assert.ok(runeAvailability(live(),{...pilot,...robot}));
+  assert.equal(runeAvailability(live(),{...pilot,role:'sentry'}),null);
+  assert.ok(runeAvailability(live(120,{status:'active'}),pilot));
+  assert.ok(runeAvailability(live(179,{small_chances:0,large_chances:1}),pilot));
+  assert.ok(runeAvailability(live(180),pilot));
+  assert.equal(runeAvailability(live(180,{small_chances:0,large_chances:1}),pilot),null);
+  const press=new RunePress();press.begin(0);
+  assert.equal(press.sample(1000,live(),{...pilot,weak:true}),false);
+  assert.equal(press.sample(2000,live(),pilot),false);
+});
+test('pair and first-hit clocks never exceed the overall 20 s window',()=>{
+  const state={started:180,hit_deadline:182.5,pair_deadline:0};
+  assert.equal(runeWindow(state,181).left,1.5);
+  assert.equal(runeWindow({...state,pair_deadline:181.5},181).left,.5);
+  assert.equal(runeWindow({...state,pair_deadline:200.5},199.75).left,.25);
 });

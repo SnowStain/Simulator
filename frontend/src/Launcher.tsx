@@ -1,10 +1,10 @@
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,Gamepad2,History,RotateCw,Settings2,Volume2,VolumeX} from 'lucide-react';
-import {SEASON_MAPS,type Frame,type RobotSkin} from './types';
+import {SEASON_MAPS,type Frame,type RobotSkin,type TeamId} from './types';
 import {ArenaAudio} from './media';
 import {Hangar} from './player/Hangar';
 import {Assembly} from './player/Assembly';
-import {formation,savedPlan,playerHardware,roleTitle,shortName,type Catalog,type Hardware,type Plan} from './player/formation';
+import {formation,PLAN_KEY,savedPlan,playerHardware,roleTitle,shortName,type Catalog,type Hardware,type Plan} from './player/formation';
 import {MenuDialog,type MenuKind} from './player/MenuDialog';
 import {deploy,request,type DriverConnection,type Formation} from './player/transport';
 import {Loading,Mark,Wordmark} from './player/Identity';
@@ -20,6 +20,7 @@ const entry=():Route=>location.hash==='#drive'?'seat':location.hash==='#history'
 
 export function Launcher(){
   const [route,setRoute]=useState<Route>(entry),[catalog,setCatalog]=useState<Catalog>(),[plan,setPlan]=useState<Plan>();
+  const [editing,setEditing]=useState<TeamId>();
   const [session,setSession]=useState<Session>(),[error,setError]=useState(''),[pending,setPending]=useState(false);
   const [reload,setReload]=useState(0),[showIndex,setShowIndex]=useState(0),[dialog,setDialog]=useState<MenuKind>();
   const [sound,setSound]=useState(()=>{try{return localStorage.getItem('arena.player.sound.v1')!=='off';}catch{return true;}});
@@ -39,7 +40,7 @@ export function Launcher(){
   const navigate=useCallback((to:Route)=>{
     if(locked.current)return;
     if(audio.enabled)audio.disable();
-    setError('');setSession(undefined);setRoute(to);
+    setEditing(undefined);setError('');setSession(undefined);setRoute(to);
     history.replaceState(null,'',location.pathname+location.search+(to==='home'?'':'#'+(to==='seat'?'drive':to)));
   },[audio]);
   const home=useCallback(()=>navigate('home'),[navigate]);
@@ -47,7 +48,7 @@ export function Launcher(){
     try{
       localStorage.setItem('arena.player.sound.v1',sound?'on':'off');
       localStorage.setItem('arena.player.hud.v1',String(hud));
-      if(plan)localStorage.setItem('arena.player.plan.v2',JSON.stringify(plan));
+      if(plan)localStorage.setItem(PLAN_KEY,JSON.stringify(plan));
     }catch{/* Session state still works if persistent storage is unavailable. */}
   },[sound,hud,plan]);
   useEffect(()=>{
@@ -116,7 +117,7 @@ export function Launcher(){
   </Suspense>;
   if(!plan||!catalog)return error?<div className="bay-wait" role="alert">{error}<button onClick={()=>{setError('');setReload(n=>n+1);}}>重新连接</button></div>:<Loading message="连接本地模拟器"/>;
 
-  const {season,team}=plan,squad=plan.squads[season],rules=catalog.seasons[season],wide=route==='home';
+  const {season}=plan,team=editing??plan.team,squad=plan.squads[season][team],rules=catalog.seasons[season],wide=route==='home';
   const showcase=[squad.seat,...rules.slots.filter(slot=>slot!==squad.seat)];
   const focus=wide?showcase[(showIndex%showcase.length+showcase.length)%showcase.length]:route==='seat'?squad.seat:squad.focus;
   const model=catalog.models[squad.lineup[focus]];
@@ -151,7 +152,7 @@ export function Launcher(){
       <button aria-label="下一台机体" onClick={()=>setShowIndex(i=>i+1)}><ChevronRight/></button>
     </div>
     <div className="bay-bottom"><span><i/>本地引擎就绪</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span><span><RotateCw size={14}/>拖动查看机体</span></div></>:
-      <Assembly key={route} catalog={catalog} plan={plan} setPlan={setPlan} seatStep={route==='seat'} focus={focus}
+      <Assembly key={route} catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} seatStep={route==='seat'} focus={focus}
         next={()=>route==='seat'?void launch(formation(plan,catalog)):navigate('seat')}/>}
     {error&&<button className="bay-error" role="alert" onClick={()=>setError('')}>{error}　×</button>}
     {pending&&<Loading message="正在部署双方阵容" detail={rules.label+"　/　"+squad.seat+" 号"}/>}

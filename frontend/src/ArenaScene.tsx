@@ -4,6 +4,7 @@ import {bindStockMotion} from './stockMotion';
 import {stockMast} from './stockGripper';
 import {ResourceStation} from './ResourceStation';
 import {SupplyTags} from './SupplyTags';
+import {CommandView} from './commandView';
 import {FortressWarning} from './FortressWarning';
 import {Component,Suspense,memo,useEffect,useMemo,useRef,type MutableRefObject,type ReactNode} from 'react';
 import {Canvas,useFrame,useThree,type ThreeEvent} from '@react-three/fiber';
@@ -33,7 +34,9 @@ import {runeActive,runeArmLight} from './runeLights';
 import {useRobotScene} from './customModels';
 import {batchStaticStructure} from './rigidMeshes';
 import {bindRobotLod,fieldDetailNodes,STEP_FIELD,STEP_OUTPOST,PREVIOUS_STEP_FIELD} from './robotLod';
-import {BASE_RECEIVER,restoreBaseCrown} from './baseCrown';
+import {DART_ASSET,STATION_ASSET,createDartStation,removeStaticDartStations} from './dartStations';
+import {BASE_RECEIVER,bindDartDetector,restoreBaseCrown} from './baseCrown';
+import {updateDartFlights} from './dartScene';
 import {MapDetails,StructureDetails} from './fieldDetails';
 import {createTechCore} from './techCore';
 import {concreteSurface,disposeSurface,floorSurface,type SurfaceSet} from './fieldSurfaces';
@@ -190,6 +193,7 @@ function useAsset(url:string,team?:TeamId,part?:THREE.Object3D,originalBase?:THR
     if(url===STEP_FIELD||url===PREVIOUS_STEP_FIELD){
       // Detach from this clone only. The structure renderers pose their own
       // team-tinted copies of these groups using the existing engine transforms.
+      removeStaticDartStations(clone);
       for(const name of ['StepBase_red','StepBase_blue','StepOutpost_red','StepOutpost_blue'])clone.getObjectByName(name)?.removeFromParent();
     }
     if(url===STEP_OUTPOST){
@@ -398,7 +402,7 @@ function DroneModel({robot,droneId,index,team,url,feed,selected,onSelect}:{robot
       ring.current.scale.setScalar(own?1+.1*Math.sin(clock.elapsedTime*8):1);
     }
   });
-  return <group ref={group}>
+  return <group ref={group} name={id}>
     <primitive object={asset}/>
     <mesh ref={ring} rotation={[-Math.PI/2,0,0]} position={[0,-.02,0]} visible={false}><ringGeometry args={[.16,.19,32]}/><meshBasicMaterial transparent opacity={.9} depthWrite={false}/></mesh>
     {/* A drone is small enough that the ring alone is hard to hit: this invisible sphere widens the
@@ -413,6 +417,7 @@ function BaseModel({team,feed,url,measured}:{team:TeamId;feed:MutableRefObject<R
   const receiver=measured&&feed.current.frame?.bases[team]?.step_base_armor;
   const original=useGLTF(receiver?BASE_RECEIVER:url).scene;
   const asset=useAsset(url,team,part,original),group=useRef<THREE.Group>(null),opening=useRef(0);
+  const poseDetector=useMemo(()=>bindDartDetector(asset,team),[asset,team]);
   // The three complete STEP solids carry their own ribs and lamps. The open
   // transform is fitted to the two views in fig. 4-12, in each base's local frame.
   const {covers,hinges,lower}=useMemo(()=>{
@@ -430,9 +435,14 @@ function BaseModel({team,feed,url,measured}:{team:TeamId;feed:MutableRefObject<R
   // TeamGlow materials is pure overhead on the render thread.
   const glows=useMemo(()=>{const list:THREE.MeshStandardMaterial[]=[];asset.traverse(o=>{if(o instanceof THREE.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof THREE.MeshStandardMaterial&&m.name.startsWith('TeamGlow'))list.push(m);});return list;},[asset]);
   const rotation=useMemo(()=>new THREE.Quaternion(),[]),up=useMemo(()=>new THREE.Vector3(0,1,0),[]);
-  useFrame(({clock},dt)=>{const b=feed.current.frame?.bases[team];if(!b||!group.current)return;group.current.position.copy(point(b,0,feed.current.frame!.arena.width,feed.current.frame!.arena.height));
+  useFrame(({clock},dt)=>{
+    const {frame,previous}=feed.current;
+    if(!frame||!group.current)return;
+    const b=frame.bases[team];
+    group.current.position.copy(point(b,0,frame.arena.width,frame.arena.height));
     // The structure's own turn: blue's base faces the field, half a turn from the asset's own axes.
     group.current.rotation.y=-(b.yaw??(team==='blue'?Math.PI:0));
+    poseDetector?.(frame,previous,liveAlpha(feed.current));
     opening.current=b.armor_open_progress??THREE.MathUtils.damp(opening.current,b.armor_open?1:0,5,dt);
     const progress=THREE.MathUtils.clamp(opening.current,0,1);
     // Full visual travel matches the selected blue base pose at half stroke.
@@ -521,7 +531,13 @@ function RuneFace({team,feed,url}:{team:TeamId;feed:MutableRefObject<RenderFeed>
       const tint=light==='hit'?RUNE_HIT:light==='impact'?RUNE_IMPACT:color;
       slot.frame.forEach(m=>lamp(m,held,tint,1.1));slot.ring.forEach(m=>lamp(m,held,tint,1.3));
       slot.target.forEach(m=>lamp(m,held||target,tint,held?1.4:1.4+Math.sin(f.time*14)*.4));
-      slot.arrows.forEach((list,k)=>{const on=held||(target&&((f.time*6-k)%4+4)%4<1.6);list.forEach(m=>lamp(m,on,tint,1.4));});
+      // Four intermediate group markers along each arm. The fifth group
+      // switches the whole face on. Keep the moving cue brighter than progress.
+      const completed=activating&&state.mode==='large'?state.rounds:0;
+      slot.arrows.forEach((list,k)=>{
+        const on=held||(target&&((f.time*6-k)%4+4)%4<1.6);
+        list.forEach(m=>lamp(m,on||k<completed,on?tint:RUNE_HIT,on?1.4:0.55));
+      });
     });
     arms.logo.forEach(m=>lamp(m,true,color,active?1.4:activating?1:.5));
   });
@@ -614,6 +630,25 @@ function concreteTexture(base:string,patches:string[],grain:number,blobs:number,
   const t=new THREE.CanvasTexture(canvas);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(.25,.25);t.anisotropy=8;return t;
 }
 
+function DartStations({feed,arena}:{feed:MutableRefObject<RenderFeed>;arena:Frame['arena']}){
+  const [station,launcher]=useGLTF([STATION_ASSET,DART_ASSET]);
+  const bays=useMemo(()=>(['red','blue'] as const).map(team=>{
+    const bay=createDartStation(team,station.scene,launcher.scene,arena);
+    const bounds=new THREE.Box3().setFromObject(bay.root).getBoundingSphere(new THREE.Sphere());
+    return {...bay,bounds,select:bindRobotLod(bay.root)};
+  }),[station.scene,launcher.scene,arena.height,arena.floor_slope_deg]);
+  useFrame(({camera,size,viewport})=>{
+    const {frame,previous,prematch}=feed.current;
+    if(!frame)return;
+    const alpha=liveAlpha(feed.current);
+    for(const bay of bays){
+      bay.update(frame,previous,alpha,prematch);
+      bay.select(camera,bay.bounds.center,size.height*viewport.dpr,false,bay.bounds.radius);
+    }
+  });
+  return <>{bays.map(bay=><primitive key={bay.root.name} object={bay.root}/>)}</>;
+}
+
 function ArenaMap({frame,feed,bounce}:{bounce:FieldLight;frame:Frame;feed:MutableRefObject<RenderFeed>}){
   const measured=hasStepField(frame);
   const asset=useAsset(measured?stepMap(frame):frame.arena.asset||`/assets/map-${frame.arena.name}.glb`),season=frameSeason(frame);
@@ -696,6 +731,7 @@ function ArenaMap({frame,feed,bounce}:{bounce:FieldLight;frame:Frame;feed:Mutabl
     }
   });
   return <group><primitive object={asset}/>{measured&&<>
+    <DartStations arena={frame.arena} feed={feed}/>
     <SupplyTags arena={frame.arena} asset={asset}/>
     <ResourceStation team="red" frame={frame} feed={feed}/>
     <ResourceStation team="blue" frame={frame} feed={feed}/>
@@ -726,11 +762,14 @@ function introCamera(shot:IntroShot,u:number,frame:Frame,camera:THREE.Camera,loo
     const half={x:frame.arena.width/2+1.5,z:frame.arena.height/2+1.5};camera.position.x=THREE.MathUtils.clamp(camera.position.x,-half.x,half.x);camera.position.z=THREE.MathUtils.clamp(camera.position.z,-half.z,half.z);
     look.set(p.x,p.y+tall*.42,p.z);
   }
+  // The command station can leave this camera in its overhead orientation during loading.
+  camera.up.set(0,1,0);
   camera.lookAt(look);
 }
 function Director({mode,selected,feed,audio,onCanvas,onRender,shot,pilot}:{mode:CameraMode;selected:string;feed:MutableRefObject<RenderFeed>;audio?:ArenaAudio;onCanvas:(canvas:HTMLCanvasElement)=>void;onRender:()=>void;shot?:IntroShot|null;pilot?:string|null}){
   const {camera,gl,size}=useThree(),controls=useRef<Controls>(null),target=useMemo(()=>new THREE.Vector3(),[]);const previousMode=useRef('');
   const renderSight=useSightRenderer();
+  const station=useMemo(()=>pilot&&feed.current.frame?.robots.some(r=>r.id===pilot&&r.drones?.length)?new CommandView():null,[pilot,feed]);
   useFrame(()=>beginSceneFrame(feed.current),-100);
   useEffect(()=>endSceneFrame,[]);
   const shadow=useRef({slot:-1,frame:null as Frame|null,generation:'',paused:false,shown:0,meshes:0,casters:0,geometries:-1});
@@ -797,6 +836,14 @@ function Director({mode,selected,feed,audio,onCanvas,onRender,shot,pilot}:{mode:
     // Reset first: every branch below either leaves the camera on a spectator/third-person pose or
     // marks it as the cockpit lens, so the resolution controller reads the truth for this frame.
     firstPerson.current=false;
+    if(station){
+      firstPerson.current=mode==='fpv';
+      previousMode.current='command';
+      camera.position.set(0,32,0);
+      camera.up.set(0,0,-1);
+      camera.lookAt(0,0,0);
+      return;
+    }
     // The intro owns the camera; the chosen broadcast mode resumes from its default framing afterwards.
     if(shot){const f=feed.current.frame;if(cut.current.key!==shot.key)cut.current={key:shot.key,at:clock.elapsedTime};if(f)introCamera(shot,Math.min(1,(clock.elapsedTime-cut.current.at)/Math.max(.2,shot.length)),f,camera,look);previousMode.current='intro';return;}
     // The sight line the reticle points along. A pilot who has the lobbed-fire sight up looks where
@@ -1191,7 +1238,9 @@ function Director({mode,selected,feed,audio,onCanvas,onRender,shot,pilot}:{mode:
     alignBillboards(camera,size);
     // The frame is drawn either straight to the canvas or, with the lobbed-fire sight on the eye,
     // through the lens pass that magnifies the aperture and keeps the rest of the field plain.
-    renderSight(scene as THREE.Scene,camera as THREE.PerspectiveCamera,size.width,size.height,FPV_FOV,mode==='fpv');
+    const hangar=station&&f.frame?.robots.find(r=>r.id===pilot);
+    if(station&&hangar&&f.frame)station.draw(gl,scene,f.frame,hangar,size.width,size.height,f.hangarGimbal);
+    else renderSight(scene as THREE.Scene,camera as THREE.PerspectiveCamera,size.width,size.height,FPV_FOV,mode==='fpv');
     // Draw-call accounting for the diagnostics panel: it is the cheapest way to tell an aliasing
     // bound frame from a geometry bound one without a profiler. The scene census (how many meshes,
     // materials and textures the arena is built from) is what says whether a frame is bound by draw
@@ -1274,12 +1323,29 @@ interface ArenaSceneProps {
   pilot?:string|null;
 }
 
+function DartFlights({feed}:{feed:MutableRefObject<RenderFeed>}){
+  const fleet=useRef<THREE.Group>(null);
+  useFrame(()=>{
+    const {frame,previous}=feed.current;
+    if(!fleet.current||!frame)return;
+    updateDartFlights(fleet.current,frame,previous,liveAlpha(feed.current));
+  });
+  return <group ref={fleet}>{Array.from({length:8},(_,i)=><group key={i} visible={false}>
+    <mesh position-y={-.22}><cylinderGeometry args={[.028,.035,.28,8]}/><meshBasicMaterial color="#ffba49"/></mesh>
+    <mesh position-y={-.04}><coneGeometry args={[.043,.08,8]}/><meshBasicMaterial color="#fff4c6"/></mesh>
+    <mesh position-y={-.45}><coneGeometry args={[.063,.18,6]}/><meshBasicMaterial color="#f05c32"/></mesh>
+  </group>)}</group>;
+}
+
 function ArenaSceneView({frame,feed,mode,selected,audio,onSelect,onCanvas,onRender,onReady,shot,pilot}:ArenaSceneProps){
   // A pilot sees the field through a first-person HUD, so the broadcast plates — enemy health bars,
   // structure bars, mechanism prompts — are switched off with the same flag.
   const hud=!pilot;
+  const commander=pilot?frame.robots.find(r=>r.id===pilot&&r.drones?.length):null;
+  // Keep models mounted. CommandView masks bodies per lens without rebuilding assets.
+  const bodies=frame.robots;
   const bounce=useMemo(()=>fieldLighting(frame.robots.length),[frame.robots.length]);
-  function retry(){for(const url of new Set([...(hasStepField(frame)?[stepMap(frame),STEP_OUTPOST,BASE_RECEIVER,runeAsset(frame)??STEP_RUNE]:[frame.arena.asset]),...Object.values(frame.arena.structure_assets||{}),...frame.robots.map(r=>r.model_asset||`/assets/robot-${r.role}.glb`),...frame.robots.filter(r=>r.drones?.length&&r.model_asset).map(r=>r.model_asset!.replace('/robot-','/drone-'))]))useGLTF.clear(url);}
+  function retry(){useGLTF.clear([STATION_ASSET,DART_ASSET]);for(const url of new Set([...(hasStepField(frame)?[stepMap(frame),STEP_OUTPOST,BASE_RECEIVER,runeAsset(frame)??STEP_RUNE]:[frame.arena.asset]),...Object.values(frame.arena.structure_assets||{}),...frame.robots.map(r=>r.model_asset||`/assets/robot-${r.role}.glb`),...frame.robots.filter(r=>r.drones?.length&&r.model_asset).map(r=>r.model_asset!.replace('/robot-','/drone-'))]))useGLTF.clear(url);}
   // Resolution is the largest single cost in this scene: the arena fills the screen with merged
   // geometry, so capping the device pixel ratio near 1.25 cuts fragment work by roughly 40%
   // versus the previous 1.6 ceiling without a visible change at normal viewing distance.
@@ -1315,7 +1381,7 @@ function ArenaSceneView({frame,feed,mode,selected,audio,onSelect,onCanvas,onRend
     <ArenaLighting season={frameSeason(frame)}/>
     <ArmourHalos lighting={bounce}/>
     <Venue season={frameSeason(frame)} arena={frame.arena}/>
-    <Suspense fallback={pilot?null:<Html center><div className="scene-loading">加载 Blender / glTF 资产…</div></Html>}><Prewarm feed={feed} onReady={onReady}/><ArenaMap frame={frame} feed={feed} bounce={bounce}/><BaseModel measured={hasStepField(frame)} team="red" feed={feed} url={frame.arena.structure_assets?.base||'/assets/base.glb'}/><BaseModel measured={hasStepField(frame)} team="blue" feed={feed} url={frame.arena.structure_assets?.base||'/assets/base.glb'}/>{frame.outposts&&<><OutpostModel measured={hasStepField(frame)} team="red" feed={feed} url={frame.arena.structure_assets?.outpost||'/assets/outpost.glb'}/><OutpostModel measured={hasStepField(frame)} team="blue" feed={feed} url={frame.arena.structure_assets?.outpost||'/assets/outpost.glb'}/></>}{frame.runes&&<><RuneModel team="red" feed={feed}/><RuneModel team="blue" feed={feed}/></>}{frame.arena.structure_assets?.core&&frame.arena.assembly_frames&&<><TechCore team="red" feed={feed} url={frame.arena.structure_assets.core}/><TechCore team="blue" feed={feed} url={frame.arena.structure_assets.core}/></>}{frame.robots.map(r=><RobotModel bounce={bounce} key={r.id} id={r.id} role={r.role} team={r.team} url={r.model_asset||`/assets/robot-${r.role}.glb`} feed={feed} selected={selected} onSelect={onSelect} hidden={mode==='fpv'&&r.id===selected}/>)}{frame.robots.filter(r=>r.drones?.length&&r.model_asset).flatMap(r=>r.drones!.map((d,k)=><DroneModel key={d.id} robot={r.id} droneId={d.id} index={k} team={r.team} url={r.model_asset!.replace('/robot-','/drone-')} feed={feed} selected={selected} onSelect={onSelect}/>))}</Suspense>
+    <Suspense fallback={pilot?null:<Html center><div className="scene-loading">加载 Blender / glTF 资产…</div></Html>}><Prewarm feed={feed} onReady={onReady}/><ArenaMap frame={frame} feed={feed} bounce={bounce}/><BaseModel measured={hasStepField(frame)} team="red" feed={feed} url={frame.arena.structure_assets?.base||'/assets/base.glb'}/><BaseModel measured={hasStepField(frame)} team="blue" feed={feed} url={frame.arena.structure_assets?.base||'/assets/base.glb'}/>{frame.outposts&&<><OutpostModel measured={hasStepField(frame)} team="red" feed={feed} url={frame.arena.structure_assets?.outpost||'/assets/outpost.glb'}/><OutpostModel measured={hasStepField(frame)} team="blue" feed={feed} url={frame.arena.structure_assets?.outpost||'/assets/outpost.glb'}/></>}{frame.runes&&<><RuneModel team="red" feed={feed}/><RuneModel team="blue" feed={feed}/></>}{frame.arena.structure_assets?.core&&frame.arena.assembly_frames&&<><TechCore team="red" feed={feed} url={frame.arena.structure_assets.core}/><TechCore team="blue" feed={feed} url={frame.arena.structure_assets.core}/></>}{bodies.map(r=><RobotModel bounce={bounce} key={r.id} id={r.id} role={r.role} team={r.team} url={r.model_asset||`/assets/robot-${r.role}.glb`} feed={feed} selected={commander?'':selected} onSelect={onSelect} hidden={mode==='fpv'&&r.id===selected&&!commander}/>)}{bodies.filter(r=>r.drones?.length&&r.model_asset).flatMap(r=>r.drones!.map((d,k)=><DroneModel key={d.id} robot={r.id} droneId={d.id} index={k} team={r.team} url={r.model_asset!.replace('/robot-','/drone-')} feed={feed} selected={commander&&mode==='fpv'?'':selected} onSelect={onSelect}/>))}</Suspense>
     {/* The world-space plates are DOM overlays (drei `Html`): a pilot has none of them, so they
         are unmounted rather than hidden, which saves both the per-frame DOM updates and the
         broadcast readouts a pilot must not see. */}
@@ -1326,8 +1392,8 @@ function ArenaSceneView({frame,feed,mode,selected,audio,onSelect,onCanvas,onRend
     {/* The capture plate belongs to the world rather than the broadcast furniture: a pilot in a
         third-person view still sees the base-armour countdown on the enemy plateau, and the first
         person lens (or an intro shot) hides it. */}
-    {(['red','blue'] as const).map(team=><FortressWarning key={team} defender={team} feed={feed} hidden={mode==='fpv'||!!shot}/>)}
-    <SightRig/><Effects feed={feed}/><Director mode={mode} selected={selected} feed={feed} audio={audio} onCanvas={onCanvas} onRender={onRender} shot={shot} pilot={pilot}/>
+    {(['red','blue'] as const).map(team=><FortressWarning key={team} defender={team} feed={feed} hidden={mode==='fpv'||!!shot||!!commander}/>)}
+    {frame.darts&&<DartFlights feed={feed}/>}<SightRig/><group name="command-effects"><Effects feed={feed}/></group><Director mode={mode} selected={selected} feed={feed} audio={audio} onCanvas={onCanvas} onRender={onRender} shot={shot} pilot={pilot}/>
   </Canvas></SceneBoundary>;
 }
 // The scene only needs a new React pass when its structure changes (match, lineup, camera mode);

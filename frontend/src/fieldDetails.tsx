@@ -1,5 +1,6 @@
 import {useEffect,useMemo} from 'react';
 import * as THREE from 'three';
+import {radarScene} from './radarScene';
 import type {Arena} from './types';
 
 // All dimensions here are metres. The supporting surfaces follow assets/blender/chapter4.py.
@@ -390,5 +391,7 @@ export function StructureDetails({asset,url}:{asset:THREE.Object3D;url:string}){
 
 export function MapDetails({arena,measured=false}:{arena:Arena;measured?:boolean}){
   const details=useMemo(()=>mapDetails(arena,measured),[arena,measured]);
-  return <Trim details={details}/>;
+  const sensors=useMemo(()=>details&&arena.asset==='/assets/map-rmuc2027.glb'&&arena.floor_slope_deg!==undefined?radarScene(arena):null,[details,arena]);
+  useEffect(()=>()=>{const model=sensors?.children[0];if(model instanceof THREE.Mesh){model.geometry.dispose();model.material.dispose();}},[sensors]);
+  return <><Trim details={details}/>{sensors&&<primitive object={sensors}/>}</>;
 }

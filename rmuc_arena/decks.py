@@ -23,6 +23,8 @@ def prepare_decks(decks, seed, team_strategies=None, season=season_rules.LEGACY_
             raise ValueError("机器人数量与赛季阵容不符")
         lineups[team], policies[team], versions, agents = [], [], [], []
         for slot, source in zip(ids, cards):
+            if fixed_slots and source is None:
+                continue  # Unoccupied numbered pad. Never renumber the following robots.
             manifest, entries = load_submission(source)
             if manifest["mode"] != "adaptive" or manifest["api_version"] != 3 or manifest["rules_profile"] != profile_required:
                 raise ValueError(f"Free battle on the {season} field requires saved {season} adaptive single-robot strategies")
@@ -36,6 +38,8 @@ def prepare_decks(decks, seed, team_strategies=None, season=season_rules.LEGACY_
             policies[team].append((slot, path, manifest["hashes"][path.name]))
             versions.append({"name": Path(source).name, "version": manifest["version"], "model": model})
             agents.append(load_profile(source))
+        if not versions:
+            raise ValueError("双方至少各有一台机器人上场")
         version = hashlib.sha256(json.dumps(versions, sort_keys=True).encode()).hexdigest()[:16]
         # Agents are display data and stay out of the version hash.
         cards = [{**card, "agent": profile["agent"], **({"display_name": profile["display_name"]} if profile.get("display_name") else {})}

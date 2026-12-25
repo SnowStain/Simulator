@@ -1,3 +1,6 @@
+import {ArmorNotice} from './player/AdaptiveArmor';
+import './player/adaptiveArmor.css';
+import {runeWindow} from './pilotRune';
 import {strategyDisplayName,strategyName} from './strategyIdentity';
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import type {Frame,MatchEvent,Metadata,Robot,TeamId} from './types';
@@ -15,7 +18,7 @@ import {MiniMap,useEnemyGhosts} from './MiniMap';
 export {MiniMap} from './MiniMap';
 
 // ---------------------------------------------------------------- director
-// Turns frames and events into the transient broadcast call-outs: centre banners, bottom toasts and the kill feed.
+// Turns frames and events into the transient broadcast call-outs: banners, event cards and the kill feed.
 export type Callout={key:string;kind:'banner'|'toast'|'kill';team:TeamId;at:number;life:number;title:string;detail?:string;chips?:string[];icon?:'assembly'|'rune'|'outpost'|'revive';killer?:string;victim?:string};
 export class BroadcastDirector{
   items:Callout[]=[];private last:Frame|null=null;private seen=new Set<string>();private serial=0;
@@ -69,10 +72,24 @@ export class BroadcastDirector{
 
 // ---------------------------------------------------------------- scaling stage
 // Lays the overlay out on a 1920-wide broadcast canvas and scales it into the viewport; narrow viewports get the compact variant.
-// Full-screen ceremonies keep the 1920 layout and only scale.
-export function Stage({children,className='',compactable=false}:{children:ReactNode;className?:string;compactable?:boolean}){
+// A minimum design height lets results fit short, wide windows without cropping the background.
+export function Stage({children,className='',compactable=false,minHeight=0}:{children:ReactNode;className?:string;compactable?:boolean;minHeight?:number}){
   const host=useRef<HTMLDivElement>(null),[box,setBox]=useState({w:1920,h:1080,s:1,compact:false});
-  useLayoutEffect(()=>{const el=host.current?.parentElement;if(!el)return;const fit=()=>{const w=el.clientWidth,h=el.clientHeight,compact=compactable&&w<1180,design=compact?1400:1920,s=w/design;setBox({w:design,h:h/s,s,compact});};fit();const ro=new ResizeObserver(fit);ro.observe(el);return()=>ro.disconnect();},[compactable]);
+  useLayoutEffect(()=>{
+    const el=host.current?.parentElement;
+    if(!el)return;
+    const fit=()=>{
+      const w=el.clientWidth,h=el.clientHeight;
+      if(!w||!h)return;
+      const compact=compactable&&w<1180,design=compact?1400:1920;
+      const s=minHeight?Math.min(w/design,h/minHeight):w/design;
+      setBox({w:w/s,h:h/s,s,compact});
+    };
+    fit();
+    const ro=new ResizeObserver(fit);
+    ro.observe(el);
+    return()=>ro.disconnect();
+  },[compactable,minHeight]);
   return <div ref={host} className={`bc-stage ${box.compact?'compact':''} ${className}`} style={{width:box.w,height:box.h,transform:`scale(${box.s})`}}>{children}</div>;
 }
 
@@ -108,15 +125,15 @@ function Chevrons({level}:{level:number}){const n=level>=10?3:Math.ceil(level/3)
 
 // `hidden` is a pilot looking at the other team: the card keeps its normal look, but the enemy
 // robot's health, ammunition and level are not published.
-function RobotCard({r,image,selected,onSelect,assemblies,metadata,hidden=false,player=false,buffs}:{r:Robot;image?:string;selected:boolean;onSelect:(id:string)=>void;assemblies:number[];metadata:Metadata|null;hidden?:boolean;player?:boolean;buffs:BuffChip[]}){
+function RobotCard({r,droneHP,image,selected,onSelect,assemblies,metadata,hidden=false,player=false,buffs}:{r:Robot;droneHP?:number;image?:string;selected:boolean;onSelect:(id:string)=>void;assemblies:number[];metadata:Metadata|null;hidden?:boolean;player?:boolean;buffs:BuffChip[]}){
   const agent=robotAgent(metadata,r.team,r.slot);
-  const air=r.role==='aerial',fleet=r.drones,dead=!air&&!r.alive,hp=air?(fleet?pct(fleet.reduce((sum,d)=>sum+Math.max(0,d.integrity),0),fleet.length*Math.max(1,...fleet.map(d=>d.integrity),3)):r.support_active?100:0):pct(r.hp,r.max_hp),respawn=r.respawn_required>0?Math.floor(Math.min(1,r.respawn_progress/r.respawn_required)*100):0;
+  const air=r.role==='aerial',fleet=r.drones,dead=!air&&!r.alive,hp=air?(fleet?pct(fleet.reduce((sum,d)=>sum+Math.max(0,d.integrity),0),fleet.length*(droneHP??Math.max(1,...fleet.map(d=>d.integrity),3))):r.support_active?100:0):pct(r.hp,r.max_hp),respawn=r.respawn_required>0?Math.floor(Math.min(1,r.respawn_progress/r.respawn_required)*100):0;
   return <button className={`bc-card ${r.team} ${dead?'dead':''} ${selected?'selected':''} ${player?'player':''}`} onClick={()=>onSelect(r.id)} aria-label={`${TEAM_LABEL[r.team]}${r.slot}号${robotName(r)}${player?' · 玩家操控':agent?` · 策略来自 ${agentLabel(agent)}`:''}`}>
     {/* A chassis the player is driving publishes itself instead of the strategy that is no longer
         steering it: the badge above the card reads P1 rather than an agent logo. */}
     {player?<span className="bc-card-agent pilot" title="玩家操控 P1">P1</span>:agent&&<span className="bc-card-agent" title={`${agentLabel(agent)}${agent.strategy?` · ${strategyName(agent.strategy)}`:''}`}><AgentLogo provider={providerOf(agent)} size={20}/></span>}
     <span className="bc-card-art">{image?<img src={image} alt=""/>:<span className="bc-card-ph"/>}{r.role==='hero'&&<i className="bc-mode">{(r as Robot&{profile?:string}).profile==='melee'?'近':'远'}</i>}{dead&&!hidden&&<b className="bc-respawn">{respawn}%</b>}</span>
-    <span className="bc-card-id"><em>{r.slot}</em><span>{robotName(r)}</span>{!hidden&&<Chevrons level={r.level||1}/>}</span>
+    <span className="bc-card-id"><em>{r.slot}</em><span>{player&&air?'指挥手':robotName(r)}</span>{!hidden&&<Chevrons level={r.level||1}/>}</span>
     {/* A pilot sees the normal card, but an enemy's health is a flat grey bar: the bar keeps the
         row's shape without publishing the value, and ammunition/level are not shown. */}
     <span className={`bc-card-hp${hidden?' muted':''}`} title={hidden?'对方血量不公开':undefined}><i style={{width:hidden?'100%':`${hp}%`}}/>{Array.from({length:4},(_,k)=><s key={k} style={{left:`${(k+1)*20}%`}}/>)}</span>
@@ -127,11 +144,15 @@ function RobotCard({r,image,selected,onSelect,assemblies,metadata,hidden=false,p
 }
 
 function Tickers({frame,team}:{frame:Frame;team:TeamId}){
-  const s=frame.runes?.[team],rows:{icon:string;text:string;time:number}[]=[];
+  const s=frame.runes?.[team],rows:{icon:string;text:string;time:number;precise?:boolean}[]=[];
   if(s?.status==='active'&&(s.active_until??0)>frame.time){const t=(s.active_until||0)-frame.time;rows.push(s.mode==='large'?{icon:'✷',text:`攻击×${s.attack||1}，防御+${Math.round((s.defense||0)*100)}%，热量冷却×${s.cooling||1}`,time:t}:{icon:'✷',text:'全队获得防御加成 +25%',time:t});}
-  if(s?.status==='activating')rows.push({icon:'◎',text:`${s.mode==='large'?'大':'小'}能量机关激活中 · ${Math.round(s.ring_sum||0)}环`,time:Math.max(0,(s.hit_deadline||0)-frame.time)});
+  if(s?.status==='activating'){
+    const {pair,left}=runeWindow(s,frame.time);
+    const text=s.mode==='large'?`大能量机关 · ${s.rounds+Number(pair)}/5 组${pair?' · 补射':''}`:`小能量机关 · ${s.hit_count}/5 臂`;
+    rows.push({icon:'◎',text,time:left,precise:true});
+  }
   const op=frame.outposts?.[team];if(op&&op.hp<=0&&op.rebuild)rows.push({icon:'⚒',text:'前哨站重建中',time:Math.max(0,(op.rebuild.required||0)-(op.rebuild.elapsed||0))});
-  return <div className={`bc-tickers ${team}`}>{rows.map((r,i)=><div key={i} className="bc-ticker"><span className="bc-ticker-icon">{r.icon}</span><span>{r.text}</span><b>{Math.ceil(r.time)}s</b></div>)}</div>;
+  return <div className={`bc-tickers ${team}`}>{rows.map((r,i)=><div key={i} className="bc-ticker"><span className="bc-ticker-icon">{r.icon}</span><span>{r.text}</span><b>{r.precise?r.time.toFixed(1):Math.ceil(r.time)}s</b></div>)}</div>;
 }
 
 
@@ -160,7 +181,10 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
   const control=(t:TeamId)=>Math.floor(frame.teams[t].control??0);
   const positionLabel=(team:TeamId)=>{const p=position(team,'outpost');if(!p)return null;const mine=p.controller===team;return <small className={`bc-position ${p.controller}`} title={`前哨控制点：${p.controller==='red'?'红方':'蓝方'}${p.control==='full'?'完全':'临时'}控制`}>{mine?'⚑':'⚐'} {p.control==='full'?'完全':'临时'}{mine?'':'·失守'}</small>;};
   const invulnerable=(team:TeamId)=>baseProtected(frame,team);
-  return <Stage compactable>
+  const armor=pilot?frame.adaptive_armor?.teams[pilot]:undefined;
+  const notice=armor?.center_mm&&armor.selected_at!=null&&armor.fraction!=null&&frame.status==='running'&&
+    <ArmorNotice key={armor.selected_at} x={armor.center_mm[0]} y={armor.center_mm[1]} fraction={armor.fraction} age={frame.time-armor.selected_at} level={pilot?frame.radar?.[pilot].level:undefined}/>;
+  return <Stage compactable minHeight={840}>
     <div className="bc-top">
       {TEAMS.map(team=>{const base=frame.bases[team],op=frame.outposts?.[team],t=frame.teams[team] as {rebuild_credits?:number};return <div key={team} className={`bc-side ${team}`}>
         <div className="bc-outpost"><span>前哨站 <i className="bc-tower"/></span><b className={op&&op.hp<=0?'down':`held-${outpostHolder(frame,team)}`} title={outpostHolder(frame,team)===team?undefined:`已被${TEAM_LABEL[outpostHolder(frame,team)]}重建占领`}>{op?Math.ceil(Math.max(0,op.hp)):'—'}</b>{season==='2027'?positionLabel(team):<small title="可用重建次数">⚒ {t.rebuild_credits??0}</small>}</div>
@@ -181,14 +205,16 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
       </div>
     </div>
     {TEAMS.map(team=>{const list=[...frame.robots.filter(r=>r.team===team)].sort((a,b)=>team==='red'?b.slot-a.slot:a.slot-b.slot);return <div key={team} className={`bc-cards ${team}`}>
-      {list.map(r=><RobotCard key={r.id} r={r} image={image(r)} selected={selected===r.id} onSelect={onSelect} assemblies={stats.teams[team].assemblies} metadata={metadata} hidden={pilot!==null&&pilot!==team} player={r.id===player} buffs={robotBuffs(r,frame)}/>)}
+      {list.map(r=><RobotCard key={r.id} r={r} droneHP={r.model_slot?frame.robot_models?.[r.model_slot]?.drone?.impact_integrity:undefined} image={image(r)} selected={selected===r.id} onSelect={onSelect} assemblies={stats.teams[team].assemblies} metadata={metadata} hidden={pilot!==null&&pilot!==team} player={r.id===player} buffs={robotBuffs(r,frame)}/>)}
     </div>;})}
     {TEAMS.map(team=><Tickers key={team} frame={frame} team={team}/>)}
-    {banner&&<div key={banner.key} className={`bc-banner ${banner.team}`}><span>{banner.title}</span></div>}
+    <div className="bc-notices" role="status">
+      <div className="bc-toasts">{cards}</div>
+      {banner&&<div key={banner.key} className={`bc-banner ${banner.team}`}><span>{banner.title}</span></div>}
+    </div>
     <div className="bc-killfeed">{kills.map(k=>{const killer=find(k.killer),victim=find(k.victim);return <div key={k.key} className={`bc-kill ${k.team}`}>
       <span className={`bc-kill-bot ${killer?.team||other(k.team)}`}>{image(killer)&&<img src={image(killer)} alt=""/>}<em>{killer?.slot??'?'}</em></span><b>摧毁</b>
       <span className={`bc-kill-bot ${victim?.team||other(k.team)}`}>{image(victim)&&<img src={image(victim)} alt=""/>}<em>{victim?.slot??'?'}</em></span></div>;})}</div>
-    {pilot?<div className="bc-pilot-toasts" role="status">{cards}</div>:cards}
-    <div className="bc-mini"><MiniMap frame={frame} selected={selected} team={pilot||undefined} ghosts={pilot?ghosts:undefined}/></div>    <div className="bc-plate"><span>对抗赛 · 策略联赛</span><b>ROBOMASTER {season}</b></div>
+    <div className="bc-mini">{notice}<MiniMap frame={frame} selected={selected} team={pilot||undefined} ghosts={pilot?ghosts:undefined}/></div>    <div className="bc-plate"><span>对抗赛 · 策略联赛</span><b>ROBOMASTER {season}</b></div>
   </Stage>;
 }

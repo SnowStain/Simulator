@@ -58,7 +58,17 @@ imports['./media']={clock:()=> '06:50'};
 imports['./matchStats']=load('matchStats.ts');
 imports['./fortressAlert']=load('fortressAlert.ts');
 imports['./MiniMap']=load('MiniMap.tsx');
+imports['./pilotRune']=load('pilotRune.ts');
 imports['./DriveHud']=load('DriveHud.tsx');
+test('rune HUD shows the active pair clock, shrink threshold and team score',()=>{
+  const {RuneProgress}=imports['./DriveHud'];
+  const robot={role:'sentry',team:'blue'};
+  const blue={status:'activating',mode:'large',started:255,rounds:2,hit_count:4,ring_sum:34,min_ring:4,
+    pair_deadline:260.5,hit_deadline:262};
+  const frame={time:260,runes:{blue}};
+  const hud=renderToStaticMarkup(React.createElement(RuneProgress,{frame,robot,hold:null}));
+  for(const text of ['3/5 组','可补射 0.5 s','均环 8.5','至少 4 环','剩余 15.0 s'])assert.ok(hud.includes(text),hud);
+});
 const {impactSector,ammoLimit,assemblyExitLeft,postureWindow}=imports['./pilotHud'];
 imports['./pilot']=load('pilot.tsx');
 const {PlayerCockpit,PostureChoices}=imports['./pilot'];
@@ -114,7 +124,7 @@ test('the countdown and blocked video never expose the armor panel or its select
   assert.doesNotMatch(render({fpv_blocked_until:15},false,{children}),/自适应装甲|本队装甲示意图/);
   assert.doesNotMatch(render({alive:false},false,{children}),/自适应装甲|本队装甲示意图/);
   const live=render({},false,{children});
-  // G opens the panel independently of the HUD and pause menu.
+  // No manual armor board remains in the cockpit.
   assert.doesNotMatch(live,/drive-armor-open/);
   assert.doesNotMatch(render({},true,{children}),/继续并打开自适应装甲|drive-armor-board/);
   assert.doesNotMatch(live,/本队装甲示意图/);
@@ -234,19 +244,35 @@ test('only the current operation is sent, after positioning and before extractio
 
 test('a temporary barrel lock cuts the camera, a permanent lock only disables shooting',()=>{
   const hot=render({overheated:true});
-  assert.match(hot,/pilot-overheat-veil/);
+  assert.match(hot,/pilot-video-veil.*热量超限/);
   assert.match(hot,/pilot-vitals/);
+  assert.match(hot,/pilot-drive/);
   const permanent=render({overheated:true,heat_permanent_lock:true});
-  assert.doesNotMatch(permanent,/pilot-overheat-veil/);
+  assert.doesNotMatch(permanent,/pilot-video-veil/);
   assert.match(permanent,/永久热锁/);
 });
 
-test('cards hide telemetry until the referee clock releases it, with the session menu still available',()=>{
+test('a yellow card blocks only video across ground roles and expires on the referee clock',()=>{
+  for(const role of ['infantry','heavy','hero','engineer','sentry','scout']){
+    const html=render({role,fpv_blocked_until:11.5});
+    assert.match(html,/pilot-video-veil/);
+    assert.match(html,/pilot-vitals/);
+    assert.match(html,/pilot-drive/);
+    assert.match(html,/pilot-reticle/);
+    assert.match(html,/pilot-status/);
+    assert.doesNotMatch(html,/pilot-penalty/);
+  }
   const yellow=render({fpv_blocked_until:11.5,overheated:true},true);
   assert.match(yellow,/黄牌.*1\.5 s/);
   assert.match(yellow,/退出驾驶/);
-  assert.doesNotMatch(yellow,/pilot-vitals|pilot-reticle|pilot-drive|pilot-readouts|pilot-overheat-veil/);
-  assert.match(render({fpv_blocked_until:10}),/pilot-vitals/);
+  assert.match(yellow,/pilot-readouts/);
+  assert.equal(yellow.match(/pilot-video-veil/g).length,1);
+  assert.match(render({fpv_blocked_until:10,overheated:true}),/pilot-video-veil.*热量超限/);
+  assert.doesNotMatch(render({fpv_blocked_until:10}),/pilot-video-veil/);
+  assert.match(render({alive:false,fpv_blocked_until:11.5}),/respawn-buy/);
+});
+
+test('red cards still disqualify the seat even during a video interruption',()=>{
   const red=render({alive:false,red_card:true,fpv_blocked_until:11.5},true);
   assert.match(red,/红牌.*本局无法复活/);
   assert.doesNotMatch(red,/respawn-buy|respawn-free|立即复活|pilot-readouts/);
@@ -409,4 +435,30 @@ test('one click produces one request, and a retry preserves its original ID, slo
   assert.equal(orderReceipt([old,unrelated],1,order.request_id),null);
   assert.equal(orderReceipt([old,unrelated,result],1,order.request_id),result);
   assert.equal(orderReceipt([old],0,order.request_id),old);
+});
+
+test('radar notice maps plate coordinates and expires after five match seconds',()=>{
+  const {ArmorNotice}=load('player/AdaptiveArmor.tsx');
+  const show=(x,y,age)=>renderToStaticMarkup(React.createElement(ArmorNotice,{x,y,fraction:1/3,age}));
+  assert.match(show(32,95,0),/雷达加固 · 左上/);
+  assert.match(show(32,95,0),/cx="32" cy="30"/);
+  assert.match(show(67,62,1),/雷达加固 · 中央/);
+  assert.match(show(109,22,4.9),/雷达加固 · 右下/);
+  assert.equal(show(32,95,5),'');
+  assert.equal(show(32,95,-1),'');
+});
+
+test('radar maps use the last report, hide unreported enemies and retain legacy ghosts',()=>{
+  const {mapRobots}=imports['./MiniMap'];
+  const robots=[{id:'red-1',team:'red',x:3,y:2},{id:'blue-1',team:'blue',x:19,y:8},{id:'blue-3',team:'blue',x:20,y:7}];
+  const red={online:true,tracks:{'red-1':{point:[3,2]},'blue-3':{point:[14,4]}}};
+  const frame={robots,radar:{red}};
+  const contacts=mapRobots(frame,'red',[]);
+  assert.equal(contacts.length,2);
+  assert.equal(contacts[1].id,'blue-3');
+  assert.equal(contacts[1].x,14);
+  assert.equal(mapRobots(frame,'red').length,1);
+  red.online=false;
+  assert.equal(mapRobots(frame,'red',[]).length,1);
+  assert.equal(mapRobots({robots},'red',[robots[1]]).length,2);
 });

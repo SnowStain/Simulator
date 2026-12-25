@@ -1,10 +1,15 @@
 //! RMUC 2027 V1.0.0 referee rules (rules manual 2026-10-15). The 2026 rules stay in
 //! `rulebook.rs`; shared physics, projectiles, vision and the rune motor are reused.
-//! Darts, radar and electronic countermeasures are not part of this arena.
+#[path = "radar2027.rs"]
+pub(crate) mod radar2027;
 use super::*;
 
 #[path = "commander2027.rs"]
 mod commander2027;
+#[path = "darts2027.rs"]
+pub(crate) mod darts2027;
+#[path = "drone2027.rs"]
+mod drone2027;
 
 #[cfg(test)]
 #[path = "combat_2027_regression_tests.rs"]
@@ -50,6 +55,18 @@ pub struct Drone {
     pub last_strike: f64,
     #[serde(default)]
     pub launch_until: f64,
+    #[serde(default)]
+    pub land_at: f64,
+    #[serde(default)]
+    pub charge_until: f64,
+    #[serde(default)]
+    pub flight_phase: String,
+    #[serde(default)]
+    pub phase_until: f64,
+    #[serde(skip)]
+    pub(super) approach: Option<drone2027::Homeward>,
+    #[serde(skip)]
+    mission: drone2027::Mission,
 }
 
 pub fn make_drones(team: &str, slot: u32, design: &Value, arena: &Arena) -> Vec<Drone> {
@@ -81,6 +98,12 @@ pub fn make_drones(team: &str, slot: u32, design: &Value, arena: &Arena) -> Vec<
                 recover_until: 0.0,
                 last_strike: -1000.0,
                 launch_until: 0.0,
+                land_at: 0.0,
+                charge_until: 0.0,
+                flight_phase: String::new(),
+                phase_until: 0.0,
+                approach: None,
+                mission: Default::default(),
             }
         })
         .collect()
@@ -236,7 +259,7 @@ impl Engine {
         let room = (thresholds[cap as usize - 1].as_f64().unwrap() - r.experience).max(0.0);
         let base_gain = value.min(room);
         let mut bonus = 0.0;
-        if self.runes[&team].status == "active" && self.runes[&team].mode == "small" {
+        if self.rune_enabled(&team) && self.runes[&team].mode == "small" {
             bonus = base_gain.min((room - base_gain).max(0.0)).min((1200.0 - self.teams[&team].small_bonus_xp).max(0.0));
             self.teams.get_mut(&team).unwrap().small_bonus_xp += bonus;
         }
@@ -475,6 +498,7 @@ impl Engine {
         if let Some(orders) = commander.and_then(Value::as_array) {
             self.commander_orders_2027(orders, actions);
         }
+        self.direct_fleet(actions);
         for i in 0..self.robots.len() {
             if self.robots[i].red_card {
                 continue;
@@ -505,6 +529,7 @@ impl Engine {
             }
             if self.robots[i].role == "aerial" {
                 self.rules_rpc_2027(i, &actions[i].rpc);
+                self.drone_orders(i, &mut actions[i].rpc);
                 continue;
             }
             self.rules_rpc_2027(i, &actions[i].rpc);
@@ -593,6 +618,7 @@ impl Engine {
             return Err(format!("金币不足：需 {total:.0}，现有 {:.0}", t.resources));
         }
         t.resources -= total;
+        self.radar.get_mut(&self.robots[i].team).unwrap().spent += total;
         Ok(())
     }
     fn instant_revive_price_2027(&self, i: usize) -> f64 {
@@ -735,6 +761,7 @@ impl Engine {
             / self.logistics(&self.robots[i].team)
     }
     pub(super) fn respawn_2027(&mut self, i: usize, instant: bool) {
+        self.reset_radar_streak(i);
         let now = self.time();
         let capacity = self.buffer_capacity_2027();
         let b = self.rules["respawn"].clone();
@@ -792,6 +819,7 @@ impl Engine {
         self.robots[i].role != "aerial" && self.card_contact_at_2027(self.card_receiver_2027(i), zone)
     }
     fn card_contact_at_2027(&self, receiver: [f64; 3], zone: &Zone) -> bool {
+        if !self.dart_zone_enabled(zone) { return false; }
         let within = if zone.polygon.is_empty() {
             dist(receiver[0], receiver[1], zone.x, zone.y) <= zone.radius
         } else {
@@ -1084,6 +1112,11 @@ impl Engine {
             let receiver = self.card_receiver_2027(i);
             let cards: Vec<Zone> = self.arena.zones.iter()
                 .filter(|z| self.card_contact_at_2027(receiver, z)).cloned().collect();
+            if self.darts.values().any(|d| d.zone_off.iter().any(|&until| until>now)) {
+                for z in &self.arena.zones {
+                    if !self.dart_zone_enabled(z) { self.robots[i].zone_contacts.remove(&z.id); }
+                }
+            }
             let raw: Vec<String> = cards.iter().map(|z| z.id.clone()).collect();
             // Detecting any other card interrupts a pending crossing, including a card
             // belonging to another crossing group. Check before awarding this frame.
@@ -1213,8 +1246,8 @@ impl Engine {
             let mut spent = r.assembly_invulnerable_spent;
             let rune = &self.runes[team];
             let mut defense = self.teams[team].tech_defense;
-            let (mut attack, mut cooling, mut extra, mut vuln) = (1.0_f64, 1.0_f64, 0.0_f64, 0.0_f64);
-            if rune.status == "active" {
+            let (mut attack, mut cooling, mut extra, mut vuln) = (1.0_f64, 1.0_f64, 0.0_f64, self.radar_vulnerability(r));
+            if self.rune_enabled(team) {
                 defense = defense.max(rune.defense);
                 attack = attack.max(rune.attack);
                 cooling = cooling.max(rune.cooling);
@@ -1222,10 +1255,10 @@ impl Engine {
             if r.role == "heavy" && now < n(&self.rules["heavy"], "early_defense_until_s") && r.launcher != "installed" {
                 defense = defense.max(n(&self.rules["heavy"], "early_defense"));
             }
-            if active_until(r.crossing_defense_until, now) {
+            if self.crossing_enabled(r,false) && active_until(r.crossing_defense_until, now) {
                 defense = defense.max(r.crossing_defense);
             }
-            if r.crossing_buffs.contains_key("tunnel_through") {
+            if self.crossing_enabled(r,true) && r.crossing_buffs.contains_key("tunnel_through") {
                 cooling = cooling.max(n(&self.rules["buffs"]["crossings"]["tunnel_through"], "cooling_multiplier"));
             }
             if let Some(p) = self.posture_effect(r) {
@@ -1402,6 +1435,20 @@ impl Engine {
             {
                 continue;
             }
+            if let Some(target) = a.rpc.get("rune_target") {
+                // Check the physical muzzle after slew. Even a held input or
+                // multiple physics substeps can spend a click only once.
+                if target["last_shot_time"].as_f64() != Some(r.last_shot_time) {
+                    continue;
+                }
+                let (_, actual) = physics::muzzle(r);
+                let yaw = a.aim.unwrap_or(r.aim);
+                let desired = [yaw.cos()*a.pitch.cos(), yaw.sin()*a.pitch.cos(), a.pitch.sin()];
+                let error = actual.iter().zip(desired).map(|(x,y)| (x-y).powi(2)).sum::<f64>();
+                if error > 0.002_f64.powi(2) {
+                    continue;
+                }
+            }
             let heavy = is_42(&r.role);
             let fortress = format!("{}_fortress", r.team);
             let per_shot = if heavy { n(&self.rules["buffs"]["fortress"], "heavy_reserve_per_42mm") as u32 } else { 1 };
@@ -1538,26 +1585,7 @@ impl Engine {
         // `robot` stays the victim, which is what the broadcast text reads.
         self.armor_event("hit", json!({"robot":self.robots[index].id,"source":p.source,"team":p.team,"x":x,"y":y,"z":z,"damage":amount}), hit);
         if self.robots[index].hp <= 0.0 {
-            let capacity = self.buffer_capacity_2027();
-            // Rulebook p.74: the bar is 10 + (420 − remaining)/10 + 20 × paid revives, rounded.
-            let respawn_required = self.revive_bar_2027(index);
-            let r = &mut self.robots[index];
-            r.alive = false;
-            r.weak_until = None;
-            r.death_time = now;
-            // Death clears the shot heat and hands the chassis a full buffer.
-            r.heat = 0.0;
-            r.buffer_energy_j = capacity;
-            r.vx = 0.0;
-            r.vy = 0.0;
-            r.crossing_buffs.clear();
-            r.crossing_defense_until = 0.0;
-            r.pending_heal = None;
-            r.respawn_progress = 0.0;
-            r.respawn_required = respawn_required;
-            if r.unit_pickup.take().is_some() {
-                self.event("unit_pickup_cancelled", json!({"robot":self.robots[index].id}));
-            }
+            self.ground_death_2027(index);
             if let Some(source) = source.filter(|i| self.robots[*i].team == attacker) {
                 self.robots[source].kills += 1;
             }
@@ -1567,6 +1595,29 @@ impl Engine {
                 self.heavy_down(index);
             }
             self.event("destroy", json!({"robot":self.robots[index].id,"killer":p.source,"team":p.team,"x":x,"y":y,"z":z}));
+        }
+    }
+    fn ground_death_2027(&mut self, index: usize) {
+        let now = self.time();
+        let capacity = self.buffer_capacity_2027();
+        // Rulebook p.74: the bar is 10 + (420 − remaining)/10 + 20 × paid revives, rounded.
+        let respawn_required = self.revive_bar_2027(index);
+        let r = &mut self.robots[index];
+        r.alive = false;
+        r.weak_until = None;
+        r.death_time = now;
+        // Death clears the shot heat and hands the chassis a full buffer.
+        r.heat = 0.0;
+        r.buffer_energy_j = capacity;
+        r.vx = 0.0;
+        r.vy = 0.0;
+        r.crossing_buffs.clear();
+        r.crossing_defense_until = 0.0;
+        r.pending_heal = None;
+        r.respawn_progress = 0.0;
+        r.respawn_required = respawn_required;
+        if r.unit_pickup.take().is_some() {
+            self.event("unit_pickup_cancelled", json!({"robot":self.robots[index].id}));
         }
     }
     fn record_damage_2027(&mut self, source: Option<usize>, team: &str, amount: f64, xp_rate: f64, caliber: Option<&str>) {
@@ -1583,7 +1634,7 @@ impl Engine {
     pub(super) fn structure_defense(&self, team: &str, outpost: bool) -> f64 {
         let holder = if outpost { self.outposts[team].owner.as_deref().unwrap_or(team) } else { team };
         let rune = &self.runes[holder];
-        let mut defense = self.teams[holder].tech_defense.max(if rune.status == "active" { rune.defense } else { 0.0 });
+        let mut defense = self.teams[holder].tech_defense.max(if self.rune_enabled(holder) { rune.defense } else { 0.0 });
         if !outpost && self.fully_controls(&format!("{team}_outpost"), team) {
             defense = defense.max(n(&self.rules["structures"], "base_defense_while_own_outpost_position_fully_controlled"));
         }
@@ -1692,8 +1743,11 @@ impl Engine {
     pub(super) fn drone_strikes(&mut self) {
         let now = self.time();
         let cfg = &self.sim["drone_impact"];
+        let wear = if self.player_field { n(cfg, "player_guard_wear") } else { 1.0 };
         let (min_speed, min_impulse, interval, restitution, recovery) = (
             n(cfg, "min_normal_speed_mps"), n(cfg, "min_impulse_n_s"), n(cfg, "plate_interval_s"), n(cfg, "restitution"), n(cfg, "recovery_s"));
+        let wait = n(cfg, "wait_s");
+        let recognition = n(cfg, "recognition_s");
         for i in 0..self.robots.len() {
             if self.robots[i].role != "aerial" || !self.robots[i].drones.iter().any(|dr| dr.state == "flying") {
                 continue;
@@ -1705,72 +1759,65 @@ impl Engine {
             let radius = n(&design["drone"], "radius_m");
             for k in 0..self.robots[i].drones.len() {
                 let dr = &self.robots[i].drones[k];
-                if dr.state != "flying" {
+                if dr.state != "flying" || active_until(dr.recover_until, now) {
+                    continue;
+                }
+                let Some((outpost, owner)) = dr.mission.ready_target(now) else { continue };
+                let b = if outpost { &self.outposts[owner] } else { &self.bases[owner] };
+                if b.hp <= 0.0 || (outpost && b.owner.as_deref() == Some(&team)) || (!outpost && owner != enemy) {
                     continue;
                 }
                 let dr = dr.clone();
-                let mut targets: Vec<(bool, String)> = vec![(false, enemy.clone())];
-                for owner in ["red", "blue"] {
-                    let o = &self.outposts[owner];
-                    if o.hp > 0.0 && o.owner.as_deref() != Some(team.as_str()) {
-                        targets.push((true, owner.to_string()));
-                    }
-                }
-                for (outpost, owner) in targets {
-                    let b = if outpost { self.outposts[&owner].clone() } else { self.bases[&owner].clone() };
-                    if b.hp <= 0.0 {
+                for plate in self.field_plates_2027(b, outpost) {
+                    let (u, v, depth) = structures::coordinates(&plate, [dr.x, dr.y, dr.z]);
+                    if !(depth > -0.02 && depth <= radius + 0.015 && u.abs() <= plate.width / 2.0 + radius * 0.5 && v.abs() <= plate.height / 2.0 + radius * 0.5) {
                         continue;
                     }
-                    for plate in self.field_plates_2027(&b, outpost) {
-                        let (u, v, depth) = structures::coordinates(&plate, [dr.x, dr.y, dr.z]);
-                        if !(depth > -0.02 && depth <= radius + 0.015 && u.abs() <= plate.width / 2.0 + radius * 0.5 && v.abs() <= plate.height / 2.0 + radius * 0.5) {
-                            continue;
-                        }
-                        // The rotating outpost plate moves at omega x r.
-                        let spin = if outpost && !b.rotation_stopped { 0.8 * std::f64::consts::PI * (now / 5.0).min(1.0) * self.rune_direction } else { 0.0 };
-                        let (px, py) = (plate.center[0] - b.x, plate.center[1] - b.y);
-                        let plate_v = [-spin * py, spin * px, 0.0];
-                        let rel = [dr.vx - plate_v[0], dr.vy - plate_v[1], dr.vz - plate_v[2]];
-                        let approach = -(rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2]);
-                        if approach < min_speed || mass * approach * (1.0 + restitution) < min_impulse {
-                            continue;
-                        }
-                        let fresh = now - b.armor_hit_times[plate.face] >= interval - 1e-8 && now - dr.last_strike >= interval - 1e-8;
-                        let attack = if self.runes[&team].status == "active" { self.runes[&team].attack } else { 1.0 };
-                        let damage = (n(&self.rules["damage"], "aerial_impact") * attack * (1.0 - self.structure_defense(&owner, outpost))).round();
-                        let actual = if fresh { self.damage_structure_2027(&owner, outpost, plate.face, damage, &team) } else { 0.0 };
-                        let d = &mut self.robots[i].drones[k];
-                        // Bounce off the plate and wear the guard.
-                        let vn = rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2];
-                        d.vx -= (1.0 + restitution) * vn * plate.normal[0];
-                        d.vy -= (1.0 + restitution) * vn * plate.normal[1];
-                        d.vz -= (1.0 + restitution) * vn * plate.normal[2];
-                        d.recover_until = now + recovery;
-                        d.last_strike = now;
-                        if fresh {
-                            d.strikes += 1;
-                            d.integrity -= 1.0;
-                            if d.integrity <= 1e-9 {
-                                d.state = "disabled".into();
-                            }
-                        }
-                        if let Some(world) = self.physics.as_mut() {
-                            world.set_drone_velocity(i, k, [d.vx, d.vy, d.vz]);
-                        }
-                        let id = d.id.clone();
-                        if actual > 0.0 {
-                            self.robots[i].damage += actual;
-                            let rate = n(&self.rules["experience"], if outpost { "outpost_damage_xp_per_hp" } else { "base_damage_xp_per_hp" });
-                            let xp = if outpost { actual * rate } else { (actual * rate).ceil() };
-                            self.award_damage_xp_2027(None, &team, xp, None);
-                            let hangar = self.robots[i].id.clone();
-                            // A drone strike belongs to the hangar that launched it: `robot` lets the
-                            // reel credit the aerial chassis, `drone` lets the camera ride that drone.
-                            self.event(if outpost { "outpost_hit" } else { "base_hit" }, json!({"team":team,"robot":hangar,"target_team":owner,"x":dr.x,"y":dr.y,"z":dr.z,"damage":actual,"drone":id}));
-                        }
-                        self.event("drone_strike", json!({"team":team,"drone":id,"target":if outpost {"outpost"} else {"base"},"target_team":owner,"valid":fresh,"damage":actual}));
-                        break;
+                    // The rotating outpost plate moves at omega x r.
+                    let spin = if outpost && !b.rotation_stopped { 0.8 * std::f64::consts::PI * (now / 5.0).min(1.0) * self.rune_direction } else { 0.0 };
+                    let (px, py) = (plate.center[0] - b.x, plate.center[1] - b.y);
+                    let plate_v = [-spin * py, spin * px, 0.0];
+                    let rel = [dr.vx - plate_v[0], dr.vy - plate_v[1], dr.vz - plate_v[2]];
+                    let approach = -(rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2]);
+                    if approach < min_speed || mass * approach * (1.0 + restitution) < min_impulse {
+                        continue;
                     }
+                    let fresh = now - b.armor_hit_times[plate.face] >= interval - 1e-8 && now - dr.last_strike >= interval - 1e-8;
+                    let attack = if self.rune_enabled(&team) { self.runes[&team].attack } else { 1.0 };
+                    let damage = (n(&self.rules["damage"], "aerial_impact") * attack * (1.0 - self.structure_defense(owner, outpost))).round();
+                    let actual = if fresh { self.damage_structure_2027(owner, outpost, plate.face, damage, &team) } else { 0.0 };
+                    let d = &mut self.robots[i].drones[k];
+                    // Bounce off the plate and wear the guard.
+                    let vn = rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2];
+                    d.vx -= (1.0 + restitution) * vn * plate.normal[0];
+                    d.vy -= (1.0 + restitution) * vn * plate.normal[1];
+                    d.vz -= (1.0 + restitution) * vn * plate.normal[2];
+                    d.recover_until = now + recovery;
+                    d.last_strike = now;
+                    d.mission.repeat(d.recover_until, wait, recognition);
+                    if fresh {
+                        d.strikes += 1;
+                        d.integrity -= wear;
+                        if d.integrity <= 1e-9 {
+                            d.state = "disabled".into();
+                        }
+                    }
+                    if let Some(world) = self.physics.as_mut() {
+                        world.set_drone_velocity(i, k, [d.vx, d.vy, d.vz]);
+                    }
+                    let id = d.id.clone();
+                    if actual > 0.0 {
+                        self.robots[i].damage += actual;
+                        let rate = n(&self.rules["experience"], if outpost { "outpost_damage_xp_per_hp" } else { "base_damage_xp_per_hp" });
+                        let xp = if outpost { actual * rate } else { (actual * rate).ceil() };
+                        self.award_damage_xp_2027(None, &team, xp, None);
+                        let hangar = self.robots[i].id.clone();
+                        // A drone strike belongs to the hangar that launched it: `robot` lets the
+                        // reel credit the aerial chassis, `drone` lets the camera ride that drone.
+                        self.event(if outpost { "outpost_hit" } else { "base_hit" }, json!({"team":team,"robot":hangar,"target_team":owner,"x":dr.x,"y":dr.y,"z":dr.z,"damage":actual,"drone":id}));
+                    }
+                    self.event("drone_strike", json!({"team":team,"drone":id,"target":if outpost {"outpost"} else {"base"},"target_team":owner,"valid":fresh,"damage":actual}));
+                    break;
                 }
             }
         }
@@ -2546,30 +2593,20 @@ impl Engine {
             self.event("invalid_action", json!({"robot":p.source,"reason":"42mm cannot hit the rune"}));
             return;
         }
-        let state = self.runes[&p.team].clone();
-        // After each large activation only the inner rings keep detecting hits (table 5-24).
+        let state = &self.runes[&p.team];
         if state.mode == "large" && state.status == "activating" {
-            let activations = self.large_activations(&p.team);
-            if activations > 0 {
-                let rings = &self.rules["rune"]["large_rings_after_activations"][activations.min(2).to_string()];
-                let yaw = n(&self.arena.rune, "axis_yaw");
-                let (nx, ny) = (yaw.cos(), yaw.sin());
-                let [tx, ty, tz] = self.rune_target_points(&p.team)[arm];
-                let offset = (-(x - tx) * ny + (y - ty) * nx).hypot(z - tz);
-                let ring = (10.0 - (offset / 0.015).floor()).clamp(1.0, 10.0);
-                if ring < rings[0].as_f64().unwrap_or(1.0) {
-                    return;
-                }
+            let minimum = self.rune_min_ring_2027(&p.team);
+            if minimum > 1.0 && self.rune_ring(&p.team, arm, x, y, z) < minimum {
+                return;
             }
         }
-        let before = self.runes[&p.team].status.clone();
         self.rulebook_rune_hit(p, arm, x, y, z);
-        let after = &self.runes[&p.team];
-        if before != "active" && after.status == "active" && after.mode == "large" {
-            let team = p.team.clone();
-            let count = self.large_activations(&team) + 1;
-            self.rune_large_count.insert(team, count);
-        }
+    }
+    // Table 5-24 applies independently to each side, only on later attempts.
+    pub(super) fn rune_min_ring_2027(&self, team: &str) -> f64 {
+        let count = self.large_activations(team).min(2);
+        if count == 0 { return 1.0; }
+        self.rules["rune"]["large_rings_after_activations"][count.to_string()][0].as_f64().unwrap()
     }
     fn large_activations(&self, team: &str) -> u32 {
         self.rune_large_count.get(team).copied().unwrap_or(0)
@@ -2577,6 +2614,10 @@ impl Engine {
 
     // ---- After physics ----------------------------------------------------------------
     pub(super) fn after_step_2027(&mut self) {
+        let frame_time = self.time();
+        for drone in self.robots.iter_mut().flat_map(|r| &mut r.drones) {
+            drone.update_flight_phase(frame_time);
+        }
         self.update_referee_locks();
         let now = self.time();
         self.assembly_after_step_2027();

@@ -1,11 +1,11 @@
 import {ROLE_NAMES,type RobotHardware,type RobotSkin,type Role,type TeamId,type TeamLineup} from '../types';
-import type {Formation} from './transport';
+import type {ControlMode,Formation} from './transport';
 
 export type Rules={label:string;roles:Record<string,Role>;slots:number[];legal_models:number[];default_lineup:TeamLineup};
 export type Hardware={models:Record<string,RobotHardware>;default_season:'2027';seasons:Record<'2027',Rules>;builtin_skins?:RobotSkin[]};
 export type Catalog=Hardware&{skins:RobotSkin[];duration:number;version:string;engine:string;simulation_hz:number};
-export type Squad={lineup:TeamLineup;skins:Record<string,string>;focus:number;seat:number};
-export type Plan={season:'2027';team:TeamId;squads:Record<'2027',Squad>};
+export type Squad={sentryMode?:'automatic'|'semi_automatic';lineup:TeamLineup;skins:Record<string,string>;focus:number;seat:number;modes:Record<string,ControlMode>};
+export type Plan={season:'2027';team:TeamId;squads:Record<'2027',Record<TeamId,Squad>>};
 
 export const DOGLEG='/assets/rm27/robot-2771-spec2027.glb';
 // This is also applied to a server that is still finishing an older live game.
@@ -40,48 +40,72 @@ export function newPlan(hardware:Hardware):Plan{
     const balance=hardware.builtin_skins?.find(s=>s.base_model===305&&s.id==='balance');
     const skins:Record<string,string>=balance?{305:balance.id}:{};
     if(rules.legal_models.includes(2711))skins[2711]='heavy-concept';
-    return {lineup,skins,focus:rules.slots[0],seat};
+    const modes=Object.fromEntries(rules.slots.map(slot=>[slot,'ai' as const]));
+    return {lineup,skins,focus:rules.slots[0],seat,modes};
   }
-  return {season:hardware.default_season,team:'red',squads:{'2027':squad('2027')}};
+  return {season:hardware.default_season,team:'red',squads:{'2027':{red:squad('2027'),blue:squad('2027')}}};
+}
+
+export const PLAN_KEY='arena.player.plan.v3';
+export const sides:TeamId[]=['red','blue'];
+export const modes:ControlMode[]=['ai','idle','off'];
+export function playerSeat(rules:Rules,squad:Squad){
+  const canDrive=(slot:number)=>rules.slots.includes(slot)&&squad.modes[slot]!=='off';
+  return canDrive(squad.seat)?squad.seat:rules.slots.find(canDrive);
 }
 
 export function savedPlan(catalog:Catalog):Plan{
-  const defaults=newPlan(catalog);
+  const plan=newPlan(catalog),season=plan.season,rules=catalog.seasons[season];
   try{
-    const value=localStorage.getItem('arena.player.plan.v2')??localStorage.getItem('arena.player.plan.v1');
-    if(!value)return defaults;
-    const saved:Plan=JSON.parse(value);
-    if(!['red','blue'].includes(saved.team))return defaults;
-    // Older local plans stored both seasons. Keep the 2027 squad and discard the old selector.
-    const season='2027';
-    const rules=catalog.seasons[season],squad=saved.squads[season];
-    if(!rules.slots.includes(squad.seat)||rules.roles[squad.seat]==='aerial'||!rules.slots.includes(squad.focus))return defaults;
-    const lineup={...rules.default_lineup};
-    if(!localStorage.getItem('arena.player.plan.v2')&&defaults.squads[season].skins[305]&&!squad.skins[305])
-      squad.skins[305]=defaults.squads[season].skins[305];
-    for(const slot of rules.slots){
-      if(modelsFor(catalog,season,slot).some(model=>model.slot===squad.lineup[slot]))lineup[slot]=squad.lineup[slot];
+    const current=localStorage.getItem(PLAN_KEY),v2=localStorage.getItem('arena.player.plan.v2');
+    const value=current??v2??localStorage.getItem('arena.player.plan.v1');
+    if(!value)return plan;
+    const saved=JSON.parse(value);
+    if(!sides.includes(saved.team))return plan;
+    plan.team=saved.team;
+    for(const team of sides){
+      const old=saved.squads[season];
+      const source:Squad=current?old[team]:old;
+      const squad=plan.squads[season][team];
+      if(rules.slots.includes(source.focus))squad.focus=source.focus;
+      if(rules.slots.includes(source.seat))squad.seat=source.seat;
+      if(source.sentryMode==='semi_automatic')squad.sentryMode=source.sentryMode;
+      for(const slot of rules.slots){
+        if(modelsFor(catalog,season,slot).some(model=>model.slot===source.lineup[slot]))squad.lineup[slot]=source.lineup[slot];
+        if(current&&modes.includes(source.modes[slot]))squad.modes[slot]=source.modes[slot];
+      }
+      if(team===plan.team||rules.slots.every(slot=>squad.modes[slot]==='off')){
+        if(squad.modes[squad.seat]==='off')squad.modes[squad.seat]='ai';
+      }
+      if(current||team===plan.team){
+        const skins=Object.fromEntries(catalog.skins.filter(skin=>skin.base_model!==2771&&rules.legal_models.includes(skin.base_model)&&source.skins[skin.base_model]===skin.id).map(skin=>[skin.base_model,skin.id]));
+        if(!current&&!v2&&squad.skins[305]&&!skins[305])skins[305]=squad.skins[305];
+        if(rules.legal_models.includes(2711))skins[2711]='heavy-concept';
+        squad.skins=skins;
+      }
     }
-    squad.lineup=lineup;
-    squad.skins=Object.fromEntries(catalog.skins.filter(skin=>skin.base_model!==2771&&rules.legal_models.includes(skin.base_model)&&squad.skins[skin.base_model]===skin.id).map(skin=>[skin.base_model,skin.id]));
-    if(rules.legal_models.includes(2711))squad.skins[2711]='heavy-concept';
-    return {season,team:saved.team,squads:{'2027':squad}};
-  }catch{return defaults;}
+    return plan;
+  }catch{return newPlan(catalog);}
 }
 
 export function formation(plan:Plan,catalog:Catalog):Formation{
-  const {season,team}=plan,{lineup,seat,skins}=plan.squads[season];
-  const selected:Record<string,string>={};
-  for(const model of Object.values(lineup)){
-    const skin=catalog.skins.find(item=>item.base_model===model&&item.id===skins[model]);
-    if(skin)selected[model]=skin.id;
+  const {season,team}=plan,teams=plan.squads[season],{lineup,seat}=teams[team];
+  const opponent=team==='red'?'blue':'red';
+  function skinsFor(side:TeamId){
+    const squad=teams[side],selected:Record<string,string>={};
+    for(const [slot,model] of Object.entries(squad.lineup)){
+      if(squad.modes[slot]==='off')continue;
+      const skin=catalog.skins.find(item=>item.base_model===model&&item.id===squad.skins[model]);
+      if(skin)selected[model]=skin.id;
+      if(model===2711)selected[model]='heavy-concept';
+      if(model===2771)selected[model]='dogleg';
+    }
+    return selected;
   }
-  // Both teams use the same six-axis module. Keep other personal skins local.
-  const opponent:Record<string,string>={};
-  if(Object.values(lineup).includes(2711))selected[2711]=opponent[2711]='heavy-concept';
-  if(Object.values(lineup).includes(2771)&&catalog.builtin_skins?.some(s=>s.base_model===2771&&s.id==='dogleg'))
-    selected[2771]=opponent[2771]='dogleg';
-  return {season,team,lineup,slot:seat,red_skins:team==='red'?selected:opponent,blue_skins:team==='blue'?selected:opponent};
+  const modes={red:{...teams.red.modes},blue:{...teams.blue.modes}};
+  delete modes[team][seat];
+  return {season,team,lineup,...(catalog.seasons[season].roles[seat]==='aerial'?{sentry_mode:teams[team].sentryMode??'automatic'}:{}),opponent_lineup:teams[opponent].lineup,slot:seat,modes,
+    red_skins:skinsFor('red'),blue_skins:skinsFor('blue')};
 }
 
 export function roleTitle(model:RobotHardware){

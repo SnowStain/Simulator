@@ -1,12 +1,40 @@
 import {useEffect,useRef,useState} from 'react';
 import {Coins,Flag,Gamepad2,Maximize2,Minimize2,RotateCcw,Volume2,VolumeX,X} from 'lucide-react';
-import {ROLE_NAMES,type Robot} from './types';
+import {ROLE_NAMES,type Frame,type Robot} from './types';
+import {runeOperator,runeWindow} from './pilotRune';
 import {TEAM_LABEL} from './matchStats';
 import {canExtractCore,coreName,coreTravel,nextCoreStep,onAssemblyCard,pairDeadlines,type AssemblySnapshot,type CoreJob,type CoreSummary} from './pilotHud';
 import './driveHud.css';
 import {directFold} from './pilotHud';
 
 const roleName=(robot:Robot)=>robot.role==='heavy'?'重装':ROLE_NAMES[robot.role];
+
+export function RuneProgress({frame,robot,hold}:{frame:Frame;robot:Robot;hold:number|null}){
+  const state=frame.runes?.[robot.team];
+  if(!state||!runeOperator(robot))return null;
+  if(state.status==='idle'&&hold!==null){
+    const small=frame.time<180;
+    return <div className="pilot-work pilot-rune">
+      <div className="pilot-work-head"><b>按住 F · 启动{small?'小':'大'}能量机关</b><em>{hold===1?'等待裁判确认':Math.floor(hold*100)+'%'}</em></div>
+      <div className="pilot-work-track"><i style={{width:hold*100+'%'}}/></div>
+      <small>剩余 {small?state.small_chances:state.large_chances} 次机会 · 启动后 20 秒内完成击打</small>
+    </div>;
+  }
+  if(state.status!=='activating')return null;
+  const {pair,total,left}=runeWindow(state,frame.time);
+  const large=state.mode==='large';
+  const progress=large?state.rounds+Number(pair):state.hit_count;
+  return <div className="pilot-work pilot-rune">
+    <div className="pilot-work-head">
+      <b>{large?'大':'小'}能量机关 · {progress}/5 {large?'组':'臂'}</b>
+      <em>{pair?'可补射':'击打亮靶'} {left.toFixed(1)} s</em>
+    </div>
+    <div className="pilot-work-track"><i style={{width:100*left/(pair?1:2.5)+'%'}}/></div>
+    <small>剩余 {total.toFixed(1)} s · {large
+      ?<>已中 {state.hit_count} 臂{state.hit_count>0&&' · 均环 '+(state.ring_sum/state.hit_count).toFixed(1)}{state.min_ring>1&&' · 至少 '+state.min_ring+' 环'}</>
+      :'用 17 mm 依次击打亮起的装甲'}</small>
+  </div>;
+}
 
 export function DriveStart({robot,countdown,legs,climb,armed}:{robot:Robot;countdown:number|null;legs:boolean;climb:boolean;armed:boolean}){
   const counting=countdown!==null&&countdown>0;
@@ -16,7 +44,7 @@ export function DriveStart({robot,countdown,legs,climb,armed}:{robot:Robot;count
       :<strong>{countdown===0?'等待开赛':'正在准备驾驶舱'}</strong>}
     <div className="pilot-countdown-caption">{counting?'可自由驾驶 · 距己方基地超过 5 米判红牌':'等待比赛信号'}</div>
     <div className="drive-brief">WASD 移动　·　鼠标转向{armed&&'　·　左键开火'}
-      {legs&&'　·　空格跳跃'}{robot.model_slot===305&&'　·　Z 大跳'}{climb&&'　·　按住 F 登阶'}　·　{directFold(robot)?'E 折叠 / 展开云台　·　P 菜单':robot.transform_allowed?'P 菜单内折叠或展开云台':'P 菜单'}</div>
+      {legs&&'　·　空格跳跃'}{robot.model_slot===305&&'　·　Z 大跳'}{climb&&'　·　按住 X 登阶'}{runeOperator(robot)&&'　·　长按 F 2 秒启动能量机关'}　·　{directFold(robot)?'E 折叠 / 展开云台　·　P 菜单':robot.transform_allowed?'P 菜单内折叠或展开云台':'P 菜单'}</div>
   </div>;
 }
 
@@ -64,7 +92,7 @@ export function DriveMenu({robot,paused,canBuy,atSupply,masked,legs,climb,sentry
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
       }}>
-      <div className="pilot-heading"><Gamepad2 size={14}/><span>{confirming?'结束本局比赛？':'第一视角驾驶'}</span>
+      <div className="pilot-heading"><Gamepad2 size={14}/><span>{confirming?'结束本局比赛？':robot.role==='aerial'?'指挥手':'第一视角驾驶'}</span>
         <em>{paused?'已暂停':'驾驶中'} · {robot.team==='red'?'红':'蓝'}方 {robot.slot} 号</em>
         {!confirming&&<button className="pilot-x" onClick={onSound} aria-pressed={sound} aria-label={sound?'关闭声音':'开启声音'} title={sound?'关闭声音':'开启声音'}>{sound?<Volume2 size={13}/>:<VolumeX size={13}/>}</button>}
         <button className="pilot-x" onClick={close} aria-label="关闭面板"><span className="pilot-x-glyph" aria-hidden="true">✕</span></button>
@@ -97,18 +125,25 @@ export function DriveMenu({robot,paused,canBuy,atSupply,masked,legs,climb,sentry
           <button className="pilot-act-pause" disabled={!paused} onClick={onWatch}>观战模式</button>
           <button className="pilot-act-exit" onClick={()=>onConfirm(true)}><X size={13}/>退出驾驶</button>
         </div>
+        {robot.role==='aerial'?<div className="pilot-keys">
+          <span><kbd>M / N</kbd>战术地图 / 四机图传</span><span><kbd>J</kbd>哨兵指挥</span>
+          <span><kbd>I</kbd>飞镖目标</span><span><kbd>L</kbd>开舱</span>
+          <p>点击画面锁定鼠标，移动鼠标转动云台。按 M、N、J、I 自动释放，回到机库后恢复锁定。地图选点后确认下达指令。舱门全开后点击发射。</p>
+        </div>:<>
         <div className="pilot-hints-title">驾驶操作</div>
         <div className="pilot-keys">
           <span><kbd>WASD</kbd>移动底盘</span><span><kbd>鼠标 / 方向键</kbd>转动云台</span>
-          {armed&&<><span><kbd>左键</kbd>开火</span><span><kbd>按住右键</kbd>辅助瞄准装甲</span></>}
-          <span><kbd>X</kbd>刹车</span><span><kbd>C</kbd>超电输出 200 W</span>
+          {armed&&<><span><kbd>左键</kbd>开火</span><span><kbd>按住右键</kbd>{robot.role==='infantry'?'自瞄追踪':'辅助瞄准装甲'}</span></>}
+          <span><kbd>C</kbd>超电输出 200 W</span>
           <span><kbd>Shift</kbd>自旋，A / D 换向</span>
           {(legs||armed)&&<span><kbd>空格</kbd>{legs?'跳跃':'开火'}</span>}
           {robot.model_slot===305&&<span><kbd>Z</kbd>大跳 · 松开可再跳</span>}
           {canBuy&&<span><kbd>O</kbd>本地买弹</span>}
           <span><kbd>H</kbd>远程补给</span>
           {directFold(robot)&&<span><kbd>E</kbd>折叠 / 展开云台</span>}
-          {climb&&<span><kbd>按住 F</kbd>抵住台阶登阶</span>}
+          {climb&&<span><kbd>按住 X</kbd>抵住台阶登阶</span>}
+          {runeOperator(robot)&&<span><kbd>长按 F 2 秒</kbd>启动能量机关</span>}
+          {robot.role==='infantry'&&<span><kbd>Q</kbd>装甲板 / 能量机关自瞄</span>}
           {robot.role==='heavy'&&<>
             <span><kbd>I</kbd>按住取矿或选择装配</span><span><kbd>按住 J</kbd>工位安装 42 mm</span>
             <span><kbd>R</kbd>吊射瞄具</span>
@@ -116,7 +151,7 @@ export function DriveMenu({robot,paused,canBuy,atSupply,masked,legs,climb,sentry
           {sentry&&<span><kbd>Y</kbd>姿态选择与强化</span>}
           <span><kbd>P</kbd>关闭菜单并继续操控</span>
           <p>青色箭头指向车头。{armed&&'圆弧表示枪管热量。接近上限时自动停火。'}脱战 6 秒后可远程补给。{robot.role==='heavy'?'装好 42 mm 后可使用吊射，准星表示落点。':''}</p>
-        </div>
+        </div></>}
       </>}
     </div>
   </>;

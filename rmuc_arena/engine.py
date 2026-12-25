@@ -111,7 +111,7 @@ class Match:
         return line
 
     def __getattr__(self, name):
-        if name in ("tick", "time", "status", "winner", "reason", "seed", "duration", "arena", "robots", "bases", "outposts", "teams", "zones", "events", "projectiles"):
+        if name in ("tick", "time", "status", "winner", "reason", "seed", "duration", "arena", "robots", "bases", "outposts", "teams", "zones", "events", "projectiles", "darts"):
             return self._frame[name]
         raise AttributeError(name)
 

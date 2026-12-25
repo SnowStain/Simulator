@@ -65,29 +65,30 @@ export function Results({frame,metadata,stats,images,onNext,onClose,auto,paused=
   useEffect(()=>{if(!auto||paused)return;const id=window.setInterval(()=>setLeft(n=>Math.max(0,n-1)),1000);return()=>window.clearInterval(id);},[auto,paused]);
   useEffect(()=>{if(auto&&left===0)onNext();},[auto,left,onNext]);
   const dmg=(t:TeamId)=>(frame.teams[t] as {attack_damage?:number}).attack_damage??frame.teams[t].score,maxAssembly=(t:TeamId)=>{const a=stats.teams[t].assemblies.map((n,i)=>n?i+1:0);return Math.max(0,...a);};
-  return <Stage className="cer-results">
+  return <Stage className="cer-results" minHeight={920}>
     <div className="res-bg red"/><div className="res-bg blue"/>
     {TEAMS.map(t=>{const r=hero(t),img=r&&images[`${r.model_asset}|${t}|showcase`];return img?<img key={t} className={`res-robot ${t}`} src={img} alt=""/>:null;})}
-    {w&&<div className={`res-win ${w}`}>WIN</div>}
-    <header className="res-head">{TEAMS.map(t=><div key={t} className={`res-team ${t}`}><div><h2>{teamName(metadata,t)}</h2><small>{metadata?MODE_LABELS[metadata.teams[t].mode]:''}</small></div><TeamCrest metadata={metadata} team={t} size={150}/></div>)}
-      <div className="res-score"><b className="red">{w==='red'?1:0}</b><span>VS</span><b className="blue">{w==='blue'?1:0}</b></div></header>
-    <section className="res-verdict"><h3>胜利判定条件</h3>
-      <div className="res-structures">{TEAMS.map(t=>{const b=frame.bases[t],o=frame.outposts?.[t];return <div key={t} className={`res-struct ${t}`}>
-        <div className="res-outpost"><small>前哨站</small><b>{o?Math.ceil(Math.max(0,o.hp)):'—'}</b><i style={{width:`${o?Math.max(0,o.hp)/o.max_hp*100:0}%`}}/></div>
-        <div className="res-base"><small>基地</small><b>{Math.ceil(Math.max(0,b.hp))}</b><i style={{width:`${Math.max(0,b.hp)/b.max_hp*100}%`}}/></div></div>;})}
-        <div className="res-reason"><b>{v.headline}</b><span>{v.detail}</span></div></div>
-    </section>
-    <section className="res-detail"><h3>详细数据</h3>
-      {frameSeason(frame)==='2027'&&<Diverge label="累计控制度" red={Math.floor(frame.teams.red.control??0)} blue={Math.floor(frame.teams.blue.control??0)}/>}
-      <Diverge label="经济总量" red={stats.teams.red.economy} blue={stats.teams.blue.economy}/>
-      <Diverge label="总伤害量" red={dmg('red')} blue={dmg('blue')}/>
-      <Diverge label="击杀对手" red={frame.teams.red.kills} blue={frame.teams.blue.kills}/>
-      <div className="res-row"><b className="red">{stats.teams.red.shots42}/{stats.teams.red.shots17}</b><div className="res-bar"><span>大/小弹丸数</span><div><i className="red" style={{width:`${(stats.teams.red.shots42*10+stats.teams.red.shots17)/Math.max(1,stats.teams.red.shots42*10+stats.teams.red.shots17+stats.teams.blue.shots42*10+stats.teams.blue.shots17)*50}%`}}/><i className="blue" style={{width:`${(stats.teams.blue.shots42*10+stats.teams.blue.shots17)/Math.max(1,stats.teams.red.shots42*10+stats.teams.red.shots17+stats.teams.blue.shots42*10+stats.teams.blue.shots17)*50}%`}}/></div></div><b className="blue">{stats.teams.blue.shots42}/{stats.teams.blue.shots17}</b></div>
-    </section>
-    {TEAMS.map(t=>{const s=stats.teams[t];return <aside key={t} className={`res-tiles ${t}`}>
-      <Tile icon="✷" value={`大×${s.runes.large} 小×${s.runes.small}`} label="能量机关"/><Tile icon="⚙" value={maxAssembly(t)?`Lv.${maxAssembly(t)}`:'—'} label="最高装配"/>
-      <Tile icon="▲" value={`Lv.${s.levelMax}`} label="最高等级"/><Tile icon="◆" value={`×${stats.teams[t==='red'?'blue':'red'].outpostsLost}`} label="击毁前哨站"/></aside>;})}
-    <footer className="res-actions"><button onClick={onNext}>查看对局高光{left>0?` · ${left}s`:''}</button><button onClick={onClose}>{closeLabel}</button></footer>
+    <div className="res-layout">
+      <header className="res-head">{TEAMS.map(t=><div key={t} className={`res-team ${t}`}>{w===t&&<span className="res-win">WIN</span>}<div><h2>{teamName(metadata,t)}</h2><small>{metadata?MODE_LABELS[metadata.teams[t].mode]:''}</small></div><TeamCrest metadata={metadata} team={t} size={112}/></div>)}
+        <div className="res-score"><b className="red">{w==='red'?1:0}</b><span>VS</span><b className="blue">{w==='blue'?1:0}</b></div></header>
+      <section className="res-verdict"><h3>胜利判定条件</h3>
+        <div className="res-structures">{TEAMS.map(t=>{const b=frame.bases[t],o=frame.outposts?.[t];return <div key={t} className={`res-struct ${t}`}>
+          <div className="res-outpost"><small>前哨站</small><b>{o?Math.ceil(Math.max(0,o.hp)):'—'}</b><i style={{width:`${o?Math.max(0,o.hp)/o.max_hp*100:0}%`}}/></div>
+          <div className="res-base"><small>基地</small><b>{Math.ceil(Math.max(0,b.hp))}</b><i style={{width:`${Math.max(0,b.hp)/b.max_hp*100}%`}}/></div></div>;})}
+          <div className="res-reason"><b>{v.headline}</b><span>{v.detail}</span></div></div>
+      </section>
+      <section className="res-detail"><h3>详细数据</h3>
+        {frameSeason(frame)==='2027'&&<Diverge label="累计控制度" red={Math.floor(frame.teams.red.control??0)} blue={Math.floor(frame.teams.blue.control??0)}/>}
+        <Diverge label="经济总量" red={stats.teams.red.economy} blue={stats.teams.blue.economy}/>
+        <Diverge label="总伤害量" red={dmg('red')} blue={dmg('blue')}/>
+        <Diverge label="击杀对手" red={frame.teams.red.kills} blue={frame.teams.blue.kills}/>
+        <div className="res-row"><b className="red">{stats.teams.red.shots42}/{stats.teams.red.shots17}</b><div className="res-bar"><span>大/小弹丸数</span><div><i className="red" style={{width:`${(stats.teams.red.shots42*10+stats.teams.red.shots17)/Math.max(1,stats.teams.red.shots42*10+stats.teams.red.shots17+stats.teams.blue.shots42*10+stats.teams.blue.shots17)*50}%`}}/><i className="blue" style={{width:`${(stats.teams.blue.shots42*10+stats.teams.blue.shots17)/Math.max(1,stats.teams.red.shots42*10+stats.teams.red.shots17+stats.teams.blue.shots42*10+stats.teams.blue.shots17)*50}%`}}/></div></div><b className="blue">{stats.teams.blue.shots42}/{stats.teams.blue.shots17}</b></div>
+      </section>
+      {TEAMS.map(t=>{const s=stats.teams[t];return <aside key={t} className={`res-tiles ${t}`}>
+        <Tile icon="✷" value={`大×${s.runes.large} 小×${s.runes.small}`} label="能量机关"/><Tile icon="⚙" value={maxAssembly(t)?`Lv.${maxAssembly(t)}`:'—'} label="最高装配"/>
+        <Tile icon="▲" value={`Lv.${s.levelMax}`} label="最高等级"/><Tile icon="◆" value={`×${stats.teams[t==='red'?'blue':'red'].outpostsLost}`} label="击毁前哨站"/></aside>;})}
+      <footer className="res-actions"><button onClick={onNext}>查看对局高光{left>0?` · ${left}s`:''}</button><button onClick={onClose}>{closeLabel}</button></footer>
+    </div>
   </Stage>;
 }
 
@@ -198,15 +199,18 @@ export function Highlights({clips,frame,metadata,images,onDone}:{clips:Highlight
 // ---------------------------------------------------------------- MVP
 export function MvpCard({mvp,metadata,image,onBack,onClose,closeLabel='回到战场'}:{mvp:Mvp;metadata:Metadata|null;image?:string;onBack:()=>void;onClose:()=>void;closeLabel?:string}){
   const r:Robot=mvp.robot,team=r.team,{code,name}=nickname(r);
-  return <Stage className={`cer-mvp ${team}`}>
-    <div className="mvp-bg"/><div className="mvp-streak"/><div className="mvp-word">MVP</div>
-    <div className="mvp-team"><TeamCrest metadata={metadata} team={team} size={260}/><h2>{teamName(metadata,team)}</h2><small>{metadata?`${MODE_LABELS[metadata.teams[team].mode]} · ${metadata.teams[team].version.slice(0,10)}`:''}</small></div>
-    <div className="mvp-robot">{image&&<img src={image} alt=""/>}</div>
-    <div className="mvp-panel">
-      <div className="mvp-id"><em>{r.slot}</em><div><span>{name}</span><b>{robotName(r)}</b></div>{code&&<small>{code}</small>}</div>
-      {mvp.lines.map(l=><div key={l.label} className="mvp-line"><span>{l.label}</span><b>{l.value}{l.unit&&<small>{l.unit}</small>}</b></div>)}
-      {mvp.note&&<p>{mvp.note}</p>}
+  return <Stage className={`cer-mvp ${team}`} minHeight={1080}>
+    <div className="mvp-bg"/><div className="mvp-streak"/>
+    <div className="mvp-content">
+      <div className="mvp-word">MVP</div>
+      <div className="mvp-team"><TeamCrest metadata={metadata} team={team} size={260}/><h2>{teamName(metadata,team)}</h2><small>{metadata?`${MODE_LABELS[metadata.teams[team].mode]} · ${metadata.teams[team].version.slice(0,10)}`:''}</small></div>
+      <div className="mvp-robot">{image&&<img src={image} alt=""/>}</div>
+      <div className="mvp-panel">
+        <div className="mvp-id"><em>{r.slot}</em><div><span>{name}</span><b>{robotName(r)}</b></div>{code&&<small>{code}</small>}</div>
+        {mvp.lines.map(l=><div key={l.label} className="mvp-line"><span>{l.label}</span><b>{l.value}{l.unit&&<small>{l.unit}</small>}</b></div>)}
+        {mvp.note&&<p>{mvp.note}</p>}
+      </div>
+      <footer className="res-actions"><button onClick={onBack}>返回数据面板</button><button onClick={onClose}>{closeLabel}</button></footer>
     </div>
-    <footer className="res-actions"><button onClick={onBack}>返回数据面板</button><button onClick={onClose}>{closeLabel}</button></footer>
   </Stage>;
 }

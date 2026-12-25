@@ -88,14 +88,23 @@
 .bc-ticker{display:flex;align-items:center;gap:10px;min-width:380px;height:32px;padding:0 14px;font-size:17px;background:linear-gradient(90deg,rgba(150,20,28,.85),rgba(20,8,10,.55));clip-path:polygon(0 0,97% 0,100% 100%,0 100%);animation:bc-slide-l .35s ease-out}
 .blue .bc-ticker{flex-direction:row-reverse;background:linear-gradient(270deg,rgba(14,70,150,.85),rgba(6,14,30,.55));clip-path:polygon(3% 0,100% 0,100% 100%,0 100%);animation-name:bc-slide-r}
 .bc-ticker>span:nth-child(2){flex:1}.bc-ticker b{font-size:20px}.bc-ticker-icon{color:var(--gold);font-size:20px}
-.bc-banner{position:absolute;top:236px;left:50%;transform:translateX(-50%);padding:6px 120px;font-size:30px;font-weight:800;letter-spacing:2px;white-space:nowrap;background:radial-gradient(ellipse at center,rgba(220,30,40,.75),rgba(120,10,16,.35) 55%,transparent 72%);text-shadow:0 0 12px rgba(255,90,80,.85),0 2px 3px #000;animation:bc-banner 2.6s ease-out both}
+/* Reserve the upper row even if only a banner is active. Extra cards grow
+   the row, keeping the text below it and clear of the score and buffs. */
+.bc-notices{
+  --notice-top:254px;
+  position:absolute;inset:0;display:grid;justify-items:center;align-items:start;
+  grid-template-rows:var(--notice-top) minmax(min-content,calc(31.5% - var(--notice-top) - 21px)) auto;
+}
+.bc-toasts{grid-row:2;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:70%;zoom:.8}
+.bc-toasts:not(:empty){padding-bottom:10px}
+.bc-banner{grid-row:3;zoom:.8;padding:6px 120px;font-size:30px;font-weight:800;letter-spacing:2px;white-space:nowrap;background:radial-gradient(ellipse at center,rgba(220,30,40,.75),rgba(120,10,16,.35) 55%,transparent 72%);text-shadow:0 0 12px rgba(255,90,80,.85),0 2px 3px #000;animation:bc-banner 2.6s ease-out both}
 .bc-banner.blue{background:radial-gradient(ellipse at center,rgba(30,120,240,.75),rgba(10,50,120,.35) 55%,transparent 72%);text-shadow:0 0 12px rgba(90,170,255,.85),0 2px 3px #000}
 .bc-killfeed{position:absolute;right:16px;top:330px;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
 .bc-kill{display:flex;align-items:center;gap:8px;padding:4px 10px;background:linear-gradient(270deg,rgba(8,12,18,.9),rgba(8,12,18,.4));animation:bc-slide-r .3s ease-out}
 .bc-kill>b{font-size:16px;font-family:"PingFang SC",system-ui;color:#ffd36b}
 .bc-kill-bot{position:relative;width:64px;height:40px;border:2px solid var(--r);background:#11151b;overflow:hidden}.bc-kill-bot.blue{border-color:var(--b)}
 .bc-kill-bot img{position:absolute;left:50%;top:50%;width:120%;transform:translate(-48%,-50%)}.bc-kill-bot em{position:absolute;left:3px;bottom:-2px;font-size:20px;font-style:italic;font-weight:700;text-shadow:0 1px 3px #000}
-.bc-toast{position:absolute;bottom:108px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:18px;min-width:620px;padding:12px 26px 12px 16px;background:linear-gradient(90deg,rgba(10,14,20,.95),rgba(16,20,28,.86));border:1px solid var(--edge);border-left:5px solid var(--r);animation:bc-toast 4.2s ease-out both}
+.bc-toast{display:flex;align-items:center;gap:15px;min-width:400px;padding:8px 24px 8px 12px;white-space:nowrap;background:linear-gradient(90deg,rgba(10,14,20,.95),rgba(16,20,28,.86));border:1px solid var(--edge);border-left:5px solid var(--r);animation:bc-toast 4.2s ease-out both}
 .bc-toast.blue{border-left-color:var(--b)}
 .bc-toast-icon{width:62px;height:62px;display:grid;place-items:center;background:radial-gradient(circle,rgba(255,80,70,.35),transparent 70%)}.blue .bc-toast-icon{background:radial-gradient(circle,rgba(60,150,255,.35),transparent 70%)}
 .bc-toast-icon svg{width:52px;height:52px;fill:#fff;filter:drop-shadow(0 0 6px rgba(255,255,255,.6))}
@@ -114,10 +123,10 @@
    100 px cards keep the five-card row inside the compact canvas on both sides of the clock, and
    the tickers start below the row so a warning never covers a health bar. */
 .compact .bc-cards.red{right:calc(50% + 152px)}.compact .bc-cards.blue{left:calc(50% + 152px)}.compact .bc-card{width:100px}
-.compact .bc-tickers{top:244px}.compact .bc-killfeed{top:280px}.compact .bc-mini{width:260px;height:140px;right:18px;bottom:18px}.compact .bc-plate{display:none}.compact .bc-toast{bottom:40px}
+.compact .bc-tickers{top:244px}.compact .bc-killfeed{top:280px}.compact .bc-mini{width:260px;height:140px;right:18px;bottom:18px}.compact .bc-plate{display:none}
 @keyframes bc-slide-l{from{transform:translateX(-40px);opacity:0}}@keyframes bc-slide-r{from{transform:translateX(40px);opacity:0}}
 @keyframes bc-banner{0%{opacity:0;letter-spacing:22px}12%{opacity:1;letter-spacing:2px}85%{opacity:1}100%{opacity:0}}
-@keyframes bc-toast{0%{opacity:0;transform:translate(-50%,30px)}8%{opacity:1;transform:translate(-50%,0)}90%{opacity:1}100%{opacity:0}}
+@keyframes bc-toast{0%{opacity:0;transform:translateY(8px)}8%{opacity:1;transform:translateY(0)}90%{opacity:1}100%{opacity:0}}
 /* ---- in-world rune overlays (drei Html) */
 .rune-board{display:flex;gap:4px;font-family:"DIN Alternate","Bahnschrift",system-ui;pointer-events:none;transform:translateY(-40px)}
 .rune-board-side{display:flex;align-items:baseline;gap:6px;padding:2px 9px;background:rgba(8,12,18,.88);border:1px solid rgba(255,255,255,.18);color:#fff;white-space:nowrap}
@@ -190,29 +199,57 @@
 /* results */
 .cer-results{pointer-events:auto;background:linear-gradient(90deg,#3d0a10 0%,#10141b 38%,#10141b 62%,#082a5c 100%);animation:res-in .6s ease-out both}
 .res-bg{position:absolute;top:0;bottom:0;width:40%;opacity:.6}.res-bg.red{left:0;background:radial-gradient(ellipse at 20% 40%,rgba(236,50,57,.45),transparent 65%)}.res-bg.blue{right:0;background:radial-gradient(ellipse at 80% 40%,rgba(34,150,243,.45),transparent 65%)}
-.res-robot{position:absolute;top:300px;width:820px;opacity:.28;filter:saturate(.6)}.res-robot.red{left:-120px}.res-robot.blue{right:-120px;transform:scaleX(-1)}
-.res-win{position:absolute;top:20px;font:italic 900 220px/1 "DIN Alternate","Bahnschrift",system-ui;letter-spacing:10px;color:transparent;-webkit-text-stroke:3px rgba(255,190,90,.55);background:linear-gradient(180deg,rgba(255,170,60,.45),rgba(255,90,40,.05));-webkit-background-clip:text;background-clip:text}.res-win.red{left:40px}.res-win.blue{right:40px}
-.res-head{position:absolute;top:56px;left:0;right:0;height:200px}
-.res-team{position:absolute;top:0;display:flex;align-items:center;gap:40px}.res-team.red{right:calc(50% + 200px)}.res-team.blue{left:calc(50% + 200px);flex-direction:row-reverse}
-.res-team h2{font-size:58px;font-weight:800;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.res-team small{font-size:24px;color:#b9c4cc}.res-team.red>div{text-align:right}
-.res-score{position:absolute;left:50%;top:30px;transform:translateX(-50%);display:flex;align-items:center;gap:30px;font:italic 900 110px "DIN Alternate","Bahnschrift",system-ui}.res-score .red{color:#ff5a52}.res-score .blue{color:#3aa2ff}.res-score span{font-size:96px;color:#fff;text-shadow:0 0 20px rgba(255,190,90,.5)}
-.res-verdict,.res-detail{position:absolute;left:50%;transform:translateX(-50%);width:1080px}.res-verdict{top:290px}.res-detail{top:520px}
-.res-verdict h3,.res-detail h3{text-align:center;font-size:24px;font-weight:600;color:#b3bfc8;letter-spacing:4px;padding:6px 0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.08),transparent);margin-bottom:18px}
-.res-structures{display:grid;grid-template-columns:1fr 360px 1fr;align-items:center}.res-struct{display:flex;align-items:flex-end;gap:10px}.res-struct.red{grid-column:1;justify-content:flex-end}.res-struct.blue{grid-column:3;flex-direction:row-reverse;justify-content:flex-end}.res-reason{grid-column:2;grid-row:1;text-align:center;display:flex;flex-direction:column;gap:8px}
-.res-reason b{font:800 36px "PingFang SC",system-ui;color:#ffd36b}.res-reason span{font-size:18px;color:#c6d0d8}
-.res-base,.res-outpost{position:relative;display:flex;flex-direction:column;gap:4px;padding:6px 18px 12px;background:rgba(14,18,24,.85);border:1px solid rgba(255,255,255,.18);overflow:hidden}
-.res-base{width:250px}.res-outpost{width:150px}.res-base small,.res-outpost small{font-size:20px;color:#dfe5ea}.res-base b{font-size:58px;font-weight:700}.res-outpost b{font-size:34px;font-weight:700}
-.res-base i,.res-outpost i{position:absolute;left:0;bottom:0;height:6px;background:#ec3239}.blue .res-base i,.blue .res-outpost i{background:#2296f3}
-.res-row{display:grid;grid-template-columns:200px 1fr 200px;align-items:center;gap:18px;margin:12px 0}
-.res-row>b{font-size:42px;font-weight:700}.res-row>b.red{text-align:right}.res-bar>span{display:block;text-align:center;font:italic 700 24px "PingFang SC",system-ui;margin-bottom:6px}
-.res-bar>div{position:relative;height:8px;background:rgba(255,255,255,.1)}.res-bar i{position:absolute;top:0;bottom:0}.res-bar i.red{right:50%;background:linear-gradient(270deg,#ff5a52,#8e0f17)}.res-bar i.blue{left:50%;background:linear-gradient(90deg,#3aa2ff,#0b3f86)}
-.res-tiles{position:absolute;top:520px;display:grid;grid-template-columns:1fr 1fr;gap:10px;width:330px}.res-tiles.red{left:70px}.res-tiles.blue{right:70px}
-.res-tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:16px 8px;background:rgba(14,18,24,.82);border:1px solid rgba(255,255,255,.14)}.res-tile>span{font-size:34px;color:#ff6b63}.blue .res-tile>span{color:#5bb4ff}
-.res-tile b{font-size:26px;font-style:italic}.res-tile small{font-size:16px;color:#aab6bf}
-.res-actions{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);display:flex;gap:20px}.res-actions button{font-size:22px;padding:14px 34px;border-radius:4px;background:rgba(14,18,24,.9);border:1px solid rgba(255,255,255,.3);color:#eef2f5}.res-actions button:first-child{background:linear-gradient(90deg,#f2c35b,#e39b2d);color:#2a1a00;border:0;font-weight:700}
+.res-robot{position:absolute;top:50%;translate:0 -40%;width:820px;opacity:.24;filter:saturate(.6)}.res-robot.red{left:-120px}.res-robot.blue{right:-120px;transform:scaleX(-1)}
+.res-layout{
+  position:absolute;inset:0;margin:auto;width:1780px;height:min(93%,970px);
+  display:grid;grid-template-columns:326px 1fr 326px;column-gap:26px;
+  grid-template-rows:128px 178px 366px 60px;align-content:space-between;
+}
+.res-head{grid-column:1/-1;display:grid;grid-template-columns:1fr 300px 1fr;gap:12px;align-items:center}
+.res-team{display:flex;align-items:center;gap:26px;justify-content:flex-end}
+.res-team.red{text-align:right}
+.res-team.blue{grid-column:3;flex-direction:row-reverse}
+.res-team h2{font-size:46px;font-weight:800;line-height:1.3;max-width:410px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.res-team small{font-size:21px;color:#c8c2db}
+.res-win{padding:5px 18px;font:italic 900 28px/1.2 var(--num);letter-spacing:2px;color:#342008;background:linear-gradient(110deg,#ffcf64,#fff0bc);clip-path:polygon(10% 0,100% 0,90% 100%,0 100%)}
+.res-score{grid-area:1/2;display:flex;align-items:center;justify-content:center;gap:26px;font:900 88px/1 var(--num);font-variant-numeric:tabular-nums}
+.res-score .red{color:#ff635d}.res-score .blue{color:#4baeff}
+.res-score span{font-size:36px;font-style:italic;color:#e2daf5}
+.res-verdict,.res-detail{grid-column:2;border:1px solid var(--edge);background:#0e111acc}
+.res-verdict h3,.res-detail h3{text-align:center;font-size:21px;line-height:42px;font-weight:600;color:#d1cbe1;letter-spacing:4px;background:linear-gradient(90deg,transparent,#ffffff0f,transparent);border-bottom:1px solid #fff1}
+.res-structures{display:grid;grid-template-columns:1fr 370px 1fr;align-items:center;gap:12px;padding:14px 16px}
+.res-struct{display:grid;grid-template-columns:2fr 3fr;gap:10px}
+.res-struct.blue{grid-column:3;grid-template-columns:3fr 2fr}
+.res-struct.blue .res-base{grid-area:1/1}
+.res-reason{grid-area:1/2;text-align:center;display:grid;gap:6px;text-wrap:balance}
+.res-reason b{font-size:30px;line-height:1.2;color:#ffda81}
+.res-reason span{font-size:17px;line-height:1.45;color:#d3cde2}
+.res-base,.res-outpost{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;height:105px;gap:4px;background:#0b0b1caa;border:1px solid #ffffff21}
+.res-base small,.res-outpost small{font-size:18px;color:#cbc8da}
+.res-base b,.res-outpost b{font-size:46px;line-height:1.1;font-weight:700}
+.res-outpost b{font-size:35px}
+.res-base i,.res-outpost i{position:absolute;left:0;bottom:0;height:4px;background:#ff5658}
+.blue .res-base i,.blue .res-outpost i{background:#36a6ff}
+.res-detail{grid-row:3;display:grid;grid-template-rows:43px;grid-auto-rows:1fr;padding-bottom:8px}
+.res-row{display:grid;grid-template-columns:210px 1fr 210px;align-items:center;gap:24px}
+.res-row>b{font-size:36px;font-weight:700;font-variant-numeric:tabular-nums}
+.res-row>b.red{text-align:right}
+.res-bar>span{display:block;text-align:center;font-size:21px;line-height:1.35;font-weight:700;margin-bottom:7px}
+.res-bar>div{position:relative;height:6px;background:#ffffff15}
+.res-bar i{position:absolute;top:0;bottom:0}
+.res-bar i.red{right:50%;background:linear-gradient(270deg,#ff645b,#b22c35)}
+.res-bar i.blue{left:50%;background:linear-gradient(90deg,#55baff,#1762ac)}
+.res-tiles{grid-row:3;display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.res-tiles.red{grid-column:1}.res-tiles.blue{grid-column:3}
+.res-tile{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:7px;background:#100e20c9;border:1px solid #ffffff21}
+.res-tile>span{font-size:30px;color:#ff746c}.blue .res-tile>span{color:#5bb4ff}
+.res-tile b{font-size:24px;font-weight:700}.res-tile small{font-size:18px;color:#c1bbd3}
+.cer-results .res-actions{position:static;transform:none;grid-area:4/1/5/-1;justify-content:center}
+.res-actions{height:auto;padding:0;border:0;position:absolute;left:50%;bottom:44px;transform:translateX(-50%);display:flex;gap:20px}.res-actions button{font-size:22px;padding:14px 34px;border-radius:4px;background:rgba(14,18,24,.9);border:1px solid rgba(255,255,255,.3);color:#eef2f5}.res-actions button:first-child{background:linear-gradient(90deg,#f2c35b,#e39b2d);color:#2a1a00;border:0;font-weight:700}
 @keyframes res-in{from{opacity:0}}
 /* mvp */
 .cer-mvp{--c1:#ec3239;--c2:#5a0a10;pointer-events:auto;background:#07080b;animation:res-in .5s ease-out both}.cer-mvp.blue{--c1:#2296f3;--c2:#06264f}
+.mvp-content{position:absolute;inset:0;margin:auto;width:1920px;height:1080px}
 .mvp-bg{position:absolute;inset:0;background:radial-gradient(ellipse at 28% 55%,color-mix(in srgb,var(--c1) 45%,transparent),transparent 60%),linear-gradient(115deg,transparent 55%,rgba(255,255,255,.04) 55%,rgba(255,255,255,.04) 58%,transparent 58%)}
 .mvp-streak{position:absolute;left:-10%;right:-10%;top:52%;height:120px;background:linear-gradient(90deg,transparent,var(--c1),transparent);filter:blur(30px);opacity:.55;transform:rotate(-4deg);animation:mvp-streak 1.6s ease-out both}
 .mvp-word{position:absolute;left:60px;top:40px;font:italic 900 380px/1 "DIN Alternate","Bahnschrift",system-ui;letter-spacing:-6px;color:transparent;-webkit-text-stroke:5px var(--c1);filter:drop-shadow(0 0 22px var(--c1));opacity:.85;animation:mvp-word 1.2s ease-out both}

@@ -101,6 +101,8 @@
 .cer-lineup .li-bug,.cer-lineup .cer-skip,#viewport.drive-view .cer-results button,#viewport.drive-view .cer-mvp button{background:#170e2cea;border-color:#ae8bff;color:white}
 .cer-lineup .li-bug i,.cer-lineup .li-progress i.now{background:var(--signal)}
 .cer-lineup .li-progress i.done{background:var(--violet)}
+#viewport.drive-view .cer-results .res-actions button:first-child{background:#bda6ff;color:#190d36}
+#viewport.drive-view .cer-results .res-actions button:is(:hover,:focus-visible){background:#e3dbfc;color:#190d36}
 #viewport.drive-view .cer-results .res-verdict,#viewport.drive-view .cer-results .res-detail{background:#170e2cdb;border-color:#a789ff55}
 @media(max-width:810px){
   .bay .bay-title{width:90vw;bottom:12vh;top:auto}
@@ -125,3 +127,20 @@
 .cer-lineup .li-progress i.now{box-shadow:0 0 9px var(--signal)}
 #viewport.drive-view .drive-check fieldset button{display:grid;justify-items:start;gap:3px}
 #viewport.drive-view .drive-check button[aria-pressed=true] small{color:white}
+
+.bay-team-counts,.bay-control{display:flex;gap:5px;flex:none}
+.bay-team-counts span,.bay-control button,.bay-seat-lock{display:flex;align-items:center;justify-content:center;gap:5px;background:#18112bea;border:1px solid var(--edge);color:var(--soft);font-size:clamp(12px,.92vw,16px);padding:9px 2px;flex:1}
+.bay-team-counts b{color:var(--side)}
+.bay .bay-control button{transition:none}
+.bay .bay-control button[aria-pressed=true]{background:var(--signal);color:var(--night);border-color:var(--signal)}
+.bay .bay-control button:enabled:hover{border-color:var(--signal)}
+.bay .bay-seat-lock{color:var(--signal)}
+.bay .bay-options{flex-shrink:0}
+.bay .bay-members button[data-control=off]:not([aria-pressed=true]){opacity:.6;border-style:dashed}
+.bay .bay-members button[data-control=ai] span{color:var(--signal)}
+.bay .bay-members button>span{white-space:nowrap}
+.bay .bay-switches div{flex:1.65}
+.bay .bay-switches button{font-size:clamp(12px,1vw,18px)}
+.bay .bay-switches .soul-season{font-size:clamp(12px,1vw,16px)}
+@media(max-width:1150px){.bay-team-counts span{font-size:11px;gap:3px}.bay .bay-members small{font-size:10px}}
+@media(max-width:810px){.bay .bay-members button>span{display:flex;font-size:11px}.bay .bay-switches .soul-season{display:none}.bay-team-counts,.bay-control{flex-wrap:wrap}.bay-team-counts span,.bay-control button{white-space:nowrap}}

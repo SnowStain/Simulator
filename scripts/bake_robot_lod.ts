@@ -10,6 +10,7 @@ import {lodError,farError,lodKey,readLevels,fieldDetailNodes,STEP_FIELD,STEP_OUT
 import {BALANCE_CAD,OMNI_CAD} from '../frontend/src/rmCad';
 import {HEAVY_CONCEPT} from '../frontend/src/heavyConcept';
 
+import {DART_ASSET,STATION_ASSET} from '../frontend/src/dartStations';
 import {exterior} from './heavy_exterior';
 
 await opt.ready;
@@ -17,7 +18,7 @@ opt.useExperimentalFeatures=true;
 
 async function bake(tolerance:number){
   const bytes:Buffer[]=[],saved=new Map<number,Uint32Array>();
-  for(const url of [BALANCE_CAD,OMNI_CAD,'/assets/rm27/robot-2771-spec2027.glb',HEAVY_CONCEPT,STEP_FIELD,STEP_OUTPOST,'/assets/rune-ch4v2.glb','/assets/rune-rmuc2027.glb']){
+  for(const url of [BALANCE_CAD,OMNI_CAD,'/assets/rm27/robot-2771-spec2027.glb',HEAVY_CONCEPT,STEP_FIELD,STATION_ASSET,DART_ASSET,STEP_OUTPOST,'/assets/rune-ch4v2.glb','/assets/rune-rmuc2027.glb']){
     const buf=await readFile('frontend/public'+url);
     const loader=new GLTFLoader();
     // Only index and vertex streams are read. Bun has no browser image decoder.

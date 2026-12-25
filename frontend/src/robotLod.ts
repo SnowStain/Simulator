@@ -7,8 +7,8 @@ export const farError = .009;
 export const PREVIOUS_STEP_FIELD='/assets/map-rmuc2027-play.glb';
 export const STEP_FIELD='/assets/map-rmuc2027-terrain.glb';
 export const STEP_OUTPOST='/assets/outpost-rmuc2027.glb';
-export const fieldDetailNodes=new Set(['CADResource19A','CADResource19B','CADDartMechanism19A','CADDartMechanism19B',
-  'CADGantry19A','CADFan19A','CADFan19B','CADDartDrive19A','CADDartDrive19B','StepVentsRed','StepVentsBlue']);
+export const fieldDetailNodes=new Set(['CADResource19A','CADResource19B',
+  'CADGantry19A','CADFan19A','CADFan19B','StepVentsRed','StepVentsBlue']);
 
 // The input is the *prepared* template, including the joint-local colour
 // batches. A rebuilt asset with different positions or topology falls back to

@@ -46,3 +46,11 @@ test('a previously hit large-rune arm can become a pending target again',()=>{
   assert.equal(runeArmLight(state,0,2.1),'hit');
   assert.equal(runeArmLight(state,0,3),'target');
 });
+
+test('large rune clears prior pairs without hiding the new targets',()=>{
+  const state={status:'activating',mode:'large',lit:[0,1],activated_arms:[0,2,3,4],
+    targets:[{arm:0,last_hit_at:2,last_hit_valid:true}]};
+  assert.equal(runeArmLight(state,0,2.05),'target');
+  assert.equal(runeArmLight(state,0,3),'target');
+  assert.equal(runeArmLight(state,2,3),'off');
+});

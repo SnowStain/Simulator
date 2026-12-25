@@ -1,8 +1,23 @@
 import * as THREE from 'three';
 import {cloneForTeam,LED_COLORS} from './teamMaterials';
-import type {TeamId} from './types';
+import type {Frame,TeamId} from './types';
 
 export const BASE_RECEIVER='/assets/base-crown-rmuc2027.glb';
+
+export function bindDartDetector(asset:THREE.Object3D,team:TeamId){
+  const detector=asset.getObjectByName('DartDetector');
+  if(!detector)return;
+  // The firing team reports displacement along field Y (world Z).
+  // Blue's base turns through pi, reversing the rail's local Z axis.
+  const attacker=team==='red'?'blue':'red',sign=team==='red'?1:-1;
+  const center=detector.position.z;
+  return (frame:Frame,previous:Frame|null,alpha:number)=>{
+    const offset=frame.darts?.[attacker]?.offset;
+    if(offset==null){detector.position.z=center;return;}
+    const from=previous?.darts?.[attacker]?.offset??offset;
+    detector.position.z=center+sign*THREE.MathUtils.lerp(from,offset,THREE.MathUtils.clamp(alpha,0,1));
+  };
+}
 
 // In the radial STEP export the graphite neck of base-ch4 is packed into
 // BaseHousing along with the horizontal dart receiver. The latter crosses

@@ -124,6 +124,139 @@ fn default_infantry_performance_is_hp_and_cooling() {
     }
 }
 
+fn rune_shot(m: &mut Engine, team: &str, offset: f64) {
+    let arm = m.runes[team].lit[0];
+    let [x, y, z] = m.rune_target_points(team)[arm];
+    let yaw = n(&m.arena.rune, "axis_yaw");
+    let sign = if team == "red" { 1.0 } else { -1.0 };
+    let p = Projectile {
+        id: 1, source: format!("{team}-3"), team: team.into(), role: "infantry".into(),
+        x: x - sign * yaw.cos() * 0.1, y: y - sign * yaw.sin() * 0.1, z: z + offset,
+        vx: sign * yaw.cos() * 25.0, vy: sign * yaw.sin() * 25.0, vz: 0.0,
+        remaining: 10.0, damage: 20.0, radius: 0.0084, deployed: false,
+    };
+    m.projectiles.push(p);
+    m.micro_dt = physics::PHYSICS_DT;
+    m.fly_projectiles();
+}
+
+#[test]
+fn rune_player_field_both_faces_take_real_shots_and_small_buff_expires() {
+    let mut m = Engine::new(42, 420.0, "rmuc2027").unwrap();
+    m.advance(&json!({"player_drive":true, "player_field":true, "red":{"3":{"rune_start":true}}, "blue":{"7":{"rune_start":true}}}));
+    for team in ["red", "blue"] {
+        assert_eq!(m.runes[team].status, "activating");
+        assert_eq!(m.runes[team].small_chances, 0);
+        for expected in 1..=5 {
+            rune_shot(&mut m, team, 0.0);
+            assert_eq!(m.runes[team].hit_count, expected, "{team}");
+        }
+        assert_eq!(m.runes[team].defense, 0.25);
+        assert_eq!(m.runes[team].active_until, m.time() + 45.0);
+    }
+    let i = m.robots.iter().position(|r| r.id == "red-3").unwrap();
+    let before = m.robots[i].experience;
+    m.gain_xp_2027(i, 100.0);
+    assert_eq!(m.robots[i].experience, before + 200.0);
+    m.tick += 901;
+    m.update_rune_motor();
+    assert_eq!(m.runes["red"].status, "idle");
+    assert_eq!(m.runes["red"].defense, 0.0);
+}
+
+#[test]
+fn rune_grants_accumulate_and_a_held_request_spends_one_chance() {
+    let mut m = Engine::new(42, 420.0, "rmuc2027").unwrap();
+    let request = json!({"rune_start":true});
+    let red = m.robots.iter().position(|r| r.id == "red-3").unwrap();
+    let heavy = m.robots.iter().position(|r| r.id == "red-1").unwrap();
+    m.rulebook_rpc_2027(heavy, &request);
+    m.robots[red].weak = true;
+    m.rulebook_rpc_2027(red, &request);
+    assert_eq!(m.runes["red"].small_chances, 1);
+    m.robots[red].weak = false;
+    for (second, small, large) in [(0, 1, 0), (90, 2, 0), (180, 2, 1), (255, 2, 2), (330, 2, 3)] {
+        m.tick = second * 20;
+        m.advance(&json!({}));
+        assert_eq!((m.runes["red"].small_chances, m.runes["red"].large_chances), (small, large));
+    }
+    m.rulebook_rpc_2027(red, &request);
+    m.rulebook_rpc_2027(red, &request);
+    assert_eq!(m.runes["red"].large_chances, 2);
+    assert_eq!(m.runes["red"].lit.len(), 2);
+    assert_eq!(m.runes["blue"].large_chances, 3);
+    rune_shot(&mut m, "red", 0.0);
+    m.tick += 20;
+    m.update_rune_motor();
+    assert_eq!(m.runes["red"].rounds, 1);
+    m.tick += 50;
+    m.update_rune_motor();
+    let r = &m.runes["red"];
+    assert_eq!((r.rounds, r.hit_count, r.large_chances), (0, 0, 2));
+    assert_eq!(r.status, "activating");
+}
+
+#[test]
+fn rune_large_single_and_double_finishes_shrink_only_the_scoring_face() {
+    let mut m = Engine::new(42, 420.0, "rmuc2027").unwrap();
+    m.tick = 3600;
+    m.runes.get_mut("red").unwrap().large_chances = 3;
+    m.start_rune_2027("red");
+    let xp = |m: &Engine| m.robots.iter().filter(|r| r.team == "red" && r.role == "infantry")
+        .map(|r| r.experience).sum::<f64>();
+    let before = xp(&m);
+    for _ in 0..5 {
+        rune_shot(&mut m, "red", 0.0);
+        assert_eq!(m.runes["red"].pair_deadline, m.time() + 1.0);
+        m.tick += 20;
+        m.update_rune_motor();
+    }
+    let r = &m.runes["red"];
+    assert_eq!((r.hit_count, r.rounds, r.status.as_str()), (5, 5, "active"));
+    assert_eq!((r.attack, r.defense, r.cooling, r.active_until-m.time()), (3.0, 0.5, 5.0, 30.0));
+    assert_eq!(xp(&m)-before, 750.0);
+    m.tick = 5100;
+    m.update_rune_motor();
+    m.start_rune_2027("red");
+    assert_eq!(m.rune_snapshots()["red"]["min_ring"], 4.0);
+    rune_shot(&mut m, "red", 0.120);
+    assert_eq!(m.runes["red"].hit_count, 0);
+    for _ in 0..10 {
+        rune_shot(&mut m, "red", 0.100);
+    }
+    let r = &m.runes["red"];
+    assert_eq!((r.hit_count, r.attack, r.defense, r.cooling, r.active_until-m.time()), (10, 1.5, 0.25, 2.0, 60.0));
+    assert_eq!(m.rune_min_ring_2027("blue"), 1.0);
+    m.tick = 6600;
+    m.update_rune_motor();
+    m.start_rune_2027("red");
+    assert_eq!(m.rune_snapshots()["red"]["min_ring"], 7.0);
+    rune_shot(&mut m, "red", 0.070);
+    assert_eq!(m.runes["red"].hit_count, 0);
+    rune_shot(&mut m, "red", 0.050);
+    assert_eq!(m.runes["red"].hit_count, 1);
+    m.tick += 400;
+    m.update_rune_motor();
+    assert_eq!(m.runes["red"].status, "idle");
+    assert_eq!(m.runes["red"].hit_count, 0);
+}
+
+#[test]
+fn rune_fifth_group_first_hit_before_deadline_earns_the_buff() {
+    let mut m = Engine::new(42, 420.0, "rmuc2027").unwrap();
+    m.tick = 3600;
+    m.runes.get_mut("blue").unwrap().large_chances = 1;
+    m.start_rune_2027("blue");
+    m.tick += 390;
+    m.update_rune_motor();
+    for _ in 0..9 { rune_shot(&mut m, "blue", 0.0); }
+    m.tick += 10;
+    m.update_rune_motor();
+    assert_eq!(m.runes["blue"].status, "active");
+    assert_eq!(m.runes["blue"].active_until - m.time(), 50.0);
+    assert_eq!(m.large_activations("blue"), 1);
+}
+
 #[test]
 fn rune_has_rulebook_constant_and_reset_sine_motion() {
     let mut m = Engine::new(42, 420.0, "rmuc2027").unwrap();

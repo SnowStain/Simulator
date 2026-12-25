@@ -28,8 +28,17 @@ def validate_commander_action(action):
     if not isinstance(action, dict):
         raise ValueError("指挥操作格式无效")
     fields = set(action)
-    if fields in ({"revive"}, {"confirm_revive"}, {"remote_heal"}):
+    if fields == {"drone_mode"}:
+        valid = action["drone_mode"] in ("attack", "scout", "intercept")
+    elif fields in ({"dart_open"}, {"dart_switch"}):
+        valid = next(iter(action.values())) in ("outpost", "fixed", "random_fixed", "random_moving", "terminal_moving")
+    elif fields == {"dart_fire"}:
+        valid = action["dart_fire"] is True
+    elif fields in ({"revive"}, {"confirm_revive"}, {"remote_heal"}):
         valid = next(iter(action.values())) is True
+    elif fields == {"radar_wave"}:
+        code = action["radar_wave"]
+        valid = isinstance(code, str) and re.fullmatch(r"[0-9A-Za-z]{6}", code)
     elif fields == {"marker"}:
         point = action["marker"]
         valid = (isinstance(point, list) and len(point) == 2 and
@@ -45,34 +54,47 @@ def validate_commander_action(action):
     else:
         valid = False
     if not valid:
-        raise ValueError("每次仅允许一项有效的哨兵指挥操作")
+        raise ValueError("每次仅允许一项有效的指挥操作")
     return action
 
 
 class CommanderOrders:
     """Each request id has one payload and at most one receipt for this match."""
     def __init__(self, robots):
+        self.hangars = {(r["team"], r["slot"]) for r in robots if r["role"] == "aerial"}
         self.sentries = {(r["team"], r["slot"]) for r in robots if r["role"] == "sentry"}
         self.lock = threading.Lock()
         self.pending = {}
         self.requests = {}
         self.receipts = {}
+        # Updated only by the simulation thread, after referee settlement.
+        self.destinations = {}
 
     def submit(self, team, slot, request_id, action, *, active):
-        if type(slot) is not int or (team, slot) not in self.sentries:
+        validate_commander_action(action)
+        if "drone_mode" in action:
+            if type(slot) is not int or (team, slot) not in self.hangars:
+                raise ValueError("该编号未部署无人机库")
+        elif next(iter(action)) in ("dart_open", "dart_switch", "dart_fire"):
+            if type(slot) is not int or slot != 8 or team not in ("red", "blue"):
+                raise ValueError("飞镖系统编号为 8")
+        elif "radar_wave" in action:
+            if type(slot) is not int or slot != 9 or team not in ("red", "blue"):
+                raise ValueError("雷达系统编号为 9")
+        elif type(slot) is not int or (team, slot) not in self.sentries:
             raise ValueError("该编号未部署哨兵")
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
             raise ValueError("指挥请求编号无效")
         order = {"team":team, "slot":slot, "request_id":request_id,
-                 "action":copy.deepcopy(validate_commander_action(action))}
+                 "action":copy.deepcopy(action)}
         with self.lock:
             if request_id in self.requests:
                 if self.requests[request_id] != order:
                     raise ValueError("该请求编号已用于另一条指令")
             elif not active:
-                raise ValueError("比赛进行中才可下达哨兵指令")
+                raise ValueError("比赛进行中才可下达指挥指令")
             elif (team, slot) in self.pending:
-                raise ValueError("上一条哨兵指令尚未结算")
+                raise ValueError("上一条指挥指令尚未结算")
             else:
                 self.requests[request_id] = order
                 self.pending[team, slot] = order
@@ -94,4 +116,6 @@ class CommanderOrders:
                     key = event["request_id"]
                     order = self.requests[key]
                     self.receipts[key] = dict(event)
+                    if event["type"] == "commander_applied" and "marker" in order["action"]:
+                        self.destinations[event["robot"]] = order["action"]["marker"]
                     self.pending.pop((order["team"], order["slot"]))

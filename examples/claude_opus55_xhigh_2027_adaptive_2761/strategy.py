@@ -769,6 +769,8 @@ def aerial(robot, ctx):
                 commands[key] = {'dock': True}
             continue
         if d['state'] == 'docked':
+            # Every sortie starts beside the gantry, including the one after charging.
+            memory[d['id']] = {'mode': 'exit'}
             commands[key] = {'launch': True}
             continue
         exit_point = gantry_exit(hangar, target, ctx)

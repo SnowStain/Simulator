@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 mod rulebook;
 mod penalties;
 mod season2027;
+mod rune_aim;
 mod adaptive_armor;
 mod physics;
 mod swept_bounds;
@@ -416,6 +417,8 @@ pub struct Robot {
     /// Aerial robots carried by a 2027 aerial system's hangar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drones: Vec<season2027::Drone>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drone_mode: String,
 }
 impl Robot {
     pub fn design_slot(&self) -> u32 {
@@ -599,6 +602,9 @@ pub struct Engine {
     /// out of the model JSON for every projectile that passed an aerial robot.
     drone_radius: Vec<f64>,
     pub events: Vec<Value>,
+    radar: BTreeMap<String, season2027::radar2027::Radar>,
+    darts: BTreeMap<String, season2027::darts2027::Darts>,
+    locator_offline: std::collections::HashSet<String>,
     armor: Option<adaptive_armor::Armor>,
     /// Recorded on the first tick only. Archived matches keep their original fixture coordinates.
     player_field: bool,
@@ -1034,8 +1040,12 @@ impl Engine {
         }
         let mut robots = Vec::new();
         let fixed_slots = lineups.as_ref().map(|teams| teams.values().all(|items| {
-            items.len()==slot_ids.len() && slot_ids.iter().all(|slot| items.iter().any(|item| item.slot==*slot &&
-                conf.robot_designs[&item.model.to_string()]["role"]==roles[slot_ids.iter().position(|s|s==slot).unwrap()]))
+            // A reduced driving roster still uses each robot's numbered pad.
+            (player_terrain || items.len() == slot_ids.len()) && items.iter().all(|item| {
+                slot_ids.iter().position(|slot| *slot == item.slot).is_some_and(|i| {
+                    conf.robot_designs[&item.model.to_string()]["role"] == roles[i]
+                })
+            })
         })).unwrap_or(true);
         for team in ["red", "blue"] {
             let deployments: Vec<Deployment> = lineups
@@ -1296,6 +1306,7 @@ impl Engine {
                     supply_grants_taken: 0,
                     respawned_at: 0.0,
                     crossing_buffs: BTreeMap::new(),
+                    drone_mode: if season == 2027 && role == "aerial" { "attack".into() } else { String::new() },
                     drones: if season == 2027 && role == "aerial" {
                         season2027::make_drones(team, slot, d, &arena)
                     } else {
@@ -1414,6 +1425,9 @@ impl Engine {
             source_index,
             drone_radius,
             events: Vec::new(),
+            radar: season2027::radar2027::stations(seed),
+            darts: ["red","blue"].into_iter().map(|team| (team.into(),Default::default())).collect(),
+            locator_offline: Default::default(),
             armor: None,
             player_field: false,
             step_base_armor: false,
@@ -1530,8 +1544,10 @@ impl Engine {
         if self.season == 2027 {
             frame["season"] = json!("2027");
             frame["positions"] = self.position_snapshots();
+            frame["darts"] = self.dart_frame();
             if self.player_field {self.resource_snapshot(&mut frame);}
             if let Some(armor) = &self.armor {
+                frame["radar"] = json!({"red":self.radar_frame("red"),"blue":self.radar_frame("blue")});
                 frame["adaptive_armor"] = armor.snapshot(self.tick);
             }
         }
@@ -1567,6 +1583,7 @@ impl Engine {
         "outpost_destroyed",
         "launcher_installed",
         "drone_strike",
+        "dart_open", "dart_switch", "dart_launch", "dart_hit", "dart_miss",
     ];
     const TEAM_EVENTS: &'static [&'static str] = &[
         "income",
@@ -1869,6 +1886,9 @@ impl Engine {
                 }
             }
             observation["positions"] = self.position_snapshots();
+            if self.armor.is_some() && self.radar[team].online() && friends.iter().any(|r| !r.red_card && slots.map_or(true, |ids| ids.contains(&r.slot))) {
+                observation["radar"] = self.radar_frame(team);
+            }
             observation["enemy_drones"] = json!(enemy_drones);
             // Table 5-19: the same lambda the referee feed shows, with the resolved budgets a
             // strategy or custom terminal needs (bandwidth is data, FPV resolution is a picture).
@@ -2155,6 +2175,13 @@ impl Engine {
             }
             self.armor_orders(commands);
             self.before_step_2027(&mut actions, commands.get("commander"));
+            if self.player_field {
+                for (i, action) in actions.iter_mut().enumerate() {
+                    if action.rpc.get("rune_target").is_some() {
+                        self.aim_rune(i, action);
+                    }
+                }
+            }
         } else {
             self.rulebook_before_step(&actions);
         }
@@ -2172,6 +2199,7 @@ impl Engine {
             self.physics = Some(world);
             if self.season == 2027 {
                 self.fire_2027(&actions);
+                self.intercept_darts();
                 self.drone_strikes();
                 self.keep_drones_clear_2027();
             } else {
@@ -2197,6 +2225,8 @@ impl Engine {
         self.micro_time = DT;
         self.micro_dt = DT;
         if self.season == 2027 {
+            self.advance_darts();
+            if self.armor.is_some() { self.advance_radar(); }
             self.update_buffs_2027();
             self.advance_pickups();
             self.after_step_2027();

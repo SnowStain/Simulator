@@ -1,4 +1,4 @@
-//! RMUC 2027 §5.2. The single pilot substitutes for the radar's selection input.
+//! RMUC 2027 §5.2. Each radar selects from the distribution of incoming shots.
 //! Accuracy is sampled separately every ten valid impacts, after scoring that hit.
 use super::*;
 use std::f64::consts::PI;
@@ -11,6 +11,8 @@ struct Side {
     points: Vec<Point>,
     sampled_shots: u64,
     sigma: Option<f64>,
+    median_mm: Option<Point>,
+    selected_at: Option<f64>,
     accuracy: Option<f64>,
     center: Option<Point>,
     used: u64,
@@ -37,6 +39,7 @@ impl Side {
                 .collect(),
         );
         self.sigma = Some(sigma);
+        self.median_mm = Some([x, y]);
         self.sampled_shots = self.shots;
         self.accuracy = if self.shots > 0 && sigma > 0.0 {
             Some(self.points.len() as f64 / self.shots as f64 / sigma).filter(|a| a.is_finite())
@@ -73,6 +76,9 @@ fn earned(tick: u64) -> u64 {
 }
 
 impl Armor {
+    pub(super) fn incoming(&self, team: &str) -> Option<&Value> {
+        self.sides[idx(team)].incoming.as_ref()
+    }
     pub(super) fn shot(&mut self, team: &str) {
         self.sides[idx(team)].shots += 1;
     }
@@ -81,12 +87,16 @@ impl Armor {
             let s = &self.sides[i];
             json!({"shots":s.shots,"hits":s.points.len(),"sampled_shots":s.sampled_shots,
                    "sigma_mm":s.sigma,"accuracy":s.accuracy,"fraction":s.fraction(&self.sides[1-i]),
-                   "center_mm":s.center,"used":s.used,"available":earned(tick)-s.used,
+                   "center_mm":s.center,"selected_at":s.selected_at,"used":s.used,"available":earned(tick)-s.used,
                    "incoming":s.incoming})
         };
         json!({"pilot":self.pilot,"size_mm":physics::SMALL_ARMOR_MM,"teams":{"red":side(0),"blue":side(1)}})
     }
+    #[cfg(test)]
     fn select(&mut self, tick: u64, v: &Value) -> Result<(), &'static str> {
+        self.select_for(idx(&self.pilot), tick, v)
+    }
+    fn select_for(&mut self, i: usize, tick: u64, v: &Value) -> Result<(), &'static str> {
         let req: Selection = serde_json::from_value(v.clone()).map_err(|_| "invalid_selection")?;
         let center = req.center_mm.map(|c| c as f64);
         if center
@@ -96,7 +106,6 @@ impl Armor {
         {
             return Err("outside_plate");
         }
-        let i = idx(&self.pilot);
         let s = &self.sides[i];
         if req.serial != s.used + 1 {
             return Err("stale_use");
@@ -112,6 +121,7 @@ impl Armor {
         }
         self.sides[i].center = Some(center);
         self.sides[i].used += 1;
+        self.sides[i].selected_at = Some(tick as f64 * DT);
         Ok(())
     }
     pub(super) fn impact(&self, owner: &str, face: usize, point: Point, size: Point) -> Impact {
@@ -149,14 +159,33 @@ impl Engine {
                 });
             }
         }
-        let (Some(armor), Some(req)) = (&mut self.armor, commands.get("armor_selection")) else {
-            return;
+    }
+    pub(super) fn auto_armor(&mut self, team: &str) -> bool {
+        let tick = self.tick + 1;
+        let Some(armor) = self.armor.as_mut() else {
+            return false;
         };
-        let team = armor.pilot.clone();
-        match armor.select(self.tick, req) {
-            Ok(()) => self.event("armor_selected", json!({"team":team,"selection":req})),
-            Err(reason) => self.event("armor_rejected", json!({"team":team,"reason":reason})),
+        let i = idx(team);
+        let side = &armor.sides[i];
+        if side.used >= earned(tick) || side.points.len() < 10 {
+            return false;
         }
+        let Some(incoming) = armor.sides[1 - i].median_mm else {
+            return false;
+        };
+        let point = [0, 1].map(|k| incoming[k].round().clamp(0.0, physics::SMALL_ARMOR_MM[k]));
+        if side.center == Some(point) {
+            return false;
+        }
+        let selection = json!({"center_mm":point.map(|x|x as u64),"use":side.used+1});
+        if armor.select_for(i, tick, &selection).is_ok() {
+            self.event(
+                "armor_selected",
+                json!({"team":team,"selection":selection,"source":"radar"}),
+            );
+            return true;
+        }
+        false
     }
     // Only successful projectile detections enter the sample. Keep the exact circle
     // used at impact even when this shot triggers an accuracy update.

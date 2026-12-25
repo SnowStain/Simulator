@@ -1,10 +1,14 @@
 import type {Frame,ServerState,TeamId,TeamLineup} from '../types';
 import {subscribeSnapshots} from '../liveSnapshot';
 
+export type ControlMode='ai'|'idle'|'off';
 export type Formation={
   season:'2027';
   team:TeamId;
   lineup:TeamLineup;
+  opponent_lineup:TeamLineup;
+  sentry_mode?:'automatic'|'semi_automatic';
+  modes:Record<TeamId,Record<string,ControlMode>>;
   slot:number;
   red_skins:Record<string,string>;
   blue_skins:Record<string,string>;
@@ -18,9 +22,9 @@ type Command='ready'|'pause'|'resume'|'stop'|'skip_prematch'|'confirm_profile'|'
 // freshness and cancellation. Steering uses an ordered local socket with POST fallback.
 export interface DriverConnection {
   readonly matchId:string;
+  commandEnvelope:()=>Credentials&{sequence:number};
   watch:(accept:(state:ServerState)=>void,status:(online:boolean)=>void)=>()=>void;
   input:(body:Input,onOrdered?:()=>void)=>Promise<unknown>;
-  armor:(selection:unknown)=>Promise<unknown>;
   control:(command:Command,profile?:PerformanceProfile)=>Promise<void>;
   dispose:()=>void;
 }
@@ -97,6 +101,7 @@ export function localConnection(credentials:Credentials,seat:Formation):DriverCo
   };
   return {
     matchId:credentials.match_id,
+    commandEnvelope:envelope,
     watch(accept,status){
       unwatch?.();
       const unsubscribe=subscribeSnapshots('/api/drive/ws',state=>{
@@ -139,11 +144,6 @@ export function localConnection(credentials:Credentials,seat:Formation):DriverCo
         if(!res.ok)return await readResponse(res);
         void res.text().catch(()=>{});
       }catch(error){if(!signal.aborted)throw error;}
-    },
-    async armor(selection){
-      if(disposed||!enabled||held||!online||latest?.status!=='running'||seat.season!=='2027')
-        throw new Error('当前驾驶位无法操作装甲');
-      return request('/api/drive/armor',{...envelope(),team:seat.team,slot:seat.slot,tick:latest.tick,selection},pending.signal);
     },
     async control(command,profile){
       if(disposed||closed)return;

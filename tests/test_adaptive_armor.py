@@ -37,6 +37,14 @@ class PlayerArmorTests(unittest.TestCase):
             self.assertEqual(frame['adaptive_armor']['teams']['blue']['available'], 0)
             with self.assertRaises(ValueError):
                 battle.queue_armor('blue', 3, {'center_mm': [67, 62], 'use': 1})
+            self.assertTrue(frame["radar"]["blue"]["online"])
+            token = frame["radar"]["blue"]["token"]
+            battle.queue_commander("blue", 9, "wave1", {"radar_wave": token})
+            result = battle.step()
+            self.assertTrue(result["radar"]["red"]["blocked"])
+            self.assertEqual(result["radar"]["blue"]["level"], 2)
+            battle.queue_referee({"kind": "radar_offline", "team": "blue"})
+            self.assertFalse(battle.step()["radar"]["blue"]["online"])
             battle.run()
             self.assertEqual([a['player_armor'] for a in battle.actions if 'player_armor' in a], ['blue'])
             replay = self.root / 'armor.json'
@@ -58,14 +66,9 @@ class PlayerArmorTests(unittest.TestCase):
             ]:
                 with self.assertRaises(ValueError):
                     battle.queue_armor(team, slot, value)
-            self.assertTrue(battle.queue_armor('red', 3, req)['queued'])
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "雷达"):
                 battle.queue_armor('red', 3, req)
-            req['center_mm'][0] = 0
             battle.set_manual('red', 3, {'move': [1, 0]})
-            result = battle.step()
-            self.assertEqual(battle.actions[-1]['armor_selection']['center_mm'], [67, 62])
-            self.assertEqual(battle.actions[-1]['red']['3']['move'], [1, 0])
-            self.assertTrue(any(e['type'] == 'armor_rejected' for e in result['events']))
             battle.step()
+            self.assertEqual(battle.actions[-1]['red']['3']['move'], [1, 0])
             self.assertNotIn('armor_selection', battle.actions[-1])

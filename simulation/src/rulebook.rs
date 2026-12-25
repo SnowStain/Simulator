@@ -241,7 +241,9 @@ impl Engine {
             h.update(include_bytes!("pickup.rs"));
             h.update(include_bytes!("season2027.rs"));
             h.update(include_bytes!("commander2027.rs"));
+            h.update(include_bytes!("darts2027.rs"));
             h.update(include_bytes!("adaptive_armor.rs"));
+            h.update(include_bytes!("radar2027.rs"));
             h.update(include_bytes!("vision.rs"));
             h.update(include_bytes!("training_scenario.rs"));
             h.update(include_bytes!("../Cargo.lock"));
@@ -2065,10 +2067,26 @@ impl Engine {
             }
             if state.status == "activating" {
                 if now - state.started >= 20.0 {
+                    // The first hit already won group five. The optional second
+                    // shot must not turn that success into a timeout at 20 s.
+                    if self.season == 2027 && state.mode == "large"
+                        && state.rounds == 4 && state.pair_deadline > 0.0
+                    {
+                        self.next_rune_pair(team);
+                        continue;
+                    }
                     let r = self.runes.get_mut(team).unwrap();
                     r.status = "idle".into();
                     r.activated_arms.clear();
                     r.lit.clear();
+                    if self.season == 2027 {
+                        r.hit_count = 0;
+                        r.rounds = 0;
+                        r.ring_sum = 0.0;
+                        r.pair_deadline = 0.0;
+                        r.hit_deadline = 0.0;
+                        self.event("rune_timeout", json!({"team":team,"mode":state.mode}));
+                    }
                 } else if state.mode == "large"
                     && state.pair_deadline > 0.0
                     && now >= state.pair_deadline
@@ -2106,7 +2124,7 @@ impl Engine {
                 + blend_rate * (large_mean - small_mean + (self.rune_a - small_amp) * wave),
         )
     }
-    fn rune_motor_integral(&self, start: f64, end: f64) -> f64 {
+    pub(super) fn rune_motor_integral(&self, start: f64, end: f64) -> f64 {
         let (a, _) = self.rune_motor_rates(start);
         let (b, _) = self.rune_motor_rates((start + end) * 0.5);
         let (c, _) = self.rune_motor_rates(end);
@@ -2298,6 +2316,9 @@ impl Engine {
     }
     /// World positions of a team's five rune targets at the current shaft angle.
     pub(super) fn rune_target_points(&self, team: &str) -> [[f64; 3]; 5] {
+        self.rune_points_at(team, self.rune_angle)
+    }
+    pub(super) fn rune_points_at(&self, team: &str, angle: f64) -> [[f64; 3]; 5] {
         let center_x = n(&self.arena.rune, "x");
         let center_y = n(&self.arena.rune, "y");
         let center_z = n(&self.arena.rune, "z");
@@ -2308,7 +2329,7 @@ impl Engine {
         let radius = self.arena.rune["arm_radius_m"].as_f64().unwrap_or(0.7);
         let sign = if team == "red" { 1.0 } else { -1.0 };
         std::array::from_fn(|arm| {
-            let angle = self.rune_angle + arm as f64 * std::f64::consts::TAU / 5.0;
+            let angle = angle + arm as f64 * std::f64::consts::TAU / 5.0;
             [
                 center_x - sign * offset * nx - ny * radius * angle.cos(),
                 center_y - sign * offset * ny + nx * radius * angle.cos(),
@@ -2324,6 +2345,9 @@ impl Engine {
             let targets:Vec<Value>=(0..5).map(|arm|{let [x,y,z]=points[arm];json!({"arm":arm,"x":x,"y":y,"z":z,"radius":0.15,"lit":r.lit.contains(&arm),"hit":(r.status=="activating"||r.status=="active")&&r.activated_arms.contains(&arm),"last_hit_at":r.last_hit_at[arm],"last_hit_valid":r.last_hit_valid[arm]})}).collect();
             let mut value = serde_json::to_value(r).unwrap();
             value["targets"] = json!(targets);
+            if self.season == 2027 && r.mode == "large" && r.status == "activating" {
+                value["min_ring"] = json!(self.rune_min_ring_2027(team));
+            }
             value["angle"] = json!(self.rune_angle);
             let (speed, acceleration) = self.rune_motor_rates(self.time());
             value["angular_velocity"] = json!(speed * self.rune_direction);
@@ -2386,6 +2410,12 @@ impl Engine {
         }
         hits.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))
     }
+    pub(super) fn rune_ring(&self, team: &str, arm: usize, x: f64, y: f64, z: f64) -> f64 {
+        let yaw = n(&self.arena.rune, "axis_yaw");
+        let [tx, ty, tz] = self.rune_target_points(team)[arm];
+        let offset = (-(x - tx) * yaw.sin() + (y - ty) * yaw.cos()).hypot(z - tz);
+        (10.0 - (offset / 0.015).floor()).clamp(1.0, 10.0)
+    }
     pub(super) fn rulebook_rune_hit(&mut self, p: &Projectile, arm: usize, x: f64, y: f64, z: f64) {
         let now = self.time();
         let yaw = n(&self.arena.rune, "axis_yaw");
@@ -2420,10 +2450,7 @@ impl Engine {
             self.reset_rune_pattern(&team);
             return;
         }
-        let [tx, ty, tz] = self.rune_target_points(&team)[arm];
-        let tangent = -(x - tx) * ny + (y - ty) * nx;
-        let offset = tangent.hypot(z - tz);
-        let ring = (10.0 - (offset / 0.015).floor()).clamp(1.0, 10.0);
+        let ring = self.rune_ring(&team, arm, x, y, z);
         let r = self.runes.get_mut(&team).unwrap();
         r.hit_count += 1;
         r.activated_arms.push(arm);
@@ -2481,6 +2508,10 @@ impl Engine {
         r.cooling = cooling;
         r.lit.clear();
         if !small {
+            // Both a second shot and an expired secondary window finish a pair.
+            if self.season == 2027 {
+                *self.rune_large_count.entry(team.to_owned()).or_default() += 1;
+            }
             let recipients: Vec<usize> = self
                 .robots
                 .iter()

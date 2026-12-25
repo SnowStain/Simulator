@@ -68,6 +68,9 @@ class DriveStart(BaseModel):
     team: Literal["red", "blue"]
     slot: StrictInt
     lineup: dict[str, StrictInt]
+    opponent_lineup: dict[str, StrictInt] | None = None
+    sentry_mode: Literal["automatic", "semi_automatic"] = "automatic"
+    modes: dict[Literal["red", "blue"], dict[str, Literal["ai", "idle", "off"]]] = Field(default_factory=dict)
     red_skins: dict[str, str] = Field(default_factory=dict)
     blue_skins: dict[str, str] = Field(default_factory=dict)
 
@@ -83,6 +86,13 @@ class InfantryProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     chassis: Literal["hp", "power"]
     weapon: Literal["burst", "cooling"]
+
+
+class DriveOrder(SeatMessage):
+    team: Literal["red", "blue"]
+    slot: StrictInt
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    action: dict
 
 
 class DriveControl(SeatMessage):
@@ -142,14 +152,57 @@ def countdown_limit(seat, battle, distance):
 
 def controllers(cards, driver, season):
     """Resolve the installed single-machine preset for each exact model and official slot."""
-    lineup = normalize_team_lineup(driver["lineup"], season)
-    paths = []
-    for slot, model in lineup.items():
-        entry = cards.get(preset_key(model, "balanced", season))
-        if not entry or entry["robot"] != model or entry["role"] != seasons.roles(season)[int(slot)]:
-            raise ValueError(f"{season} 赛季 {model} 型缺少对应的自动控制，请检查 examples 下的内置控制程序")
-        paths.append(entry["path"])
-    return {"red": paths, "blue": list(paths)}
+    decks = {}
+    for team, lineup in driver["lineups"].items():
+        paths = []
+        for slot, model in lineup.items():
+            if driver["modes"][team][slot] == "off":
+                paths.append(None)
+                continue
+            entry = cards.get(preset_key(model, "balanced", season))
+            if not entry or entry["robot"] != model or entry["role"] != seasons.roles(season)[int(slot)]:
+                raise ValueError(f"{season} 赛季 {model} 型缺少对应的自动控制，请检查 examples 下的内置控制程序")
+            paths.append(entry["path"])
+        decks[team] = paths
+    return decks
+
+
+def deployment(request):
+    """Keep the original mirror request valid. Only the selected seat can be driven."""
+    allowed = roster_rules()[request.season]["legal_models"]
+    lineups, modes, options = {}, {}, {"map": seasons.map_of(request.season), "battle_settings": {}}
+    for team in ("red", "blue"):
+        own = request.team == team
+        source = request.lineup if own or request.opponent_lineup is None else request.opponent_lineup
+        lineup = lineups[team] = normalize_team_lineup(source, request.season)
+        if any(model not in allowed for model in lineup.values()):
+            raise ValueError("单人步兵仅可选择 305、2733，重装仅可选择六轴快换重装，哨兵仅可选择狗腿哨兵")
+        requested = request.modes.get(team, {})
+        if requested.keys() - lineup.keys():
+            raise ValueError("控制设置包含无效机位")
+        mode = modes[team] = {slot: requested.get(slot, "ai") for slot in lineup}
+        if own:
+            seat = str(request.slot)
+            if seat in requested:
+                raise ValueError("驾驶机位由玩家独占，请先更换驾驶机位")
+            if seasons.roles(request.season)[request.slot] == "aerial":
+                # The human controls the command station, not the autonomous aircraft.
+                mode[seat] = "ai"
+                options["sentry_modes"] = {team: request.sentry_mode}
+            else:
+                mode[seat] = "player"
+        active = {model for slot, model in lineup.items() if mode[slot] != "off"}
+        if not active:
+            raise ValueError("双方至少各有一台机器人上场")
+        skins = options[team + "_skins"] = dict(request.red_skins if team == "red" else request.blue_skins)
+        for model, skin, message in ((PLAYER_HEAVY, HEAVY_SKIN, "单人重装仅可使用六轴快换外观"),
+                                     (PLAYER_SENTRY, SENTRY_SKIN, "单人哨兵仅可使用狗腿哨兵")):
+            if model in active and skins.setdefault(str(model), skin) != skin:
+                raise ValueError(message)
+        if not own and request.opponent_lineup is None and 305 in active:
+            skins.setdefault("305", "balance")
+    return options, {"season": request.season, "team": request.team, "slot": request.slot,
+                     "lineup": lineups[request.team], "lineups": lineups, "modes": modes}
 
 
 def entry_profiles(season):
@@ -160,12 +213,21 @@ def entry_profiles(season):
 
 
 def describe(metadata, driver):
-    metadata.update(driver=driver, test_match=True, match_mode="standard", team_lineup=driver["lineup"])
+    lineups = {team: {str(d["slot"]): d["model"] for d in items}
+               for team, items in metadata["lineups"].items()}
+    metadata.update(driver=driver, test_match=True, match_mode="standard",
+                    roster={team: list(map(int, lineup)) for team, lineup in lineups.items()})
+    if lineups["red"] == lineups["blue"]:
+        metadata["team_lineup"] = lineups["red"]
+    else:
+        metadata.update(red_lineup=lineups["red"], blue_lineup=lineups["blue"])
     for team, entry in metadata["teams"].items():
-        entry["display_name"] = "玩家队伍" if team == driver["team"] else "自动对手"
-        if team == driver["team"]:
-            index = seasons.slots(driver["season"]).index(driver["slot"])
-            entry["cards"][index] = {"name": "本地玩家", "model": driver["lineup"][str(driver["slot"])], "version": ""}
+        entry["display_name"] = "玩家队伍" if team == driver["team"] else "对方队伍"
+        for index, (slot, model) in enumerate(lineups[team].items()):
+            mode = driver["modes"][team][slot]
+            if mode != "ai":
+                name = "本地玩家" if mode == "player" else "原地待机"
+                entry["cards"][index] = {"name": name, "model": model, "version": ""}
 
 
 async def accept_local(websocket: WebSocket):
@@ -194,33 +256,12 @@ def register(app, room):
 
     @app.post("/api/drive/start")
     def start(request: DriveStart):
-        if seasons.roles(request.season).get(request.slot) in (None, "aerial"):
-            raise HTTPException(409, "请选择该赛季可驾驶的地面机位")
-        options = {"map": seasons.map_of(request.season), "battle_settings": {},
-                   "red_skins": request.red_skins, "blue_skins": request.blue_skins}
+        if request.slot not in seasons.roles(request.season):
+            raise HTTPException(409, "请选择该赛季有效的机位")
         try:
-            lineup = normalize_team_lineup(request.lineup, request.season)
-            allowed = roster_rules()[request.season]["legal_models"]
-            if any(model not in allowed for model in lineup.values()):
-                raise ValueError("单人步兵仅可选择 305、2733，重装仅可选择六轴快换重装，哨兵仅可选择狗腿哨兵")
-            if PLAYER_HEAVY in lineup.values():
-                for side in ("red_skins", "blue_skins"):
-                    if options[side].get(str(PLAYER_HEAVY), HEAVY_SKIN) != HEAVY_SKIN:
-                        raise ValueError("单人重装仅可使用六轴快换外观")
-                    options[side][str(PLAYER_HEAVY)] = HEAVY_SKIN
-            if PLAYER_SENTRY in lineup.values():
-                for side in ("red_skins", "blue_skins"):
-                    if options[side].get(str(PLAYER_SENTRY), SENTRY_SKIN) != SENTRY_SKIN:
-                        raise ValueError("单人哨兵仅可使用狗腿哨兵")
-                    options[side][str(PLAYER_SENTRY)] = SENTRY_SKIN
-            # Mirrored teams have the same hardware. Apply the CAD default to
-            # the opponent without replacing a driver's explicit appearance.
-            if 305 in lineup.values():
-                other = "blue_skins" if request.team == "red" else "red_skins"
-                options[other].setdefault("305", "balance")
+            options, driver = deployment(request)
             with room.lock:
-                match_id = room.start(options, driver={"season": request.season, "team": request.team,
-                                                       "slot": request.slot, "lineup": lineup})
+                match_id = room.start(options, driver=driver)
                 return {"ok": True, "match_id": match_id, "player_id": room.seat.player_id}
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -269,6 +310,22 @@ def register(app, room):
                     room.battle.set_manual(room.driver["team"], room.driver["slot"], None)
             room.advance_revision()
         return {"ok": True}
+
+    @app.post("/api/commander")
+    def order(request: DriveOrder):
+        with room.lock:
+            require_running(request)
+            seat = room.seat
+            if seat.team != request.team or seasons.roles(room.driver["season"])[seat.slot] != "aerial":
+                raise HTTPException(409, "仅指挥手可向己方下达指令")
+            if "radar_wave" in request.action:
+                raise HTTPException(409, "该操作不属于指挥手")
+            try:
+                reply = room.battle.queue_commander(seat.team, request.slot, request.request_id, request.action)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            seat.sequence = request.sequence
+            return reply
 
     @app.post("/api/drive/input")
     def send(request: DriveInput):

@@ -46,12 +46,10 @@
 .viewport.pilot-active .bc-cards .bc-card.dead .bc-card-agent.pilot{opacity:.75}
 .viewport.pilot-active .bc-cards .bc-respawn{background:#050b11ba}
 .viewport.pilot-active .bc-cards .bc-card.selected .bc-card-art{border-color:var(--gold);box-shadow:none}
-/* Keep the broadcast cards and their own slide animation intact. Anchor the
-   stack independently so simultaneous awards never replace each other. */
-.viewport.pilot-active .bc-pilot-toasts{position:absolute;top:35%;left:50%;transform:translate(-50%,-50%);display:grid;gap:6px;width:max-content;pointer-events:none}
-.viewport.pilot-active .bc-pilot-toasts .bc-toast{position:relative;bottom:auto;white-space:nowrap}
+/* The smaller pilot scoreboard leaves space just below the robot buffs. */
+.viewport.pilot-active .bc-stage:not(.compact) .bc-notices{--notice-top:220px}
 .viewport.pilot-active .kill-announcement{top:31%;scale:.56;transform-origin:0 0}
-.pilot-reticle,.pilot-readout,.pilot-drive,.pilot-status,.pilot-prompts,.pilot-overheat-note,.pilot-hit svg{zoom:var(--hud-zoom,1)}
+.pilot-reticle,.pilot-readout,.pilot-drive,.pilot-status,.pilot-prompts,.pilot-video-note,.pilot-hit svg{zoom:var(--hud-zoom,1)}
 .pilot-reticle,.pilot-heatring,.pilot-cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
 .pilot-reticle{z-index:9;width:96px;height:96px}
 .pilot-heatring{width:100%;height:100%}
@@ -78,17 +76,15 @@
 .pilot-drive .pilot-cap em{background:#6ce1f8}
 .pilot-drive .excess b{color:#ff8c73}
 .pilot-drive .excess em{background:#ff765e}
-/* The heat veil sits below the tactical HUD. A card covers it as well as
-   the camera and the announcements, leaving the P menu accessible. */
-.pilot-overheat-veil,.pilot-penalty{position:absolute;inset:0;z-index:3;background:#000;pointer-events:none}
-.pilot-overheat-note{position:absolute;left:50%;bottom:calc(50% + 64px);z-index:13;transform:translateX(-50%);display:grid;text-align:center;gap:5px;pointer-events:none;white-space:nowrap}
-.pilot-overheat-note b{color:#ff7867;font-size:18px;letter-spacing:4px}
-.pilot-overheat-note small{color:#ebccc6;font-size:12px}
+/* Only the camera goes dark. The broadcast HUD starts at z-index 4. */
+.pilot-video-veil,.pilot-penalty{position:absolute;inset:0;z-index:3;background:#000;pointer-events:none}
+.pilot-video-note{position:absolute;left:50%;bottom:calc(50% + 64px);z-index:3;transform:translateX(-50%);display:grid;text-align:center;gap:5px;pointer-events:none;white-space:nowrap}
+.pilot-video-note b{color:#ff7867;font-size:18px;letter-spacing:4px}
+.pilot-video-note small{color:#ebccc6;font-size:12px}
 .pilot-penalty{z-index:19;display:grid;place-items:center;background:#04070a;pointer-events:auto;color:#d5e4ec}
 .pilot-penalty>div{display:grid;justify-items:center;gap:10px;zoom:var(--hud-zoom,1)}
 .pilot-penalty b{color:#ffce61;font-size:17px;letter-spacing:2px}
 .pilot-penalty.red b{color:#ff7968}
-.pilot-penalty strong{font-size:32px;font-variant-numeric:tabular-nums}
 .pilot-penalty small{color:#93adbd;font-size:12px}
 .viewport.pilot-active:has(.pilot-penalty) :is(.bc-stage,.kill-announcement){visibility:hidden}
 .pilot-evacuate{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:9;zoom:var(--hud-zoom,1);display:grid;gap:6px;padding:10px 18px;color:#d9eaf3;background:#07121ee6;border-top:2px solid #ffd373;pointer-events:none;text-align:center;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -153,6 +149,10 @@
 .pilot-vitals.is-dead .vitals-disengage{color:#ff9184}
 .pilot-vitals.is-dead .vitals-module{color:#ffd2ca}
 .pilot-vitals.is-dead .vitals-module i{background:#ff4a3c;box-shadow:0 0 8px #ff4a3c99}
+.pilot-aim-mode{display:flex;align-items:center;gap:6px;color:#d6e9f5;background:#06121de0;padding:4px 9px;border-radius:3px;font-size:11px;font-weight:600}
+.pilot-aim-mode kbd{border:1px solid currentColor;border-radius:2px;padding:0 4px;font:inherit}
+.pilot-aim-mode.rune{color:#ffda86}
+.pilot-aim-mode em{font-style:normal;color:#ebf6ff;font-weight:400}
 .pilot-lock{display:flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid #ff7a6647;border-radius:99px;background:#1a0b0ba6;color:#ffd9d0;font-size:10px;font-variant-numeric:tabular-nums;pointer-events:none}
 .pilot-lock .bracket{width:8px;height:8px;border:1.5px solid #ff7a66;border-radius:1px}
 .pilot-lock em{font-style:normal;color:#ffb0a0}
@@ -162,6 +162,9 @@
 .pilot-notice{display:flex;align-items:center;gap:7px}
 .pilot-notice i{flex:none;width:5px;height:5px;border-radius:50%;background:var(--hud-accent,#8fd3e8)}
 .pilot-work{display:flex;flex-direction:column;gap:4px;width:254px;border-color:#8fd3e855}
+.pilot-work.pilot-rune{width:276px;background:#06131ef2;font-variant-numeric:tabular-nums}
+.pilot-rune .pilot-work-head b,.pilot-rune .pilot-work-head em{font-size:12px}
+.pilot-rune.pilot-work small{font-size:11px;color:#c2d7e4}
 .pilot-work.pick{border-color:#8fe45266}
 .pilot-work.install{border-color:#f2c35b66}
 .pilot-work-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums}

@@ -131,7 +131,8 @@ fn projectile(point: [f64; 3], normal: [f64; 3]) -> Projectile {
 #[test]
 fn projectile_buffs_detection_and_tenth_hit_event_use_previous_circle() {
     let mut m = ready();
-    m.armor_orders(&json!({"armor_selection":order()}));
+    m.armor.as_mut().unwrap().sides[1].median_mm=Some([67.0,62.0]);
+    m.auto_armor("red");
     let i = m.robots.iter().position(|r| r.id == "red-3").unwrap();
     let r = &mut m.robots[i];
     r.quaternion = [0.0, 0.0, 0.0, 1.0];
@@ -169,7 +170,8 @@ fn projectile_buffs_detection_and_tenth_hit_event_use_previous_circle() {
 #[test]
 fn base_outpost_and_rebuilt_ownership() {
     let mut m = ready();
-    m.armor_orders(&json!({"armor_selection":order()}));
+    m.armor.as_mut().unwrap().sides[1].median_mm=Some([67.0,62.0]);
+    m.auto_armor("red");
     m.bases.get_mut("red").unwrap().armor_open = true;
     m.positions.get_mut("red_outpost").unwrap().control = "temporary".into();
     for (team, outpost, face) in [
@@ -244,4 +246,44 @@ fn tilted_robot_screen_coordinates_follow_all_four_faces() {
         let [x, y] = physics::armor_point_mm(r, face, point.into());
         assert!((x - 88.5).abs() < 1e-9 && (y - 30.5).abs() < 1e-9);
     }
+}
+
+#[test]
+fn radar_selects_both_sides_without_pilot_input_and_preserves_spare_uses(){
+    let mut m=ready();
+    m.tick-=1;
+    m.armor_orders(&json!({"armor_selection":order()}));
+    assert!(m.armor.as_ref().unwrap().sides[0].center.is_none());
+    m.advance_radar();
+    for side in &m.armor.as_ref().unwrap().sides{
+        assert_eq!(side.center,Some([5.0,0.0]));
+        assert_eq!(side.selected_at,Some(60.0));
+        assert_eq!(side.used,1);
+    }
+    for team in ["red","blue"] {
+        assert_eq!(m.radar_frame(team)["level"],2);
+        assert_eq!(m.radar_frame(team)["blocked"],false);
+    }
+    m.tick+=1200;
+    m.advance_radar();
+    assert_eq!(m.radar_frame("red")["level"],2);
+    assert_eq!(m.armor.as_ref().unwrap().sides[0].used,1);
+    m.armor.as_mut().unwrap().sides[1].median_mm=Some([180.0,80.0]);
+    m.radar.get_mut("red").unwrap().offline=true;
+    m.advance_radar();
+    assert_eq!(m.radar_frame("red")["level"],2);
+    assert_eq!(m.armor.as_ref().unwrap().sides[0].used,1);
+    m.radar.get_mut("red").unwrap().offline=false;
+    m.advance_radar();
+    assert_eq!(m.armor.as_ref().unwrap().sides[0].center,Some([135.0,80.0]));
+    assert_eq!(m.armor.as_ref().unwrap().sides[0].selected_at,Some(120.0));
+    assert_eq!(m.armor.as_ref().unwrap().sides[1].used,1);
+    assert_eq!(m.radar_frame("red")["level"],3);
+    assert_eq!(m.radar_frame("blue")["blocked"],true);
+    m.tick+=1200;
+    m.armor.as_mut().unwrap().sides[1].median_mm=Some([40.0,60.0]);
+    m.advance_radar();
+    assert_eq!(m.armor.as_ref().unwrap().sides[0].used,3);
+    assert_eq!(m.radar_frame("red")["level"],3);
+    assert_eq!(m.events.iter().filter(|e|e["type"]=="radar_wave" && e["team"]=="red").count(),2);
 }

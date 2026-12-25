@@ -29,8 +29,10 @@ export function makeOrder(matchId:string,robot:Robot,action:SentryAction):Sentry
   return {match_id:matchId,team:robot.team,slot:robot.slot,request_id,action};
 }
 
-export async function postOrder(order:SentryOrder){
-  const response=await fetch('/api/commander',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(order)});
+export type FleetOrder=Omit<SentryOrder,'action'>&{action:{drone_mode:NonNullable<Robot['drone_mode']>}};
+export type CommandEnvelope=import('./player/transport').DriverConnection['commandEnvelope'];
+export async function postOrder(order:SentryOrder|FleetOrder|{match_id:string;team:TeamId;slot:8;request_id:string;action:import('./dartScene').DartAction},envelope?:CommandEnvelope){
+  const response=await fetch('/api/commander',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...order,...envelope?.()})});
   const data=await response.json();
   if(!response.ok){
     if(response.status>=500)throw new Error('未收到回执');

@@ -248,6 +248,12 @@ impl Engine {
                             .unwrap_or(false)
                 }
                 Some("yellow_both") => value.get("robot").is_none() && value.get("team").is_none(),
+                Some("locator_offline" | "locator_online") if self.season == 2027 => {
+                    value.get("team").is_none() && self.robots.iter().any(|r| r.role!="aerial" && value["robot"]==r.id)
+                }
+                Some("dart_red" | "dart_offline" | "radar_red" | "radar_offline" | "radar_online") if self.season == 2027 => {
+                    value.get("robot").is_none() && matches!(value["team"].as_str(), Some("red" | "blue"))
+                }
                 Some("forfeit") => {
                     value.get("robot").is_none()
                         && matches!(value["team"].as_str(), Some("red" | "blue"))
@@ -289,6 +295,23 @@ impl Engine {
                         self.penalty_hp(i, n(&self.rules["penalties"], "teammate_hp_ratio"), 1.0);
                     }
                     self.event("yellow_both", json!({"reason":reason}));
+                }
+                kind @ ("locator_offline" | "locator_online") => {
+                    let id=c["robot"].as_str().unwrap();
+                    if kind=="locator_offline" { self.locator_offline.insert(id.into()); }
+                    else { self.locator_offline.remove(id); }
+                    self.event(kind,json!({"robot":id,"reason":reason}));
+                }
+                kind @ ("dart_offline" | "dart_red") => {
+                    let team = c["team"].as_str().unwrap();
+                    self.disable_darts(team);
+                    self.event(kind,json!({"team":team,"reason":reason}));
+                }
+                kind @ ("radar_red" | "radar_offline" | "radar_online") => {
+                    let team=c["team"].as_str().unwrap();
+                    let s=self.radar.get_mut(team).unwrap();
+                    if kind=="radar_red" { s.sent_off=true; } else { s.offline=kind=="radar_offline"; }
+                    self.event(kind,json!({"team":team,"reason":reason}));
                 }
                 "forfeit" => {
                     let team = c["team"].as_str().unwrap();

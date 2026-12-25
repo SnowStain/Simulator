@@ -35,6 +35,8 @@ CPU_LIMIT = 1.0
 STARTUP_LIMIT = {"docker": 60, "trusted-local": 15}
 # A stalled process is stopped after three consecutive missed decision windows.
 POLICY_TIMEOUT_LIMIT = 3
+# Background watchdog for the bundled driving controllers, independent of the 50 ms frame.
+DRIVE_POLICY_TIMEOUT = 2.5
 # A pilot owns the robot until their commands stop: brief gaps coast, long silence hands back.
 PLAYER_COAST = 0.35
 PLAYER_TIMEOUT = 2.5
@@ -516,6 +518,14 @@ class Battle:
         self.driver_profile = None
         self.countdown_actions = []
         self.driver_slot = (driver["team"], str(driver["slot"])) if driver else None
+        self.command_seat = bool(driver) and season_rules.roles(season)[driver["slot"]] == "aerial"
+        self.idle_slots = [(team, slot) for team, modes in driver["modes"].items()
+                           for slot, mode in modes.items() if mode == "idle"] if driver else []
+        if driver and sandbox == "trusted-local":
+            # Initial route generation runs in the background. A single slow
+            # request must not exhaust three 200 ms windows and retire the AI.
+            # The live step still waits at most its own frame budget.
+            timeout = max(timeout, DRIVE_POLICY_TIMEOUT)
         lineups, deck_policies, deck_metadata = prepare_decks(decks, seed, free_team_strategies, season, fixed_slots=bool(driver)) if decks is not None else (None, None, None)
         if decks is None:
             if free_team_strategies:raise ValueError("Free controllers require free battle")
@@ -563,6 +573,11 @@ class Battle:
         self.record = record
         self.frames = (FrameLog if record else LatestFrameLog)(self.match.snapshot())
         self.navigation = PlayerNavigation(self.frames.static) if self.driver_slot else None
+        # Warm the route graph during the pre-match display, not on the first map click.
+        self.sentry_routes = None
+        if self.command_seat:
+            from .sdk import _prepare_chapter4
+            self.sentry_routes = self.pool.submit(_prepare_chapter4, self.match.arena, self.driver_slot[0], False)
         self.jump_pilot = next((r["id"] for r in self.match.robots if r["model_slot"] == 305
                                 and (r["team"], str(r["slot"])) == self.driver_slot), None) if self.driver_slot else None
         self.actions, self.diagnostics = [], []
@@ -576,7 +591,6 @@ class Battle:
         self._trigger_edge = None
         self._jump_edge = None
         self._armor_team = None
-        self._armor_pending = None
         # Last published gun elevation per piloted robot: a lobbed round is only released once the
         # launcher has stopped climbing, otherwise the frame's one-tick lag is a few degrees of arc.
         self.lob_ready = {}
@@ -606,7 +620,7 @@ class Battle:
                     self.metadata["agents"][team] = {str(d["slot"]): ({**deck_metadata[team]["agent"], "strategy": deck_metadata[team].get("display_name") or Path(controller).name}
                         if controller else {**card["agent"], "strategy": card.get("display_name") or card["name"]}) for d, card in zip(lineups[team], cards)}
                     for slot, path, digest in deck_policies[team]:
-                        if self.driver_slot == (team, str(slot)):
+                        if (not self.command_seat and self.driver_slot == (team, str(slot))) or (team, str(slot)) in self.idle_slots:
                             del self.metadata["agents"][team][str(slot)]
                             continue
                         if self.cancelled():
@@ -666,7 +680,6 @@ class Battle:
                 self.manual.pop((team, str(slot)), None)
                 self.pending_orders.pop((team, str(slot)), None)
                 if self.driver_slot == (team, str(slot)):
-                    self._armor_pending = None
                     self._trigger_edge = None
                     self._jump_edge = None
             return
@@ -676,7 +689,7 @@ class Battle:
             raise ValueError("Robot is not on the field")
         if robot.get("role") == "aerial":
             raise ValueError("空中机器人由自动飞行系统控制，不能手动驾驶")
-        validated = validate_action(action)
+        validated = validate_action(action, driver=self.driver_slot == (team, str(slot)))
         # The rulebook reads orders every second tick, so an order that only rides on one 50 ms
         # command would be dropped half the time. Queue it and let `_manual_commands` deliver it on
         # a tick the engine reads, exactly once.
@@ -691,7 +704,11 @@ class Battle:
             previous = self.manual.get(key)
             pressed = validated.get("fire") and (
                 not previous or not previous[0].get("fire") or now - previous[1] > PLAYER_COAST)
-            if key == self.driver_slot and pressed:
+            if key == self.driver_slot and "rune_target" in validated:
+                # A rune click is tied to a specific light and last shot.
+                # Never transfer a buffered trigger between aim modes.
+                self._trigger_edge = None
+            elif key == self.driver_slot and pressed:
                 self._trigger_edge = now
             if key == self.driver_slot and robot["model_slot"] == 305 and validated.get("jump"):
                 # A short jump press can be followed by aim or movement before
@@ -719,7 +736,7 @@ class Battle:
                 held[self.driver_slot] = ({**action, "fire": True}, stamp, assist)
         # In a dedicated driving match this seat belongs to the user from tick
         # zero, even during a reconnect. Never replay the bot's cached trigger.
-        if self.driver_slot and self.driver_slot not in held:
+        if self.driver_slot and not self.command_seat and self.driver_slot not in held:
             team, slot = self.driver_slot
             robot = next(r for r in self.match.robots if r["team"] == team and str(r["slot"]) == slot)
             held[self.driver_slot] = ({"move": [0., 0.], "fire": False, "brake": True,
@@ -798,27 +815,8 @@ class Battle:
             self._armor_team = team
 
     def queue_armor(self, team, slot, selection):
-        """The room authenticates the seat. The pilot can only select for that team."""
-        with self.manual_lock:
-            if (self.closed or self._armor_team is None or team != self._armor_team
-                    or self.match.status != "running" or self.match.tick == 0
-                    or type(slot) is not int or not any(r["team"] == team and r["slot"] == slot
-                        and r["role"] != "aerial" for r in self.match.robots)):
-                raise ValueError("当前席位无法操作装甲")
-            if type(selection) is not dict or set(selection) != {"center_mm", "use"}:
-                raise ValueError("装甲指令格式错误")
-            frame = self.frames[-1]['adaptive_armor']
-            side = frame["teams"][team]
-            center, serial = selection["center_mm"], selection["use"]
-            if (type(center) is not list or len(center) != 2 or any(type(v) is not int or not 0 <= v <= size
-                    for v, size in zip(center, frame["size_mm"]))):
-                raise ValueError("圆心必须在装甲检测面内，坐标为整数毫米")
-            if type(serial) is not int or serial != side["used"] + 1 or self._armor_pending is not None:
-                raise ValueError("装甲指令重复或已过期")
-            if not side["available"] or side["hits"] < 10 or side["fraction"] is None:
-                raise ValueError("加固机会不足或双方精度尚未确定")
-            self._armor_pending = {"center_mm": center.copy(), "use": serial}
-            return {"queued": True, "use": serial}
+        # Reject older clients explicitly. Only the engine can spend an opportunity.
+        raise ValueError("自适应装甲由雷达自动加固")
 
     def _armor_commands(self, commands):
         if self._armor_team is None:
@@ -827,10 +825,78 @@ class Battle:
             if self.match.tick == 0:
                 return {**commands, "player_armor": self._armor_team, "player_field": True,
                         "player_pickup_lift": True, "step_base_armor": True}
-            if self._armor_pending is not None:
-                selection, self._armor_pending = self._armor_pending, None
-                return {**commands, "armor_selection": selection}
         return commands
+
+    def _opposing_darts(self):
+        # The opposing AI uses the same opportunities and one-shot receipts as the player.
+        team = "blue" if self.driver_slot[0] == "red" else "red"
+        if not any(t == team and (t, str(slot)) not in self.idle_slots for t, slot in self.commander.hangars):
+            return
+        d = self.match.darts[team]
+        action = None
+        if d["phase"] == "closed" and d["credits"] and d["remaining"]:
+            action = {"dart_open": "fixed"}
+        elif d["phase"] == "open" and d["remaining"] and not d["flights"] and self.match.time >= d["blocked_until"]:
+            # Reserve half of the load for the second opening.
+            if self.match.time >= 240 or d["remaining"] > 2:
+                action = {"dart_fire": True}
+        if action:
+            self.commander.submit(team, 8, f"cpu-{team}-{self.match.tick}", action, active=True)
+
+    def _navigate_sentries(self, commands):
+        """Respond to accepted map marks without mutating the policy's held decisions."""
+        from .sdk import navigate
+
+        routed = {team: dict(slots) for team, slots in commands.items()}
+        goals = self.commander.destinations
+        for robot in self.match.robots:
+            key = robot["id"]
+            if key not in goals:
+                continue
+            if robot.get("red_card"):
+                del goals[key]
+                continue
+            if not robot["alive"]:
+                continue
+            team, slot = robot["team"], str(robot["slot"])
+            action = dict(commands[team].get(slot, {}))
+            goal = goals[key]
+            # A click on the central structure or outside the driving surface
+            # needs a reachable stopping point, not a path through the structure.
+            arena = self.match.arena
+            if isinstance(goal, list) and self.sentry_routes is not None:
+                nodes, edges, clear, inside = self.sentry_routes.result()
+                start = robot["x"], robot["y"]
+                if inside(goal) or not (robot["radius"] <= goal[0] <= arena["width"] - robot["radius"]
+                                        and robot["radius"] <= goal[1] <= arena["height"] - robot["radius"]):
+                    origin = inside(start)
+                    reachable = {i for i, node in enumerate(nodes) if clear(start, node, origin, False)}
+                    queue = list(reachable)
+                    while queue:
+                        for near, _ in edges[queue.pop()]:
+                            if near not in reachable:
+                                reachable.add(near)
+                                queue.append(near)
+                    if reachable:
+                        goal = min((nodes[i] for i in reachable), key=lambda p: math.dist(goal, p))
+                goals[key] = goal = tuple(goal)
+            if math.dist((robot["x"], robot["y"]), goal) <= robot["radius"]:
+                # Brake on arrival, then hand movement back to the policy.
+                action.update(move=[0., 0.], brake=True)
+                del goals[key]
+            else:
+                move = navigate(robot, goal, self.match.arena)
+                # Let physics steer along the new route, including reverse on two wheels.
+                # A policy heading or spin for the previous objective would fight the turn.
+                action.pop("heading", None)
+                action.pop("yaw_rate", None)
+                # Cap the wheel-leg approach speed to avoid overshooting tight ramp turns.
+                factor = max(1., 2. * math.hypot(*move))
+                action.update(move=[v / factor for v in move], brake=False)
+                if getattr(move, "heading", None) is not None:
+                    action["heading"] = move.heading
+            routed[team][slot] = action
+        return routed
 
     def queue_commander(self, team, slot, request_id, action, *, active=True):
         if self.season != "2027":
@@ -982,8 +1048,12 @@ class Battle:
         # A pilot overrides the strategy for their own robot only, every tick, so the
         # policy's held actions keep driving the rest of the team.
         manual = self._manual_commands()
+        for team, slot in self.idle_slots:
+            manual.setdefault(team, {})[slot] = {"move": [0., 0.], "fire": False, "brake": True}
         if manual:
             commands = {team: {**slots, **manual.get(team, {})} for team, slots in commands.items()}
+        if self.command_seat and self.commander.destinations:
+            commands = self._navigate_sentries(commands)
         if self.navigation is not None:
             commands = self.navigation.route(commands, self.match.robots, manual, self.match.tick, self.match.teams)
         if self.driver_slot and self.match.tick == 0 and self.driver_profile is not None:
@@ -993,6 +1063,8 @@ class Battle:
             commands = {**commands, "referee": self.pending_referee}
             self.pending_referee = []
         # Never store these requests in held_commands, even on a lagged policy tick.
+        if self.command_seat:
+            self._opposing_darts()
         interventions = self.commander.for_tick()
         if interventions:
             commands = {**commands, "commander": interventions}

@@ -18,11 +18,13 @@ ACTION_FIELDS = frozenset({
 })
 
 
-def validate_action(action, has_messages=False):
+def validate_action(action, has_messages=False, *, driver=False):
     """Reject unknown fields and payloads larger than the 1 KiB action budget."""
     if not isinstance(action, dict):
         raise ValueError("Invalid action object")
     allowed = ACTION_FIELDS | {"messages"} if has_messages else ACTION_FIELDS
+    if driver:
+        allowed = allowed | {"rune_target"}
     if not set(action) <= allowed:
         raise ValueError("Action contains unsupported fields")
     if len(json.dumps(action, allow_nan=False).encode()) > 1024:

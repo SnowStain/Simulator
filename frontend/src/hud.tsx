@@ -1,3 +1,4 @@
+import {runeWindow} from './pilotRune';
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type MutableRefObject} from 'react';
 import {useFrame} from '@react-three/fiber';
 import {Html} from '@react-three/drei';
@@ -202,7 +203,7 @@ export function RuneBoard({feed}:{feed:MutableRefObject<RenderFeed>}){
     group.current.position.set(rune.x-f.arena.width/2,rune.z+1.25,rune.y-f.arena.height/2);
     const active=(['red','blue'] as const).filter(t=>f.runes?.[t]?.status==='activating');node.style.display=active.length?'flex':'none';if(!active.length)return;
     for(const team of ['red','blue'] as const){const s=f.runes[team],on=s?.status==='activating',el=cells.current[team];if(!el)continue;el.style.display=on?'flex':'none';if(!on)continue;
-      el.querySelector('b')!.textContent=`${Math.round(s.ring_sum||0)}环`;el.querySelector('small')!.textContent=`${s.hit_count||0}臂`;el.querySelector('i')!.textContent=`${Math.max(0,Math.ceil((s.hit_deadline||0)-f.time))}s`;}
+      el.querySelector('b')!.textContent=`${Math.round(s.ring_sum||0)}环`;el.querySelector('small')!.textContent=`${s.hit_count||0}臂`;el.querySelector('i')!.textContent=`${runeWindow(s,f.time).left.toFixed(1)}s`;}
   });
   return <group ref={group}><Html zIndexRange={[3,1]} center style={{pointerEvents:'none'}}><div ref={root} className="rune-board" style={{display:'none'}}>
     {(['red','blue'] as const).map(team=><div key={team} className={`rune-board-side ${team}`} ref={e=>{cells.current[team]=e;}}><b/><small/><i/></div>)}
@@ -215,7 +216,7 @@ export function RuneBurst({feed}:{feed:MutableRefObject<RenderFeed>}){
   useFrame(()=>{const f=feed.current.frame,rune=f?.arena.rune;if(!f||!rune||!group.current)return;group.current.position.set(rune.x-f.arena.width/2,rune.z,rune.y-f.arena.height/2);
     if(generation.current!==feed.current.generation){generation.current=feed.current.generation;seen.current.clear();}
     for(const e of feed.current.events){if(e.type!=='rune_activated'||!e.team)continue;const key=e.id||`${e.tick}:${e.team}`;if(seen.current.has(key))continue;seen.current.add(key);
-      const large=(e as MatchEvent&{mode?:string}).mode==='large',old=feed.current.previous?.runes?.[e.team],count=old?.hit_count||f.runes?.[e.team]?.hit_count||0,sum=old?.ring_sum||f.runes?.[e.team]?.ring_sum||0;
+      const large=(e as MatchEvent&{mode?:string}).mode==='large',result=f.runes?.[e.team],count=result?.hit_count||0,sum=result?.ring_sum||0;
       const burst={key,team:e.team,large,rings:large&&count?sum/count:null};setBursts(list=>[...list.slice(-1),burst]);window.setTimeout(()=>setBursts(list=>list.filter(b=>b.key!==key)),3200);}
   });
   return <group ref={group}>{bursts.map(b=><Html key={b.key} zIndexRange={[3,1]} center style={{pointerEvents:'none'}}><div className={`rune-burst ${b.team}`}>

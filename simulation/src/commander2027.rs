@@ -15,6 +15,9 @@ fn order_kind(action: &Value) -> Option<&str> {
     }
     let (kind, value) = obj.iter().next()?;
     let valid = match kind.as_str() {
+        "dart_open" | "dart_switch" | "radar_wave" => value.is_string(),
+        "dart_fire" => value == true,
+        "drone_mode" => matches!(value.as_str(), Some("attack" | "scout" | "intercept")),
         "marker" => value.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(Value::is_number)),
         "buy_ammo" => value.as_object().is_some_and(|o| {
             o.len() == 2 && value["amount"].is_u64() && value["remote"].is_boolean()
@@ -77,6 +80,31 @@ impl Engine {
             let mut receipt = json!({"request_id":id, "team":team, "robot":idx.map(|i| &self.robots[i].id),
                 "kind":kind, "fee":0, "cost":0});
             let result = match (idx, kind) {
+                (Some(i), Some("drone_mode")) if self.robots[i].role == "aerial" => {
+                    let r = &mut self.robots[i];
+                    if r.red_card || !r.alive {
+                        Err("机库已停用".into())
+                    } else {
+                        let mode = action["drone_mode"].as_str().unwrap();
+                        if r.drone_mode != mode {
+                            r.drone_mode = mode.into();
+                            for d in &mut r.drones {
+                                d.mission = Default::default();
+                            }
+                        }
+                        Ok((0., 0.))
+                    }
+                }
+                (_, Some("drone_mode")) => Err("该编号未部署无人机库".into()),
+                (_, Some(k @ ("dart_open" | "dart_switch" | "dart_fire"))) if slot == Some(8) => {
+                    receipt["robot"] = Value::Null;
+                    self.dart_order(team,k,&action[k])
+                }
+                (_, Some("dart_open" | "dart_switch" | "dart_fire")) => Err("飞镖系统编号为 8".into()),
+                (_,Some("radar_wave")) if slot==Some(9) && self.armor.is_some() => {
+                    receipt["robot"]=Value::Null;
+                    self.radar_order(team,"radar_wave",&action["radar_wave"])
+                }
                 (Some(i), Some(kind)) if self.robots[i].role == "sentry" => {
                     // One owner of the same operation on this tick. A bot cannot
                     // accidentally retry an unaffordable intervention at base price.

@@ -1,6 +1,7 @@
 """Run the single ARTINX-Soul player preview on loopback, preserving its replay directory."""
 from pathlib import Path
 from http.client import HTTPConnection
+import json
 import os
 import sys
 import threading
@@ -24,8 +25,13 @@ def ready():
     try:
         conn.request("GET", "/")
         response = conn.getresponse()
-        return response.status == 200 and response.read(65536) == (root / "frontend/dist/index.html").read_bytes()
-    except OSError:
+        if response.status != 200 or response.read(65536) != (root / "frontend/dist/index.html").read_bytes():
+            return False
+        # A running older server also serves newly built files from disk.
+        conn.request("GET", "/openapi.json")
+        schema = conn.getresponse()
+        return schema.status == 200 and "/api/commander" in json.load(schema)["paths"]
+    except (OSError, ValueError, KeyError, TypeError):
         return False
     finally:
         conn.close()

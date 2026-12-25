@@ -6,6 +6,8 @@ import * as THREE from 'three';
 export interface SurfaceSet {map:THREE.CanvasTexture;bump:THREE.CanvasTexture;rough:THREE.CanvasTexture}
 
 const SIZE=1024;
+// Keep the concrete relief subtle at driver eye height, especially on step faces.
+const DETAIL=.18;
 const random=(seed:number)=>{let s=seed>>>0||1;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};};
 
 // Tileable value noise in [0,1]: a cells x cells random lattice upscaled by the canvas's smoothing, with a one-cell
@@ -50,13 +52,16 @@ export function concreteSurface(base:string,seed:number,repeat=.42):SurfaceSet{
   const next=random(seed),blotch=fbm([[3,1],[5,.8],[9,.55]],next),mottle=fbm([[17,1],[31,.7]],next),grain=fbm([[96,1],[180,.8]],next);
   const pores=dots(1800,1.3,next),voids=dots(140,2.6,next),flecks=dots(700,1,next),[R,G,B]=hex(base);
   const shade=new Float32Array(SIZE*SIZE),noise=new Float32Array(SIZE*SIZE);
-  for(let i=0;i<shade.length;i++){noise[i]=next()-.5;shade[i]=1+blotch[i]*.25+mottle[i]*.22+grain[i]*.17+noise[i]*.20-pores[i]*.16-voids[i]*.22+flecks[i]*.08;}
+  for(let i=0;i<shade.length;i++){
+    noise[i]=next()-.5;
+    shade[i]=1+DETAIL*(blotch[i]*.25+mottle[i]*.22+grain[i]*.17+noise[i]*.20-pores[i]*.16-voids[i]*.22+flecks[i]*.08);
+  }
   return {
     map:texture(i=>[R*shade[i],G*shade[i],B*shade[i]],true,repeat),
     // Height: pores and grain low, mottling a gentle swell.
-    bump:texture(i=>{const h=128+mottle[i]*22+grain[i]*30+noise[i]*18-pores[i]*55-voids[i]*80;return [h,h,h];},false,repeat),
+    bump:texture(i=>{const h=128+DETAIL*(mottle[i]*22+grain[i]*30+noise[i]*18-pores[i]*55-voids[i]*80);return [h,h,h];},false,repeat),
     // Green channel drives roughness: darker blotches are a little smoother (worn), pores rougher.
-    rough:texture(i=>{const r=220+blotch[i]*14+mottle[i]*12+(pores[i]+voids[i])*25;return [0,Math.min(255,Math.max(150,r)),0];},false,repeat),
+    rough:texture(i=>{const r=220+DETAIL*(blotch[i]*14+mottle[i]*12+(pores[i]+voids[i])*25);return [0,Math.min(255,Math.max(150,r)),0];},false,repeat),
   };
 }
 
@@ -65,11 +70,14 @@ export function floorSurface(base:string,seed:number,repeat=.5):SurfaceSet{
   const next=random(seed),blotch=fbm([[4,1],[7,.7]],next),grain=fbm([[110,1],[220,.9]],next);
   const speckle=dots(26000,.9,next),[R,G,B]=hex(base);
   const shade=new Float32Array(SIZE*SIZE),noise=new Float32Array(SIZE*SIZE);
-  for(let i=0;i<shade.length;i++){noise[i]=next()-.5;shade[i]=1+blotch[i]*.12+grain[i]*.21+noise[i]*.34+speckle[i]*.66;}
+  for(let i=0;i<shade.length;i++){
+    noise[i]=next()-.5;
+    shade[i]=1+DETAIL*(blotch[i]*.12+grain[i]*.21+noise[i]*.34+speckle[i]*.66);
+  }
   return {
     map:texture(i=>[R*shade[i],G*shade[i],B*shade[i]],true,repeat),
-    bump:texture(i=>{const h=128+grain[i]*36+noise[i]*28+speckle[i]*40;return [h,h,h];},false,repeat),
-    rough:texture(i=>{const r=211+blotch[i]*18+grain[i]*27-speckle[i]*30;return [0,Math.min(255,Math.max(150,r)),0];},false,repeat),
+    bump:texture(i=>{const h=128+DETAIL*(grain[i]*36+noise[i]*28+speckle[i]*40);return [h,h,h];},false,repeat),
+    rough:texture(i=>{const r=211+DETAIL*(blotch[i]*18+grain[i]*27-speckle[i]*30);return [0,Math.min(255,Math.max(150,r)),0];},false,repeat),
   };
 }
 

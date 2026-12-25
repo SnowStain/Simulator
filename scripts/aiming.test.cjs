@@ -94,3 +94,26 @@ test('an armour plate is preferred over the barrier it stands behind',()=>{
   const through=aiming.lobPoint({...shooter},field,0,0,.0127+1.27);
   assert.ok(Math.abs(through[0]-10)<.05,'with the barrier gone the shell reaches the base plate');
 });
+
+test('rune assist holds a lit arm through a pair and drops expired, hidden and backside targets',()=>{
+  const field=frame({arena:{...arena(),rune:{axis_yaw:0}},runes:{red:{
+    status:'activating',hit_deadline:183,pair_deadline:0,
+    targets:[{arm:0,x:11,y:7.5,z:2,lit:true},{arm:1,x:11,y:8.2,z:2,lit:true}]
+  }}});
+  const pick=(keep=null,robot=shooter)=>aiming.lockRune(robot,field,{yaw:0,pitch:.15},keep,1.27);
+  assert.equal(pick().arm,0);
+  const lock={arm:1,hit_deadline:183,pair_deadline:0};
+  assert.equal(pick(lock).arm,1);
+  field.runes.red.pair_deadline=182;
+  field.runes.red.targets[1].lit=false;
+  assert.equal(pick(lock).arm,0);
+  assert.equal(pick(null,{...shooter,role:'sentry'}),null);
+  assert.equal(pick(null,{...shooter,weak:true}),null);
+  field.arena={...field.arena,rune:{axis_yaw:Math.PI}};
+  assert.equal(pick(),null);
+  field.arena={...arena([box(5,6,1,3,4)]),rune:{axis_yaw:0}};
+  assert.equal(pick(),null);
+  field.arena={...arena(),rune:{axis_yaw:0}};
+  field.runes.red.status='idle';
+  assert.equal(pick(),null);
+});

@@ -4854,7 +4854,7 @@
       "leg_min_m": 0.12,
       "leg_max_m": 0.35,
       "step_climb_m": 0.2,
-      "leg_nominal_m": 0.24500000000000002,
+      "leg_nominal_m": 0.21,
       "leg_speed_mps": 1.3,
       "leg_stiffness_npm": 1615.1464285714285,
       "leg_damping_nspm": 220,
@@ -19224,11 +19224,7 @@
       ]
     },
     "adaptations": {
-      "excluded_systems": [
-        "dart",
-        "radar",
-        "electronic_countermeasures"
-      ],
+      "excluded_systems": [],
       "team_size": 5,
       "slots": [
         1,
@@ -19249,10 +19245,10 @@
         "automatic",
         "semi_automatic"
       ],
-      "adaptive_armor_excluded": "only the radar can select the reinforced centre (5.2); all armor stays default x1",
-      "radar_marking_and_double_vulnerability_excluded": true,
-      "information_and_jamming_waves_excluded": true,
-      "dart_hits_and_dart_buff_suspension_excluded": true,
+      "adaptive_armor_excluded": false,
+      "radar_marking_and_double_vulnerability_excluded": false,
+      "information_and_jamming_waves_excluded": false,
+      "dart_hits_and_dart_buff_suspension_excluded": false,
       "commander_interventions_excluded": false,
       "minimum_first_game_lineup_ground_robots": 3,
       "aerial_systems_per_team_max": 1,
@@ -19917,9 +19913,10 @@
       "outpost_stop_after_s": 180,
       "outpost_return_initial_s": 10,
       "base_armor_opens_by": [
-        "enemy_fortress_hold_10s"
+        "enemy_fortress_hold_10s",
+        "dart"
       ],
-      "base_armor_by_dart_excluded": true,
+      "base_armor_by_dart_excluded": false,
       "source_pages": [
         37,
         56,
@@ -20896,8 +20893,13 @@
           "min_impulse_n_s": 0.18,
           "plate_interval_s": 0.2,
           "restitution": 0.35,
-          "recovery_s": 0.8,
-          "note": "manual thresholds are TBD; a valid strike also wears one guard integrity point"
+          "recovery_s": 3.0,
+          "command_delay_s": 3.0,
+          "positioning_s": 5.0,
+          "wait_s": 2.0,
+          "recognition_s": 2.0,
+          "player_guard_wear": 0.25,
+          "note": "manual thresholds are TBD; a valid strike wears one guard point in strategy games, player_guard_wear in single player"
         },
         "drone_projectile_hits": {
           "17mm_integrity_wear": 0.25,
@@ -20908,11 +20910,15 @@
           "hover_power_model": "momentum theory / efficiency + avionics",
           "ceiling_m": 2.35,
           "floor_margin_m": 0.25,
-          "launch_s": 1.0,
+          "launch_s": 3.0,
+          "sortie_s": 40.0,
+          "return_s": 5.0,
+          "align_s": 4.0,
+          "descent_s": 6.0,
+          "charge_s": 15.0,
           "dock_radius_m": 0.25,
           "dock_speed_mps": 0.4
         },
-        "hangar_recharge_w": 0,
         "sentry_supply_card": "supply zone polygon",
         "assembly_difficulties": [
           {

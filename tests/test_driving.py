@@ -259,7 +259,7 @@ class DrivingTests(unittest.TestCase):
         for changes in ({"lineup": {**lineup, "7": 2772}}, {"blue_skins": {"2771": "balance"}},
                         {"lineup": {**lineup, "1": 2712}}, {"lineup": {**lineup, "1": 2713}},
                         {"red_skins": {"2711": ""}}, {"blue_skins": {"2711": "balance"}},
-                        {"slot": 6}, {"slot": 2}, {"lineup": {**lineup, "3": 2711}},
+                        {"slot": 2}, {"lineup": {**lineup, "3": 2711}},
                         {"lineup": {**lineup, "6": 6}}, {"lineup": {**lineup, "radar": 1}},
                         {"lineup": {key: model for key, model in lineup.items() if key != "4"}},
                         {"red_skins": {"2712": "heavy-concept"}}):
@@ -267,6 +267,108 @@ class DrivingTests(unittest.TestCase):
             self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(self.client.post("/api/drive/start", json={**data, "slot": "7"}).status_code, 422)
         self.assertFalse(self.room.busy)
+
+    def test_command_seat_drives_sentry_only_after_receipt_and_preserves_air_ai(self):
+        self.start(slot=6, sentry_mode="semi_automatic", modes={"blue":{"7":"idle"}})
+        self.control("ready", 1)
+        self.wait_tick(22)
+        self.assertTrue(self.room.battle.command_seat)
+        self.assertEqual(self.room.battle._manual_commands(), {})
+        self.assertIn("darts", self.room.frame)
+        def robot():
+            return next(r for r in self.room.frame["robots"] if r["team"]=="blue" and r["slot"]==7)
+        def order(seq, action, status=200, **fields):
+            data = {**self.auth, "sequence":seq, "request_id":str(seq), "team":"blue",
+                    "slot":7, "action":action, **fields}
+            reply = self.client.post("/api/commander", json=data)
+            self.assertEqual(reply.status_code, status, reply.text)
+            return reply.json()
+        self.send(2, 409, slot=6)
+        goal = [round(robot()["x"],2),round(robot()["y"]+1.2,2)]
+        marker = {"marker":goal}
+        order(3,marker,409,team="red")
+        order(4,marker,409,player_id="wrong")
+        order(5,{"dart_open":"fixed"},409)
+        order(6,{"dart_open":"fixed"},slot=8)
+        self.wait_tick(self.room.frame["tick"]+3)
+        self.assertEqual(order(7,{"dart_open":"fixed"},slot=8,request_id="6")["result"]["type"], "commander_refused")
+        order(8,marker)
+        self.wait_tick(self.room.frame["tick"]+45)
+        self.assertEqual(order(9,marker,request_id="8")["result"]["cost"],0)
+        self.assertEqual(robot()["commander_marker"]["point"], goal)
+        self.assertAlmostEqual(robot()["y"],goal[1],delta=robot()["radius"])
+        self.assertTrue(any("drones" in c["blue"].get("6",{}) for c in self.room.battle.actions))
+        order(10,{"drone_mode":"scout"},409)
+        order(11,{"drone_mode":"scout"},slot=6)
+        self.wait_tick(self.room.frame["tick"]+3)
+        self.assertEqual(next(r for r in self.room.frame["robots"] if r["id"]=="blue-6")["drone_mode"],"scout")
+        self.control("pause",12)
+        order(13,marker,409)
+        self.stop(14)
+
+    def test_drive_control_modes_validation(self):
+        lineup = roster_rules()["2027"]["default_lineup"]
+        data = dict(team="blue", slot=7, season="2027", lineup=lineup)
+        for changes in ({"modes": {"blue": {"7": "idle"}}}, {"modes": {"blue": {"7": "off"}}},
+                        {"modes": {"blue": {"7": "ai"}}}, {"modes": {"red": {"2": "off"}}},
+                        {"modes": {"red": {s: "off" for s in lineup}}},
+                        {"opponent_lineup": {**lineup, "3": 2711}}):
+            response = self.client.post("/api/drive/start", json={**data, **changes})
+            self.assertEqual(response.status_code, 409, response.text)
+        self.assertFalse(self.room.busy)
+
+    def test_reduced_teams_keep_pads_and_ai_recovers_after_slow_decision(self):
+        import math
+        from unittest.mock import patch
+        from rmuc_arena.runner import Policy
+        other = {**roster_rules()["2027"]["default_lineup"], "3": 305}
+        modes = {"red": {"1": "off", "4": "off", "6": "idle", "7": "off"},
+                 "blue": {"1": "idle", "4": "off", "6": "off"}}
+        receive = Policy._receive
+
+        def delayed(policy, until, limit):
+            # Exceed the old three 200 ms deadlines on the first observation.
+            if policy.calls == 1:
+                time.sleep(.85)
+            return receive(policy, until, limit)
+
+        with patch.object(Policy, "_receive", delayed):
+            self.start(opponent_lineup=other, modes=modes)
+            robots = {r["id"]: r for r in self.room.frame["robots"]}
+            self.assertEqual(set(robots), {"red-3", "red-6", "blue-1", "blue-3", "blue-7"})
+            self.assertEqual(robots["red-3"]["model_slot"], 305)
+            self.assertEqual(robots["blue-3"]["model_slot"], 2733)
+            for r in robots.values():
+                pad = self.room.frame["arena"]["spawn_points"][r["team"]][str(r["slot"])]
+                self.assertEqual([r["x"], r["y"]], pad)
+            self.control("ready", 1)
+            self.wait_tick(140)
+        battle = self.room.battle
+        self.assertEqual({(t, slots[0]) for t, slots, _ in battle.policies}, {("red", 3), ("blue", 3)})
+        self.assertTrue(all(not policy.disabled and not policy.errors for _, _, policy in battle.policies))
+        self.assertEqual(battle.metadata["roster"], {"red": [3, 6], "blue": [1, 3, 7]})
+        self.assertEqual(battle.metadata["teams"]["blue"]["cards"][-1]["name"], "本地玩家")
+        for r in self.room.frame["robots"]:
+            start = robots[r["id"]]
+            distance = math.hypot(r["x"]-start["x"], r["y"]-start["y"])
+            if r["slot"] == 3:
+                self.assertGreater(distance, 1., r["id"])
+                self.assertGreater(r["ammo"], 0)
+            else:
+                self.assertLess(distance, .05, r["id"])
+        self.assertTrue(all(a["red"]["6"]["brake"] and a["blue"]["1"]["brake"]
+                            and not a["blue"]["1"]["fire"] for a in battle.actions))
+        self.stop(2)
+
+    def test_no_ai_duel(self):
+        self.start(modes={"red": {"1": "off", "3": "idle", "4": "off", "6": "off", "7": "off"},
+                          "blue": {"1": "off", "3": "off", "4": "off", "6": "off"}})
+        self.control("ready", 1)
+        self.wait_tick(5)
+        self.assertEqual(self.room.battle.policies, [])
+        self.assertEqual(self.room.metadata["agents"], {"red": {}, "blue": {}})
+        self.assertEqual(self.room.metadata["roster"], {"red": [3], "blue": [7]})
+        self.stop(2)
 
     def test_paired_hangar_identical_infantry_and_ownership(self):
         lineup = {"1": 2711, "3": 305, "4": 305, "6": 2762, "7": 2771}
@@ -290,11 +392,11 @@ class DrivingTests(unittest.TestCase):
             self.send(2, 409, **invalid)
         self.send(2)
         self.send(2, 409)
-        # A newer steering frame cannot discard an older, independent armor submission.
+        # Legacy clients cannot spend reinforcement credits.
         self.send(4)
         choice = {"center_mm": [67, 62], "use": 1}
         answer = self.send(3, 409, armor=choice)
-        self.assertIn("加固机会", answer["detail"])
+        self.assertIn("雷达", answer["detail"])
         self.send(5, 409, armor=choice, slot=3)
         self.send(5, 409, armor={**choice, "team": "red"})
         self.control("pause", 6)

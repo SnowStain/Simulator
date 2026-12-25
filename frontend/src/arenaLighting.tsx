@@ -71,15 +71,26 @@ export function fieldLighting(capacity:number){
   }
   function bind(m:THREE.MeshStandardMaterial){
     const projected=m.name==='MeasuredKerb'||m.name==='MeasuredSide';
-    m.customProgramCacheKey=()=>'field-light-'+span+'-'+projected;
+    const atlas=m.name==='MeasuredField'&&!!m.map;
+    m.customProgramCacheKey=()=>'field-light-'+span+'-'+(projected?'wall':atlas?'atlas':'plain');
     m.onBeforeCompile=shader=>{
-      // STEP wall exports have no UVs. Project aggregate onto their own
-      // dominant plane without touching the floor atlas or its painted lines.
+      // STEP wall exports have no UVs. Project aggregate onto their dominant plane.
       if(projected)shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
         vec3 faceNormal=abs(cross(dFdx(vFieldPoint),dFdy(vFieldPoint)));
         vec2 st=faceNormal.y>max(faceNormal.x,faceNormal.z)?vFieldPoint.xz:
           (faceNormal.x>faceNormal.z?vFieldPoint.zy:vFieldPoint.xy);
         diffuseColor.rgb*=texture2D(map,st*.29).rgb;
+      `);
+      // The floor atlas includes paint and baked shadows. Compress only the
+      // two grey bands around their measured linear values, before lighting.
+      if(atlas)shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+        #include <map_fragment>
+        vec3 fieldColor=diffuseColor.rgb;
+        float chroma=max(max(fieldColor.r,fieldColor.b),fieldColor.g)-min(min(fieldColor.r,fieldColor.b),fieldColor.g);
+        float grey=1.0-smoothstep(.018,.045,chroma);
+        float ground=smoothstep(.0,.013,fieldColor.g)*(1.0-smoothstep(.17,.24,fieldColor.g));
+        vec3 base=mix(vec3(.033,.032,.027),vec3(.125,.122,.112),smoothstep(.048,.092,fieldColor.g));
+        diffuseColor.rgb=mix(fieldColor,base,.78*grey*ground);
       `);
       shader.uniforms.uWheelPair={value:tyres};
       shader.uniforms.uGroundCount=active;

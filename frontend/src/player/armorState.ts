@@ -20,6 +20,7 @@ export interface ArmorSide {
   accuracy: number|null;
   fraction: number|null;
   center_mm: PointMM|null;
+  selected_at: number|null;
   used: number;
   available: number;
   incoming: {tick:number;kind:'hit'|'base_hit'|'outpost_hit';robot:string;damage:number;armor:ArmorImpact}|null;

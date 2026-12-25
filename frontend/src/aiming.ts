@@ -150,6 +150,27 @@ export type PlateCandidate={id:string;angle:number;distance:number;priority:numb
   /** The face the exposure was measured on; filled in by `lockTarget` before ranking. */
   plate?:{point:[number,number,number];normal:number[]|null}};
 
+export type RuneLock={arm:number;hit_deadline:number;pair_deadline:number};
+export function lockRune(robot:Robot,frame:Frame,view:{yaw:number;pitch:number},keep:RuneLock|null,eyeLift:number):RuneLock|null{
+  const rune=frame.arena.rune,state=frame.runes?.[robot.team];
+  if(!rune||rune.axis_yaw===undefined||state?.status!=='activating'||robot.role!=='infantry'||!robot.alive||robot.weak)return null;
+  const eye:[number,number,number]=[robot.x,robot.y,robot.z+(robot.muzzle_height_m??.5)*eyeLift];
+  const sign=robot.team==='red'?1:-1;
+  let result:RuneLock|null=null,best=Infinity;
+  for(const t of state.targets){
+    if(!t.lit)continue;
+    const dx=t.x-eye[0],dy=t.y-eye[1];
+    if(sign*(dx*Math.cos(rune.axis_yaw)+dy*Math.sin(rune.axis_yaw))<=0)continue;
+    const yaw=shortest(view.yaw,Math.atan2(dy,dx)),pitch=Math.atan2(t.z-eye[2],Math.hypot(dx,dy))-view.pitch;
+    if(Math.abs(yaw)>LOCK_YAW||Math.abs(pitch)>LOCK_PITCH||sightBlocked(frame.arena,eye,[t.x,t.y,t.z]))continue;
+    const lock={arm:t.arm,hit_deadline:state.hit_deadline,pair_deadline:state.pair_deadline};
+    if(keep&&keep.arm===lock.arm&&keep.hit_deadline===lock.hit_deadline&&keep.pair_deadline===lock.pair_deadline)return lock;
+    const error=Math.hypot(yaw,pitch);
+    if(error<best){best=error;result=lock;}
+  }
+  return result;
+}
+
 // Which enemy plate the assisted lock takes: gather every plate inside the lens with a clear line
 // from both the eye and the muzzle, measure how exposed each face is, then rank them.
 export function lockTarget(robot:Robot,robots:Robot[],arena:Arena,view:{yaw:number;pitch:number},frame:Frame,keep?:string|null,eyeLift=1.27){

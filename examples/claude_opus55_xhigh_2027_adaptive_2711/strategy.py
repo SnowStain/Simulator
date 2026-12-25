@@ -418,13 +418,19 @@ def heavy(robot, ctx):
     done = ctx.economy.get('completed_difficulties', [])
     core = obs['assemblies'][team]
     stage = core['stage']
-    active = stage in ('moving', 'inserting')
-    work = assembly_work_point(robot, ctx.arena)
+    active = stage in ('unloading', 'moving', 'inserting')
+    work, heading = core_dock(robot, ctx, done)
     if robot['weak']:
         return drive(robot, ctx.zone(team, 'supply'), obs, ctx.memory)
     launcher = robot.get('launcher', 'locked')
-    if active and distance(robot, work) < 1.2:
-        return assemble(robot, ctx, core, work)
+    if active:
+        if core['difficulty'] == 4:
+            memory['l4_tried'] = True
+        if distance(robot, work) > .10:
+            return approach_core(robot, ctx, work, heading)
+        if stage == 'unloading':
+            return {'move': (0, 0), 'brake': True, 'heading': heading, '_busy': True}
+        return assemble(robot, ctx, core, heading)
     # 2027 has no engineer: the heavy robot's arm rights a tipped teammate close by. Each
     # attempt gets 15 s (a robot wedged where the arm cannot reach is left for a minute),
     # so a failed rescue never stalls the assemblies.
@@ -434,7 +440,7 @@ def heavy(robot, ctx):
             del attempts[key]
     tipped = [t for t in tipped_teammates(obs) if t['role'] != 'aerial' and t['slot'] != robot['slot']
               and distance(robot, (t['x'], t['y'])) < 7 and ctx.time - attempts.get(t['id'], ctx.time) < 15]
-    if tipped and launcher != 'installing':
+    if tipped and launcher != 'installing' and not robot['carried_units']:
         target = min(tipped, key=lambda t: distance(robot, (t['x'], t['y'])))
         attempts.setdefault(target['id'], ctx.time)
         far = distance(robot, (target['x'], target['y'])) > .8
@@ -456,7 +462,7 @@ def heavy(robot, ctx):
             and distance(robot, resource_pickup_point(robot, ctx.arena)) < 3:
         return pick(robot, ctx)                      # the hub stands beside the workbench
     if level_four and robot['carried_units'] >= 2:
-        return start_assembly(robot, ctx, 4, core, work, memory)
+        return start_assembly(robot, ctx, 4, core, work, heading)
     if armed:
         return heavy_combat(robot, ctx)
     # Economy: levels 1-3 unlock the launcher, raise the infantry level cap and add income.
@@ -468,7 +474,7 @@ def heavy(robot, ctx):
         if units_left <= 0 and robot['carried_units'] == 0:
             return heavy_combat(robot, ctx)
         return pick(robot, ctx)
-    return start_assembly(robot, ctx, wanted, core, work, memory)
+    return start_assembly(robot, ctx, wanted, core, work, heading)
 
 
 def pick(robot, ctx):
@@ -521,37 +527,122 @@ def pick(robot, ctx):
     return fields
 
 
-def dock_heading(ctx):
-    origin = ctx.arena['assembly_frames'][ctx.team]['origin']
-    plinth = zone_center(ctx.arena, ctx.team + '_assembly')
-    return math.atan2(origin[1] - plinth[1], origin[0] - plinth[0])
+def core_dock(robot, ctx, done):
+    frame = ctx.arena['assembly_frames'][ctx.team]
+    x, y = zone_center(ctx.arena, ctx.team + '_assembly')
+    if not ctx.arena['field_geometry'].get('player_terrain'):
+        ox, oy = frame['origin']
+        return assembly_work_point(robot, ctx.arena), math.atan2(oy - y, ox - x)
+    # The measured plinth drops away before the old waypoint. Park across
+    # the card with the right-hand mast towards the pin, leaving room for
+    # the wrist to turn through insertion and lift on a tilted socket.
+    fx, fy = frame['x_axis']
+    sx, sy = frame['y_axis']
+    if 2 in done and 3 not in done:
+        # The flip carries the tool farther across the gap. Put the corner
+        # mast on the centreline while keeping the wheels on the plinth.
+        bx, by = design(robot)['arm']['base_m'][:2]
+        facing = math.atan2(-fy, -fx) - math.atan2(by, bx)
+        return (x - .03*sx, y - .03*sy), wrap(facing)
+    return (x - .05*fx - .08*sx, y - .05*fy - .08*sy), math.atan2(-sy, -sx)
 
 
-def start_assembly(robot, ctx, level, core, work, memory):
+def approach_core(robot, ctx, work, heading):
     gap = distance(robot, work)
-    if gap > .16:
-        fields = drive(robot, work, ctx.obs, ctx.memory, .1)
-        move = fields['move']
-        pace = math.hypot(*move)
-        # Keep enough pace up the plinth bevel; a creeping approach stalls on its slope.
-        if gap < 1 and 0 < pace < .25:
-            fields['move'] = (move[0] / pace * .25, move[1] / pace * .25)
-        # The last metre is a docking manoeuvre: the engine reads the chassis heading to accept the
-        # core, so a pressure-driven spin there would keep the order refused for the whole match.
-        if gap < 1.2:
-            fields['_busy'] = True
-        return fields
-    fields = {'move': (0, 0), 'brake': True, 'heading': dock_heading(ctx), '_busy': True}
-    if ctx.time + 1e-6 >= UNLOCK[level] and core['stage'] not in ('moving', 'inserting'):
-        fields['assembly'] = level
-        if level == 4:
-            memory['l4_tried'] = True
+    if gap < .4:
+        # On the flat card, finish in chassis-independent world coordinates.
+        # The route planner's edge detour and escape timer fight this short strafe.
+        scale = min(.6 / gap, 4.) / robot['speed_reference_mps']
+        return {'move': ((work[0]-robot['x'])*scale, (work[1]-robot['y'])*scale),
+                'heading': heading, '_busy': True}
+    fields = drive(robot, work, ctx.obs, ctx.memory, .1)
+    move = fields['move']
+    pace = math.hypot(*move)
+    if gap < 1 and 0 < pace < .25:
+        fields['move'] = (move[0] / pace * .25, move[1] / pace * .25)
+    if gap < 1.2:
+        fields['_busy'] = True
     return fields
 
 
-def assemble(robot, ctx, core, work):
-    fields = {'move': (0, 0) if distance(robot, work) < .16 else drive(robot, work, ctx.obs, ctx.memory, .1)['move'],
-              'brake': True, 'heading': dock_heading(ctx), 'assembly_insert': True, 'assembly_lift': True,
+def start_assembly(robot, ctx, level, core, work, heading):
+    if distance(robot, work) > .04:
+        return approach_core(robot, ctx, work, heading)
+    fields = {'move': (0, 0), 'brake': True, 'heading': heading, '_busy': True}
+    if ctx.time + 1e-6 >= UNLOCK[level] and core['repeat_cooldown_s'] <= 0:
+        fields['assembly'] = level
+    return fields
+
+
+def flip_grip(robot, ctx, core):
+    """Track the unit around the two core pivots, within the 2711 boom travel."""
+    frame = ctx.arena['assembly_frames'][ctx.team]
+    fx, fy = frame['x_axis']
+    sx, sy = frame['y_axis']
+    ox, oy = frame['origin']
+    x, y, z, theta, phi, alpha = core['current_pose']
+    azimuth = math.atan2(fy, fx) + math.radians(theta)
+    ca, sa = math.cos(azimuth), math.sin(azimuth)
+
+    def sincos(degrees):
+        angle = math.radians(degrees)
+        return math.sin(angle), math.cos(angle)
+
+    sf, cf = sincos(phi)
+    sr, cr = sincos(alpha)
+    sp, cp = sincos(core.get('flipped', 0.))
+    sq, cq = sincos(core['rotation'])
+
+    def rotate(out, up, side):
+        vertical = cr * up - sr * side
+        lateral = sr * up + cr * side
+        horizontal = sf * out - cf * vertical
+        return (ca * horizontal - sa * lateral, sa * horizontal + ca * lateral, cf * out + sf * vertical)
+
+    # Figure 5-7, same pin, pivot and unit centre as core_goal_2027.
+    pin_x, pin_y, pivot_y, grip = .169, -.208, .015, .075
+    tx, ty = pin_x - core['inserted'] + grip, pin_y + core['lifted']
+    lever = sp * tx + cp * ty - pivot_y
+    dx, dy, dz = rotate(cp * tx - sp * ty - pin_x, pivot_y + cq * lever - pin_y, sq * lever)
+    ground = min(oy, ctx.arena['height'] - oy) * math.tan(math.radians(ctx.arena['floor_slope_deg']))
+    tip = [ox + x * fx + y * sx + dx, oy + x * fy + y * sy + dy, ground + frame['z0_m'] + z + dz]
+    feed, axis = rotate(0., -sq, cq), rotate(cp, cq * sp, sq * sp)
+
+    # Keep the grip roll relative to the chassis even when a wheel unloads.
+    def dot(a, b):
+        return sum(i * j for i, j in zip(a, b))
+
+    def cross(a, b):
+        return (a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0])
+
+    u, v, w, k = robot['quaternion']
+    up = (2*(u*w + k*v), 2*(v*w - k*u), 1 - 2*(u*u + v*v))
+    side = cross(up, feed)
+    roll = math.atan2(-dot(axis, cross(feed, side)), -dot(axis, side))
+
+    # The nominal feed direction can leave the wrist beyond the extension
+    # stop. Turn only as far as needed to bring the wrist back within reach.
+    arm = design(robot)['arm']
+    bx, by = arm['base_m'][:2]
+    ch, sh = math.cos(robot['heading']), math.sin(robot['heading'])
+    rx = tip[0] - robot['x'] - bx * ch + by * sh
+    ry = tip[1] - robot['y'] - bx * sh - by * ch
+    reach = math.hypot(rx, ry)
+    length = arm['tool_length_m']
+    horizontal = math.hypot(*feed[:2])
+    tool = length * horizontal
+    boom = arm['limits'][2][1] - core['requirements']['tip_tolerance_m']
+    if reach * tool > 1e-8 and math.hypot(rx - feed[0]*length, ry - feed[1]*length) > boom:
+        bearing = math.atan2(ry, rx)
+        cosine = (reach**2 + tool**2 - boom**2) / (2 * reach * tool)
+        turn = math.acos(max(-1., min(1., cosine)))
+        direction = bearing + math.copysign(turn, wrap(math.atan2(feed[1], feed[0]) - bearing))
+        feed = [math.cos(direction) * horizontal, math.sin(direction) * horizontal, feed[2]]
+    return {'tip': tip, 'dir': feed, 'frame': 'world', 'roll': roll}
+
+
+def assemble(robot, ctx, core, heading):
+    fields = {'move': (0, 0), 'brake': True, 'heading': heading, 'assembly_insert': True, 'assembly_lift': True,
               'assembly_flip': True, 'assembly_confirm': True, '_busy': True}
     cores = core.get('cores') or [{'core': 0, 'operation': core.get('operation'), 'target_rotation': core.get('target_rotation', 0)}]
     if core['difficulty'] == 4 and len(cores) == 2:
@@ -569,6 +660,12 @@ def assemble(robot, ctx, core, work):
         fields['assembly_core'] = chosen['core']
         fields['assembly_rotate'] = chosen['target_rotation']
         return fields
+    if (core['difficulty'] == 3 and ctx.arena['field_geometry'].get('player_terrain')
+            and core['operation'] in ('flipping', 'rotating', 'verifying')):
+        # Turn in after lifting. This keeps the far end of the flip inside
+        # the chassis-relative tool envelope without moving off the card.
+        fields['heading'] = wrap(heading - math.radians(10))
+        fields['arm'] = flip_grip(robot, ctx, core)
     fields['assembly_rotate'] = cores[0].get('target_rotation', core.get('target_rotation', 0))
     return fields
 

@@ -11,11 +11,17 @@ m=Match(**opts)
 d=m.snapshot()['robot_models']['305']
 def robot(): return next(v for v in m.robots if v['id']=='red-4')
 
+def check_stance():
+    r=robot()
+    assert r['model_slot']==305 and r['grounded'] and r['upright']>.99
+    assert all(abs(length-.14)<.001 for length in r['legs']), r['legs']
+
 def run(motion,strength,cycle):
     m.reset(**opts)
     m.step({'player_drive':True,'jump_pilot':'red-4','player_field':True,'player_armor':'red'})
     for _ in range(15):
         m.step({})
+    check_stance()
     for _ in range(motion):
         m.step({'red':{'4':{'move':[1,0],'heading':0,'power':robot()['power_limit']}}})
     start=robot()
@@ -49,6 +55,8 @@ def run(motion,strength,cycle):
           'push/tuck/touch/compress m',[round(x,3) for x in stroke])
     assert abs(stable*DT-cycle)<1e-6, (motion, strength, stable)
     if strength==.5: assert .37<rise<.45
+    if not motion:
+        check_stance()
 
 try:
     for motion in (0,10):
