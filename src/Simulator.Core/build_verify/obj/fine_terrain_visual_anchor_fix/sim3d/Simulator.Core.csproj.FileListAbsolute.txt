@@ -1,6 +1,0 @@
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.csproj.AssemblyReference.cache
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.GeneratedMSBuildEditorConfig.editorconfig
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.AssemblyInfoInputs.cache
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.AssemblyInfo.cs
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.csproj.CoreCompileInputs.cache
-E:\Artinx\260111new\Simulator\src\Simulator.Core\build_verify\obj\fine_terrain_visual_anchor_fix\sim3d\Simulator.Core.sourcelink.json

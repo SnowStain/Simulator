@@ -1,0 +1,92 @@
+/* Original first-person glass menu. Only this dialog uses the legacy dimensions. */
+.pilot-backdrop.drive-menu-shade{position:absolute;inset:0;z-index:20;background:#04080c66;backdrop-filter:blur(2px)}
+.pilot-panel.drive-menu{clip-path:none;line-height:normal;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:21;width:392px;max-width:calc(100% - 24px);display:flex;flex-direction:column;gap:8px;padding:13px 14px;border:1px solid transparent;border-radius:12px;background:linear-gradient(180deg,#0b1723a6,#050b12c2) padding-box,linear-gradient(155deg,var(--hud-ink,#cfe6ff),#ffffff09 40%,var(--hud-accent-2,#7fd0ff)) border-box;backdrop-filter:blur(22px) saturate(125%);box-shadow:0 22px 60px #00000073,inset 0 1px 0 #ffffff16;color:#c6d6e1;font-size:11px}
+.pilot-panel.drive-menu .pilot-heading{display:flex;align-items:center;gap:6px;color:var(--hud-accent,#8fd3e8);font-size:11px;letter-spacing:.6px}
+.pilot-panel.drive-menu .pilot-heading>span{font-weight:inherit;font-size:inherit;color:inherit;white-space:nowrap}
+.pilot-panel.drive-menu .pilot-heading>svg{color:var(--hud-accent,#8fd3e8);filter:drop-shadow(0 0 6px var(--hud-accent,#8fd3e8))}
+.pilot-panel.drive-menu .pilot-heading em{margin-left:auto;font-style:normal;font-size:10px;color:#9fb4c3;white-space:nowrap}
+.pilot-panel.drive-menu .pilot-x{min-height:22px;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:6px;border:1px solid var(--hud-ink,#cfe6ff);border-radius:6px;background:#ffffff09;color:#b3c6d3;padding:0;font-size:13px;line-height:1;transition:border-color .15s ease,color .15s ease,background-color .15s ease}
+.pilot-panel.drive-menu .pilot-x:hover{border-color:#ff9d8a80;color:#ffd6cd;background:#ff8f7a1a}
+.pilot-panel.drive-menu .pilot-x-glyph{font-size:13px;line-height:1;font-weight:400}
+.pilot-panel.drive-menu .pilot-actions button{min-height:0;font-weight:inherit;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 8px;font-size:11px;border-radius:5px;border:1px solid #3f7d93;background:#10232c;color:var(--hud-ink,#cfe6ff)}
+.pilot-panel.drive-menu .pilot-readouts{display:grid;grid-template-columns:repeat(2,1fr);gap:5px 8px;padding:7px 8px;border:1px solid var(--hud-ink,#cfe6ff);border-radius:7px;background:#0b141ba6;backdrop-filter:blur(6px)}
+.pilot-panel.drive-menu .pilot-readouts span{display:flex;align-items:baseline;gap:4px;font-size:12px;font-variant-numeric:tabular-nums;color:#e6f0f6}
+.pilot-panel.drive-menu .pilot-readouts b{font-weight:400;font-size:9px;letter-spacing:.5px;color:#7f96a5}
+.pilot-panel.drive-menu .pilot-readouts small{font-size:9px;color:#7f96a5}
+.pilot-panel.drive-menu .pilot-readouts span.hot{color:#ff9d8b}
+.pilot-panel.drive-menu .pilot-actions{display:flex;gap:5px}
+.pilot-panel.drive-menu .pilot-actions button{flex:1;font-size:10px;border-color:#405463;background:#13202a;color:#a9bfcd;padding:6px 6px}
+.pilot-panel.drive-menu .pilot-actions button svg{flex:none}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-resume{border-color:#3f6a7d;background:#0f2029;color:#a8dcef}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-resume svg{color:var(--hud-accent,#8fd3e8)}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-resume:hover{border-color:var(--hud-accent,#8fd3e8);color:var(--hud-ink-2,#e6f7ff);background:#122a35}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-pause{border-color:#6a563a;background:#1d1810;color:#b7dcea}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-pause svg{color:#a9d8ff}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-pause:hover{border-color:var(--hud-accent,#8fd3e8);color:var(--hud-ink-2,#e6f7ff);background:#26200f}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-exit{border-color:#6b3b3b;background:#221313;color:#e8a79c}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-exit svg{color:#ff8f7a}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-exit:hover{border-color:#ff9d8aaa;color:#ffd6cd;background:#2c1717}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-fullscreen{border-color:#3f5c6a;background:#0f1e26;color:#b7d3e0}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-fullscreen svg{color:#9fd3e8}
+.pilot-panel.drive-menu .pilot-actions .pilot-act-fullscreen:hover{border-color:var(--hud-accent,#8fd3e8);color:var(--hud-ink-2,#e6f7ff);background:#122a35}
+.pilot-panel.drive-menu .pilot-hints-title{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:10px;letter-spacing:1.4px;color:var(--hud-accent,#8fd3e8)}
+.pilot-panel.drive-menu .pilot-hints-title::before{content:"";width:14px;height:1px;background:var(--hud-accent,#8fd3e8)}
+.pilot-panel.drive-menu .pilot-hints-title::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--hud-accent,#8fd3e8),transparent)}
+.pilot-panel.drive-menu .pilot-keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;color:#d2e2ed;font-size:11px}
+.pilot-panel.drive-menu .pilot-keys span{display:flex;align-items:center;gap:6px}
+.pilot-panel.drive-menu .pilot-keys kbd{display:inline-block;flex:none;min-width:31px;padding:2px 5px;background:#07111b;border:1px solid #415365;border-radius:4px;color:#eaf6ff;font-family:inherit;font-weight:600;font-size:10px;line-height:1.4;text-align:center}
+.pilot-panel.drive-menu .pilot-keys p{grid-column:1/-1;margin:2px 0 0;color:#abc3d2;font-size:10px;line-height:1.55}
+.viewport.pilot-active .pilot-panel.drive-menu{zoom:clamp(.92,var(--hud-zoom,1),1.25);max-height:calc(100% - 24px);overflow:auto}
+.viewport.pilot-active .drive-menu .pilot-actions{flex-wrap:wrap}
+.viewport.pilot-active .drive-menu .pilot-actions button{min-width:76px;white-space:nowrap}
+.viewport.pilot-active .drive-menu .pilot-actions .pilot-clear-revive{flex-basis:100%}
+.drive-menu .drive-confirm p{margin:0 0 12px;color:#d6e5f0;font-size:12px;line-height:1.55}
+@media(max-width:680px){.pilot-panel.drive-menu{width:calc(100% - 24px);padding:11px}}
+@container cockpit (max-width:360px){.pilot-panel.drive-menu .pilot-keys{grid-template-columns:1fr}}
+.drive-armor-open kbd{font:700 13px var(--drive-num);color:var(--drive-paper);background:#233442;border:1px solid #546875;padding:1px 5px}
+.drive-armor-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pilot-countdown{position:absolute;inset:0;z-index:12;display:grid;place-content:center;gap:14px;pointer-events:none;text-align:center;background:radial-gradient(ellipse at center,#070d1644,#030810ad);color:#f2f5f7;text-shadow:0 2px 8px #030912}
+.pilot-countdown-number{font:800 clamp(84px,17vh,176px)/1 var(--drive-num);animation:drive-pop .35s ease-out}
+.pilot-countdown strong{font-size:clamp(24px,4vh,44px)}
+.pilot-countdown small,.pilot-countdown-caption{font-size:15px;font-weight:650;letter-spacing:.16em}
+.pilot-countdown small{color:var(--drive-gold)}
+.drive-brief{margin-top:20px;background:#061018e0;border-top:1px solid var(--drive-accent);padding:12px 18px;font-size:14px}
+@keyframes drive-pop{from{opacity:.5;transform:scale(1.15)}to{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.pilot-countdown-number{animation:none}}
+.drive-armor-open{margin-top:8px;pointer-events:auto;display:flex;align-items:center;justify-content:center;width:100%;border:1px solid #70c9ddb0;background:#0a1724ee;color:var(--drive-accent);border-radius:0;padding:8px}
+.pilot-panel.drive-armor-board{width:min(620px,96%);overflow:auto;zoom:clamp(.9,var(--hud-zoom,1),1.03);padding:14px 18px;gap:8px}
+.drive-armor-head{font-size:14px;color:var(--drive-paper)}
+/* The operator keeps sight of the assembly column while working the side panel. */
+.pilot-backdrop.drive-core-shade{background:#02070c20}
+.viewport:has(.drive-core) :is(.drive-personal,.drive-quick,.pilot-readout,.pilot-status){display:none}
+.pilot-panel.drive-core{
+  inset:50% 18px auto auto;transform:translateY(-50%);width:min(364px,42%);min-width:306px;zoom:clamp(.9,var(--hud-zoom,1),1.09);
+  max-width:calc(100% - 30px);padding:16px;gap:10px;background:#08121ef7;border-top-color:var(--drive-gold)
+}
+.drive-core :is(header,.core-stock,.core-info,.core-progress),.core-side>span,.core-controls{
+  display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap
+}
+.drive-core header strong{font-size:17px}
+.drive-core header b,.core-side b,.core-side em,.core-warn{color:var(--drive-gold);font-style:normal}
+.drive-core header button{margin-left:auto}
+.core-info,.core-stock,.core-progress,.drive-core p,.pilot-assembly .core-note{margin:0;color:var(--drive-dim);font-size:13px;line-height:1.55}
+.core-progress progress{width:100%;height:9px;accent-color:var(--drive-accent)}
+.pilot-panel button.core-side{
+  display:grid;justify-content:stretch;text-align:left;gap:5px;padding:10px 12px;background:#0f1e2d;color:var(--drive-paper);
+  border:1px solid #435665;border-left:3px solid #435665;font-size:14px;line-height:1.4
+}
+.pilot-panel button.core-side[aria-pressed=true]{border-color:var(--drive-accent);background:#13303b}
+.pilot-panel button.core-side:disabled{color:#b2d5bd;opacity:1;border-color:#527565}
+.core-side strong{font-size:15px}
+.core-side small,.core-note,.core-settled strong{color:var(--drive-accent)}
+.core-side .core-deadline{font-size:12px;color:var(--drive-dim)}
+.pilot-panel button.core-step{background:var(--drive-gold);border-color:var(--drive-gold);color:#091320;min-height:44px;font-weight:800;font-size:15px}
+.pilot-panel button.core-step:disabled{background:#342f25;color:#f5c96f;opacity:1}
+.core-controls button{flex:1;padding:6px 3px;font-size:13px}
+.drive-core p.core-warn,.drive-core p.core-note,.pilot-assembly .core-note{padding:7px;background:#44331c;color:#ffdc95}
+.core-settled{display:grid;padding:10px 12px;gap:3px;border-left:3px solid var(--drive-accent);background:#13303b}
+.drive-menu .pilot-actions .drive-armor-open{margin:0}
+.pilot-status .pilot-fold{font-size:12px;line-height:1.3;padding:4px 9px;color:var(--drive-accent)}
+@container cockpit (max-width:730px){
+  .pilot-panel.drive-core{right:8px;min-width:min(305px,91%);padding:12px;gap:8px}
+}

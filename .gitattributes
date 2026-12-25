@@ -1,2 +1,11 @@
-*.lz4 filter=lfs diff=lfs merge=lfs -text
-*.glb filter=lfs diff=lfs merge=lfs -text
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.cjs text eol=lf
+*.glb binary
+*.blend binary
+*.m4a binary
+*.mp3 binary
+*.cmd text eol=crlf
+*.bin binary
