@@ -1,0 +1,139 @@
+{
+  "sha256": "94afb9d45e8064b7e37f2f1d0e54e491e3680a29fa4a24b88b01d18169315efd",
+  "filesChecked": 313,
+  "differencesVsProjectBackendOrFrontend": [],
+  "runs": [
+    {
+      "profile": "rtt180",
+      "rawSha256": "b0a38464f87056ebdc234877137d77375d0df55ce70fd38254380bea88cde3b8",
+      "hostRecordsMatched": 17,
+      "serverHz": 19.875,
+      "failures": [],
+      "exitCode": 0,
+      "bothExitedAndRoomIdle": true,
+      "red": {
+        "fps": 119.125,
+        "frameGapP95": 13.44,
+        "snapshots": 156,
+        "inputHz": 5.25,
+        "accepted": 42,
+        "sent": 42,
+        "rttMedian": 199.75,
+        "appliedMedian": 239.25,
+        "keyToCameraMedian": 296.2,
+        "keyToHudMedian": 251.35,
+        "releaseMax": 151.84,
+        "rejected": [],
+        "post": {
+          "closes": 0,
+          "http": 0,
+          "rejected": 0
+        }
+      },
+      "blue": {
+        "fps": 122.125,
+        "frameGapP95": 13.4,
+        "snapshots": 159,
+        "inputHz": 8.375,
+        "accepted": 67,
+        "sent": 67,
+        "rttMedian": 8.2,
+        "appliedMedian": 42.6,
+        "keyToCameraMedian": 104.2,
+        "keyToHudMedian": 62.3,
+        "releaseMax": 55.04,
+        "rejected": [],
+        "post": {
+          "closes": 0,
+          "http": 0,
+          "rejected": 0
+        }
+      },
+      "engineSha256": "C7FE37A4AC3454F51388852B2DA807AC6E3CF01EB978F190F010DBD0445E3F59"
+    },
+    {
+      "profile": "cpu60",
+      "rawSha256": "457d9aab8ae1114a6746096db21b612712478b26833f137fb31f17c01b98d102",
+      "hostRecordsMatched": 17,
+      "serverHz": 19.875,
+      "failures": [
+        "cpu60 red rejected 3 inputs"
+      ],
+      "exitCode": 1,
+      "bothExitedAndRoomIdle": true,
+      "red": {
+        "fps": 11.875,
+        "frameGapP95": 122.33,
+        "snapshots": 51,
+        "inputHz": 4.625,
+        "accepted": 34,
+        "sent": 37,
+        "rttMedian": 150.3,
+        "appliedMedian": 244.5,
+        "keyToCameraMedian": 373.65,
+        "keyToHudMedian": 347.3,
+        "releaseMax": 81.56,
+        "rejected": [
+          {
+            "sequence": 70,
+            "status": 409,
+            "detail": "驾驶画面已过期",
+            "move": [
+              0,
+              0
+            ],
+            "ageAtSend": 389.19,
+            "priorEvent": "keyup KeyW"
+          },
+          {
+            "sequence": 71,
+            "status": 409,
+            "detail": "驾驶画面已过期",
+            "move": [
+              0,
+              0
+            ],
+            "ageAtSend": 374.15,
+            "priorEvent": "keyup KeyW"
+          },
+          {
+            "sequence": 75,
+            "status": 409,
+            "detail": "驾驶画面已过期",
+            "move": [
+              -0.999958052343243,
+              -0.009159342438638043
+            ],
+            "ageAtSend": 418.25,
+            "priorEvent": "keydown KeyS"
+          }
+        ],
+        "post": {
+          "closes": 0,
+          "http": 0,
+          "rejected": 3
+        }
+      },
+      "blue": {
+        "fps": 130.375,
+        "frameGapP95": 11.4,
+        "snapshots": 159,
+        "inputHz": 8.25,
+        "accepted": 66,
+        "sent": 66,
+        "rttMedian": 7.7,
+        "appliedMedian": 45.9,
+        "keyToCameraMedian": 107.35,
+        "keyToHudMedian": 57.0,
+        "releaseMax": 53.52,
+        "rejected": [],
+        "post": {
+          "closes": 0,
+          "http": 0,
+          "rejected": 0
+        }
+      },
+      "engineSha256": "C7FE37A4AC3454F51388852B2DA807AC6E3CF01EB978F190F010DBD0445E3F59"
+    }
+  ]
+}
