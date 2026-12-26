@@ -1,4 +1,5 @@
-import {ROLE_NAMES,type RobotHardware,type RobotSkin,type Role,type TeamId,type TeamLineup} from '../types';
+import {ROLE_NAMES,type Frame,type RobotHardware,type RobotSkin,type Role,type TeamId,type TeamLineup} from '../types';
+import playerModels from '../../../config/player_models_2027.json';
 import type {ControlMode,Formation} from './transport';
 
 export type Rules={label:string;roles:Record<string,Role>;slots:number[];legal_models:number[];default_lineup:TeamLineup};
@@ -8,17 +9,32 @@ export type Squad={sentryMode?:'automatic'|'semi_automatic';lineup:TeamLineup;sk
 export type Plan={season:'2027';team:TeamId;squads:Record<'2027',Record<TeamId,Squad>>};
 
 export const DOGLEG='/assets/rm27/robot-2771-spec2027.glb';
+const identities:Record<string,{name:string;focus:string}>=playerModels;
+
+// Live games, highlights and old player replays use the same presentation
+// while the original numeric hardware and recording stay untouched.
+export function applyPlayerModels(frame:Frame){
+  if(frame.season!=='2027')return;
+  for(const r of frame.robots){
+    const info=identities[r.model_slot??r.slot];
+    if(info){r.design_name=info.name;r.design_focus=info.focus;}
+    if(r.model_slot===2771)r.model_asset=DOGLEG;
+  }
+}
 // This is also applied to a server that is still finishing an older live game.
 // All filtering stays in the player catalogue. The strategy catalogue is untouched.
 export function playerHardware(hardware:Hardware):Hardware{
   const heavy=hardware.builtin_skins?.find(s=>s.base_model===2711&&s.id==='heavy-concept');
+  const dual=hardware.builtin_skins?.find(s=>s.base_model===2712&&s.id==='heavy-dual');
   if(!heavy)throw new Error('缺少六轴快换重装内置外观');
   const models=Object.fromEntries(Object.entries(hardware.models).filter(([,m])=>
-    m.role==='infantry'?m.slot===305||m.slot===2733:m.role==='sentry'?m.slot===2771:m.role!=='heavy'||m.slot===heavy.base_model));
+    m.role==='infantry'?m.slot===305||m.slot===2733:m.role==='sentry'?m.slot===2771:m.role!=='heavy'||m.slot===heavy.base_model||m.slot===dual?.base_model));
   const base=models[heavy.base_model];
   if(!base)throw new Error('缺少六轴快换重装机体');
-  models[heavy.base_model]={...base,name:heavy.name,asset:heavy.asset};
-  if(models[2771])models[2771]={...models[2771],name:'狗腿哨兵',focus:'平衡小头、双侧四连杆、双 MID360',asset:DOGLEG};
+  models[heavy.base_model]={...base,asset:heavy.asset};
+  if(dual&&models[2712])models[2712]={...models[2712],asset:dual.asset};
+  if(models[2771])models[2771]={...models[2771],asset:DOGLEG};
+  for(const [id,model] of Object.entries(models))models[id]={...model,...identities[id]};
   const season=(id:'2027')=>{
     const rules=hardware.seasons[id];
     const default_lineup={...rules.default_lineup};
@@ -40,6 +56,7 @@ export function newPlan(hardware:Hardware):Plan{
     const balance=hardware.builtin_skins?.find(s=>s.base_model===305&&s.id==='balance');
     const skins:Record<string,string>=balance?{305:balance.id}:{};
     if(rules.legal_models.includes(2711))skins[2711]='heavy-concept';
+    if(rules.legal_models.includes(2712))skins[2712]='heavy-dual';
     const modes=Object.fromEntries(rules.slots.map(slot=>[slot,'ai' as const]));
     return {lineup,skins,focus:rules.slots[0],seat,modes};
   }
@@ -81,6 +98,7 @@ export function savedPlan(catalog:Catalog):Plan{
         const skins=Object.fromEntries(catalog.skins.filter(skin=>skin.base_model!==2771&&rules.legal_models.includes(skin.base_model)&&source.skins[skin.base_model]===skin.id).map(skin=>[skin.base_model,skin.id]));
         if(!current&&!v2&&squad.skins[305]&&!skins[305])skins[305]=squad.skins[305];
         if(rules.legal_models.includes(2711))skins[2711]='heavy-concept';
+        if(rules.legal_models.includes(2712))skins[2712]='heavy-dual';
         squad.skins=skins;
       }
     }
@@ -98,6 +116,7 @@ export function formation(plan:Plan,catalog:Catalog):Formation{
       const skin=catalog.skins.find(item=>item.base_model===model&&item.id===squad.skins[model]);
       if(skin)selected[model]=skin.id;
       if(model===2711)selected[model]='heavy-concept';
+      if(model===2712)selected[model]='heavy-dual';
       if(model===2771)selected[model]='dogleg';
     }
     return selected;
@@ -108,9 +127,8 @@ export function formation(plan:Plan,catalog:Catalog):Formation{
     red_skins:skinsFor('red'),blue_skins:skinsFor('blue')};
 }
 
-export function roleTitle(model:RobotHardware){
-  if(model.role==='heavy')return '重装';
-  if(model.role==='aerial')return model.drone_count?'无人机库':'无人机';
+export function roleTitle(model:Pick<RobotHardware,'role'>){
+  if(model.role==='aerial')return '指挥手';
   return ROLE_NAMES[model.role];
 }
 

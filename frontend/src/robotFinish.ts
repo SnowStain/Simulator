@@ -19,6 +19,15 @@ const stock:Record<string,Finish>={
   RefereeModuleGray:['#383738',.66,.08,Surface.Plain],
   SpringSteelOrange:['#41444a',.53,.44,Surface.Alloy],
 };
+const dualSurfaces:Record<string,Finish>={
+  Carbon:['#30323a',.43,.28,Surface.Carbon],
+  Anodized:['#1d2028',.4,.37,Surface.Alloy],
+  Gunmetal:['#545b66',.38,.57,Surface.Alloy],
+  Steel:['#a5adb7',.32,.69,Surface.Alloy],
+  Rubber:['#17191e',.84,.02,Surface.Rubber],
+  Windings:['#bc7346',.41,.52,Surface.Alloy],
+  Optics:['#165579',.16,.33,Surface.Plain],
+};
 const sticker:Finish=['#19191a',.76,.035,Surface.Plate];
 const surround:Finish=['#131315',.64,.09,Surface.Plain];
 const numeral:Finish=['#faf9f2',.77,.01,Surface.Plain];
@@ -75,21 +84,22 @@ function encodePart(mesh:THREE.Mesh,kind:Surface){
 }
 
 const templates=new WeakMap<THREE.Object3D,THREE.Object3D>();
-// HeavyConcept has its own PBR, QC status and fixed white number 1.
-// Its exported TeamGlow is the only material using the referee palette.
+// HeavyConcept shares the RM27 surface shader. The coupler status stays
+// independent and the four small plates retain their fixed white numeral.
 export function finishHeavyLights(scene:THREE.Object3D){
-  robotFinishes.set(scene,(m,g,team)=>{if(m.name==='TeamGlow')applyFinish(m,g,team);});
-  return scene;
+  return finishCadRobot(scene);
 }
 export function finishRobot(source:THREE.Object3D,url:string,batch:(scene:THREE.Object3D)=>THREE.Object3D){
   const cached=templates.get(source);if(cached)return cached;
   if(url==='/assets/robot-heavy-concept.glb')return finishHeavyLights(batch(source));
   // Only the construction-manual palette. In particular the independently
   // authored heavy concept and the legacy low-poly robots keep their materials.
-  let construction=false;
+  const dual=url==='/assets/robot-heavy-dual.glb';
+  let construction=dual;
   source.traverse(o=>{if(o instanceof THREE.Mesh&&o.material.name==='RobotMatteGraphite')construction=true;});
   if(!construction)return batch(source);
   const scene=source.clone(true),hero=heroAssets.has(url);
+  if(dual)scene.userData.whiteArmorDigits=true;
   const serial=url===SERIAL_INFANTRY;
   if(serial)dressSerialInfantry(scene);
   const materials=new Map<THREE.Material,Map<Finish,THREE.MeshStandardMaterial>>();
@@ -97,6 +107,7 @@ export function finishRobot(source:THREE.Object3D,url:string,batch:(scene:THREE.
   scene.traverse(o=>{
     if(!(o instanceof THREE.Mesh)||!(o.material instanceof THREE.MeshStandardMaterial))return;
     let m=o.material;
+    if(dual&&m.vertexColors&&o.geometry.getAttribute('color')?.itemSize===4)return;
     if(deckLivery.has(url)&&o.name==='Chassis_TeamGlow'&&m.name==='TeamGlow'){
       m=m.clone();
       m.name='RobotMatteGraphite';
@@ -113,7 +124,7 @@ export function finishRobot(source:THREE.Object3D,url:string,batch:(scene:THREE.
       o.material=lens;
       return;
     }
-    const finish=surfaceFor(o,m.name,hero,serial);
+    const finish=(dual?dualSurfaces[m.name]:undefined)??surfaceFor(o,m.name,hero,serial);
     if(finish===sticker)scene.userData.whiteArmorDigits=true;
     if(finish){
       let variants=materials.get(m);
@@ -128,7 +139,17 @@ export function finishRobot(source:THREE.Object3D,url:string,batch:(scene:THREE.
     if(finish||(!m.name.startsWith('Team')&&m.emissive.getHex()===0))encodePart(o,finish?.[3]??Surface.Plain);
   });
   const template=batch(scene);
-  robotFinishes.set(template,applyFinish);
+  if(dual){
+    for(let i=0;i<4;i++){
+      const plate=template.getObjectByName('DualPlate_'+i)!;
+      for(const o of plate.children)if(o instanceof THREE.Mesh&&o.material.name==='TeamGlow')o.name='SideArmorLamps';
+    }
+    for(const key of ['ChestModule','LeftUnit','RightUnit'])template.getObjectByName(key)!.visible=false;
+  }
+  robotFinishes.set(template,dual?(m,g,team)=>{
+    if(g.getAttribute('color')?.itemSize===4)applyCadFinish(m,g,team);
+    else applyFinish(m,g,team);
+  }:applyFinish);
   templates.set(source,template);
   return template;
 }
@@ -196,26 +217,40 @@ export function finishCadRobot(scene:THREE.Object3D){
 function applyCadFinish(m:THREE.MeshStandardMaterial,g:THREE.BufferGeometry,team?:TeamId){
   if(m.name==='TeamGlow'){
     applyFinish(m,g,team);
-    return;
-  }
-  if(m.name==='MachinedAlloy'){
-    // Keep the exported steel, brass and aluminium colours and metalness.
-    m.roughness=.39;
+    if(team){
+      m.emissive.set(team==='red'?'#ff6442':'#407bff');
+      m.emissiveIntensity=1.85;
+    }
     return;
   }
   const colors=g.getAttribute('color');
-  if(m.name!=='RobotMatteGraphite'||!m.vertexColors||colors?.itemSize!==3||colors.normalized)return;
+  const packed=colors?.itemSize===4&&colors.normalized&&colors.array.BYTES_PER_ELEMENT===2;
+  if(m.name==='MachinedAlloy'){
+    m.roughness=.39;
+    if(!packed)return;
+  }else if(m.name!=='RobotMatteGraphite')return;
+  if(!m.vertexColors||(!packed&&(colors?.itemSize!==3||colors.normalized)))return;
   m.customProgramCacheKey=()=>'rm27-cad-finish';
   m.onBeforeCompile=shader=>{
     shader.vertexShader='varying vec2 vCadSurface;\n'+shader.vertexShader.replace(
-      '#include <color_vertex>', '#include <color_vertex>\n'+cadSurface);
+      '#include <color_vertex>', '#include <color_vertex>\n'+(packed?bakedSurface:cadSurface));
     shader.fragmentShader='varying vec2 vCadSurface;\n'+shader.fragmentShader.replace(
       '#include <metalnessmap_fragment>',
       '#include <metalnessmap_fragment>\nroughnessFactor=vCadSurface.x; metalnessFactor=vCadSurface.y;');
   };
 }
 
-// scripts/cad_rm27/manual/parts.mjs writes linear THREE.Color triples.
+// ground_finish.mjs writes opaque RGBA16. Decode the two UNORM8 values
+// before interpolation. No surface lookup, texture sampling or extra draws.
+const bakedSurface=/* glsl */`
+{
+  float code=floor(color.a*65535.+.5);
+  vCadSurface=vec2(floor(code/256.),mod(code,256.))/255.;
+  vColor.a=1.;
+}
+`;
+
+// The earlier parametric exports use linear THREE.Color triples.
 // Compare the exact palette entries as integers in the vertex stage. This
 // separates the rubber from the armour even though they share a draw call.
 // Keep the exported material defaults for all unlisted parts.

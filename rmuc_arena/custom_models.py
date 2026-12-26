@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from .models import robot_models
+from .paths import ROOT
 
 MODEL_LIMIT = 24 * 1024 * 1024
 FORWARD_AXES = ("+x", "-x", "+z", "-z")
@@ -21,13 +22,16 @@ ID = re.compile(r"^[a-f0-9]{12}$")
 
 # Articulated, shipped GLBs already use metres and +X. They must not pass through
 # the upload fitter, which would scale the arm and its workbench coordinates.
+PLAYER_MODELS = json.loads((ROOT / "config/player_models_2027.json").read_text(encoding="utf-8"))
 BUILTIN_SKINS = {
-    "dogleg": {"id": "dogleg", "name": "狗腿哨兵", "base_model": 2771,
+    "dogleg": {"id": "dogleg", "name": PLAYER_MODELS["2771"]["name"], "base_model": 2771,
                "forward": "+x", "asset": "/assets/rm27/robot-2771-spec2027.glb", "builtin": True},
-    "balance": {"id": "balance", "name": "RM27 平衡小车 · 实车", "base_model": 305,
+    "balance": {"id": "balance", "name": PLAYER_MODELS["305"]["name"], "base_model": 305,
                 "forward": "+x", "asset": "/assets/rm27/balance.glb", "builtin": True},
-    "heavy-concept": {"id": "heavy-concept", "name": "HeavyConcept 六轴快换重装", "base_model": 2711,
+    "heavy-concept": {"id": "heavy-concept", "name": PLAYER_MODELS["2711"]["name"], "base_model": 2711,
                       "forward": "+x", "asset": "/assets/robot-heavy-concept.glb", "builtin": True},
+    "heavy-dual": {"id": "heavy-dual", "name": PLAYER_MODELS["2712"]["name"], "base_model": 2712,
+                   "forward": "+x", "asset": "/assets/robot-heavy-dual.glb", "builtin": True},
 }
 
 

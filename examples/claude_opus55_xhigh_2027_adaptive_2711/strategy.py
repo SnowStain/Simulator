@@ -1,22 +1,16 @@
-"""RMUC 2027 rulebook baseline: every role, in team, squad, distributed or deck play.
-
-The heavy robot carries energy units, climbs the tech-core levels, fits its modular 42 mm
-launcher at the workbench and then shells structures from the central deck. Infantry take
-the enemy outpost position (control degree, and the enemy base loses its invulnerability)
-and later the enemy fortress. The sentry holds the own central-highland card in the
-posture the fight calls for. Aerial robots ram the rotating outpost armor with timed
-dashes, then the enemy base once it can be damaged.
-
-TACTIC selects the behaviour: balanced (the rulebook baseline), assault or guard.
-"""
+"""H_01_test. Transport energy units, operate the core and fit the 42 mm module."""
 import math
+import sdk
+if sdk.__package__:
+    from rmuc_arena.terrain_routes import drive as terrain_drive
+else:
+    from terrain_routes import drive as terrain_drive
+
 from sdk import (DESIGNS, action, aim_at, aim_pitch, assembly_work_point, ballistic_reachable, can_fire,
-                 drones, instant_revive_cost, intercept, message, navigate, rescue_point, resource_pickup_point,
+                 instant_revive_cost, intercept, navigate, rescue_point, resource_pickup_point,
                  terrain_height, tipped_teammates, workbench_point, zone_center)
 
 TACTIC = "balanced"
-
-STEP_ORDER = ("positioning", "inserting", "lifting", "flipping", "rotating", "verifying", "complete")
 
 # A chassis spins at a fraction of its turret's slew rate: the gun has to keep pointing at the
 # target while the hull turns, and a spin faster than the turret can follow would trade every
@@ -46,12 +40,9 @@ STRAFE_CHASSIS = ('mecanum', 'omni', 'swerve')
 SUPERCAP_RESERVE_J = 250.0
 CLIMB_DELTA_M = .06
 # A robot under this many rounds looks for a local exchange point to drive to.
-AMMO_RUN_BELOW = 25
+AMMO_RUN_BELOW = 3
 # …but only if the shop is this close; past it, remote delivery is cheaper than the detour.
 AMMO_RUN_RANGE = 12.0
-# The sentry leaves its card for the supply zone below this many rounds: the engine grants 100 a
-# minute there and banks the unclaimed grant, so one trip refills it for several minutes.
-SENTRY_SUPPLY_BELOW = 40
 
 
 def wrap(angle):
@@ -146,6 +137,18 @@ def drive(robot, goal, obs, memory, tolerance=.35):
     is slow under a move order: the 2027 heavy robot has only 50 W for slopes and steps."""
     if goal is None or distance(robot, goal) <= tolerance:
         return {'move': (0, 0)}
+    # Keep the base exit on its dedicated approach. Cutting the corner at
+    # spawn closes the lane for the jumper and delays both stair users.
+    if (obs['time'] >= 4 and robot.get('step_climb_m', 0) >= .2
+            and obs['arena']['field_geometry'].get('player_terrain')):
+        nav = memory.setdefault('carrier_route', {})
+        # Hand the last metre to the rack / core / quick-change alignment.
+        if 'cross' in nav or distance(robot, goal) > 1.2:
+            fields = terrain_drive(robot, goal, obs['arena'], nav, obs['time'], obs['robots'])
+            if 'cross' in nav:
+                fields['_busy'] = True
+            return fields
+        nav.clear()
     fields = unstick(robot, navigate(robot, goal, obs['arena']), memory, obs['time'])
     fields['move'] = give_way(robot, fields['move'], obs)
     # Spend the supercap *before* the chassis stalls: waiting for the stall meant the heavy
@@ -217,33 +220,14 @@ def enemy_target(robot, ctx, reach):
     return intercept(robot, best[1]) if best else None
 
 
-def drone_target(robot, ctx, reach=5.0):
-    """A hovering or slow enemy aerial robot close enough to shoot at its guard."""
-    best = None
-    for d in ctx.obs.get('enemy_drones', []):
-        if d['state'] != 'flying' or math.hypot(d['vx'], d['vy']) > 2.5:
-            continue
-        gap = distance(robot, (d['x'], d['y']))
-        if gap <= reach and (best is None or gap < best[0]):
-            best = (gap, {'x': d['x'], 'y': d['y'], 'z': d['z'], 'aim_z': d['z']})
-    return best[1] if best else None
-
-
-def weapon(robot, ctx, reach=9.0, structures=True, drones_too=True):
-    """aim/pitch/fire fields: robots first, then drones, then structures."""
-    target = enemy_target(robot, ctx, reach)
-    if target is None and drones_too and robot['role'] != 'heavy':
-        target = drone_target(robot, ctx)
-    if target is None and structures:
-        target = structure_target(robot, ctx)
+def weapon(robot, ctx, reach=12.):
+    target = enemy_target(robot, ctx, reach) or structure_target(robot, ctx)
     if target is None:
         return {}
     aim = aim_at(robot, target)
-    heavy = robot['role'] == 'heavy'
-    aligned = abs(wrap(aim - robot['aim'])) < (.08 if heavy else .14)
-    # 17 mm keeps a 20-heat margin: one decision can fire two rounds.
-    fire = aligned and can_fire(robot) and (heavy or robot['heat'] + 20 <= robot['max_heat'])
-    return {'aim': aim, 'pitch': aim_pitch(robot, target), 'fire': fire}
+    pitch = aim_pitch(robot, target)
+    fire = can_fire(robot) and abs(wrap(aim-robot['aim'])) < .08 and abs(pitch-robot['pitch']) < .075
+    return {'aim': aim, 'pitch': pitch, 'fire': fire}
 
 
 def nearest_foe(robot, ctx):
@@ -382,23 +366,23 @@ def disengaged(robot, now):
     return now - max(robot.get('last_shot_time', -99), robot.get('last_damage_time', -99)) >= 6.2
 
 
-def ammo_fields(robot, ctx, low, local_amount, remote_amount, reserve):
-    """Buy ammo when low: locally where allowed, otherwise remotely once disengaged.
+def remaining_rounds(ctx):
+    return sdk.RULES_2027["economy"]["ammo"]["42mm"]["team_purchase_cap"] - ctx.economy["purchased_42"]
 
-    The sentry never buys. The rulebook gives it 100 rounds a minute on its own supply card and
-    lets the unclaimed grant accumulate, while the team's purchase pool is a single 1000-round
-    budget shared with the infantry — so a sentry buying from it starves the robots that cannot
-    collect the card at all. It goes to the supply zone instead (see `sentry`).
-    """
-    if robot['role'] == 'sentry':
-        return {}
+
+def ammo_fields(robot, ctx, low, reserve):
+    """Limit 42 mm orders to the team's remaining quota and available funds."""
     if robot['ammo'] >= low or ctx.time < 1.05 or robot.get('pending_ammo'):
         return {}
-    unit = 10 if robot['role'] == 'heavy' else 1
-    if can_buy_here(robot, ctx) and ctx.coins >= local_amount * unit + reserve:
-        return {'buy_ammo': {'amount': local_amount, 'remote': False}}
-    if disengaged(robot, ctx.time) and ctx.coins >= 150 + reserve:
-        return {'buy_ammo': {'amount': remote_amount, 'remote': True}}
+    price = sdk.RULES_2027["economy"]["ammo"]["42mm"]
+    remaining = remaining_rounds(ctx)
+    funds = ctx.coins - reserve
+    if can_buy_here(robot, ctx):
+        amount = min(20, remaining, int(funds//price['local_cost']))
+        if amount > 0:
+            return {'buy_ammo': {'amount': amount, 'remote': False}}
+    elif remaining >= price['remote_batch'] and funds >= price['remote_cost'] and disengaged(robot, ctx.time):
+        return {'buy_ammo': {'amount': price['remote_batch'], 'remote': True}}
     return {}
 
 
@@ -418,7 +402,10 @@ def heavy(robot, ctx):
     done = ctx.economy.get('completed_difficulties', [])
     core = obs['assemblies'][team]
     stage = core['stage']
-    active = stage in ('unloading', 'moving', 'inserting')
+    # Level four needs two arms working simultaneously. Two cargo slots
+    # on a single-arm chassis only allow batching levels one and two.
+    dual_arm = robot['arm_count'] == 2
+    active = stage in ('unloading', 'moving', 'inserting') and (core['difficulty'] != 4 or dual_arm)
     work, heading = core_dock(robot, ctx, done)
     if robot['weak']:
         return drive(robot, ctx.zone(team, 'supply'), obs, ctx.memory)
@@ -426,11 +413,18 @@ def heavy(robot, ctx):
     if active:
         if core['difficulty'] == 4:
             memory['l4_tried'] = True
+            if memory.get('leave_core'):
+                return heavy_combat(robot, ctx)
+        if stage == 'inserting':
+            correction = realign(robot, ctx, core, work, heading)
+            if correction:
+                return correction
         if distance(robot, work) > .10:
             return approach_core(robot, ctx, work, heading)
         if stage == 'unloading':
             return {'move': (0, 0), 'brake': True, 'heading': heading, '_busy': True}
         return assemble(robot, ctx, core, heading)
+    ctx.state.pop('alignment', None)
     # 2027 has no engineer: the heavy robot's arm rights a tipped teammate close by. Each
     # attempt gets 15 s (a robot wedged where the arm cannot reach is left for a minute),
     # so a failed rescue never stalls the assemblies.
@@ -452,12 +446,19 @@ def heavy(robot, ctx):
         if distance(robot, bench) <= .25:
             fields = {'move': (0, 0), 'brake': True, 'install_launcher': True}
             # The workbench stands in the supply zone: buy 42 mm while the module goes on.
-            fields.update(ammo_fields(robot, ctx, 8, 20, 10, 100))
+            fields.update(ammo_fields(robot, ctx, 8, 100))
             return fields
         return drive(robot, bench, obs, ctx.memory, .2)
     armed = launcher in ('fitted', 'installed')
     # Level 4 (50% team defense) once, with two units, while there is time to finish it.
-    level_four = armed and 4 not in done and TACTIC != 'assault' and not memory.get('l4_tried') and ctx.time < 285
+    level_four = (dual_arm and armed and 4 not in done and TACTIC != 'assault'
+                  and not memory.get('l4_tried') and ctx.time < 285)
+    if level_four:
+        # Both sockets must be free. Cover the deck instead of queuing
+        # motionless on the assembly card while the other team has priority.
+        other_core = obs['assemblies'][ctx.enemy]
+        if other_core['stage'] in ('unloading', 'moving', 'inserting') or other_core['repeat_cooldown_s'] > 0:
+            return heavy_combat(robot, ctx)
     if level_four and robot['carried_units'] < 2 and ctx.economy.get('energy_units_left', 0) > 0 \
             and distance(robot, resource_pickup_point(robot, ctx.arena)) < 3:
         return pick(robot, ctx)                      # the hub stands beside the workbench
@@ -470,7 +471,9 @@ def heavy(robot, ctx):
     if wanted is None:
         return heavy_combat(robot, ctx)
     units_left = ctx.economy.get('energy_units_left', 0)
-    if robot['carried_units'] == 0 or (robot['carried_units'] < 2 and units_left > 0 and distance(robot, resource_pickup_point(robot, ctx.arena)) < 1.0):
+    load = 1 if wanted == 3 and not dual_arm else 2
+    if robot['carried_units'] == 0 or (robot['carried_units'] < load and units_left > 0
+                                      and distance(robot, resource_pickup_point(robot, ctx.arena)) < 1.0):
         if units_left <= 0 and robot['carried_units'] == 0:
             return heavy_combat(robot, ctx)
         return pick(robot, ctx)
@@ -490,10 +493,20 @@ def pick(robot, ctx):
     an abandoned grab and cancels it mid-way. Recovery therefore keys off the engine dropping
     the pickup itself (its own stall timeout), never off a frozen progress number.
     """
+    # Leave room for the infantry spawning between the base and the carrier.
+    # Move past the base corner before turning toward the dispenser.
+    if ctx.time < 4 and ctx.arena['field_geometry'].get('player_terrain') and any(
+            mate['role'] == 'infantry' and mate['slot'] == 4 and mate['alive']
+            for mate in ctx.obs['robots']):
+        exit_point = (4.65, 9.8) if ctx.team == 'red' else (23.35, 5.2)
+        if distance(robot, exit_point) < .45:
+            ctx.state['heavy']['clear_of_base'] = True
+        if not ctx.state['heavy'].get('clear_of_base'):
+            return drive(robot, exit_point, ctx.obs, ctx.memory)
     goal = resource_pickup_point(robot, ctx.arena)
     station = next(f for f in ctx.arena['field_geometry']['fixtures'] if f['kind'] == 'resource' and f['team'] == ctx.team)
     facing = math.atan2(station['pick_dir'][1], station['pick_dir'][0])
-    arms = int(design(robot).get('arm_count', 1))
+    arms = robot['arm_count']
     arm = robot['carried_units'] % 2 if arms >= 2 else 0
     gap = distance(robot, goal)
     # A private memory slot: `unstick` owns the plain slot key and expects its own fields there.
@@ -519,6 +532,8 @@ def pick(robot, ctx):
     if gap <= .12 and on_lane:
         return {'move': (0, 0), 'brake': True, 'pick_unit': True, 'pickup_arm': arm, 'heading': facing}
     fields = drive(robot, goal, ctx.obs, ctx.memory, .03)
+    if fields.get('_busy'):
+        return fields
     # Square up while still approaching: a chassis that only aligns once it has stopped needs a
     # second pass, and a two-arm heavy cannot reach across its own deck.
     fields['heading'] = facing
@@ -563,6 +578,34 @@ def approach_core(robot, ctx, work, heading):
     if gap < 1.2:
         fields['_busy'] = True
     return fields
+
+
+def realign(robot, ctx, core, work, heading):
+    """Re-seat a stalled grip. Keep a live core on the card and preserve its progress."""
+    track = ctx.state.setdefault('alignment', {})
+    progress = [core['difficulty'], core['attempt'], core['operation'], round(core['progress'], 3),
+                round(core['operation_progress'], 2),
+                round(core['rotation'], 1), round(core['confirm_progress_s'], 2)]
+    if progress != track.get('progress'):
+        track.update(progress=progress, since=ctx.time, tries=0)
+    if ctx.time-track['since'] >= 5.:
+        if core['difficulty'] == 4 and track['tries'] >= 2 and core['blocked_reason'] == 'arm_out_of_reach':
+            # The optional upgrade still has no grip after two approaches.
+            # Leave the card and let the referee recover the units.
+            ctx.state['heavy']['leave_core'] = True
+            return heavy_combat(robot, ctx)
+        track['tries'] += 1
+        track.update(since=ctx.time, back_until=ctx.time+.55, centering=True)
+    if ctx.time < track.get('back_until', -1):
+        fx, fy = ctx.arena['assembly_frames'][ctx.team]['x_axis']
+        retreat = (work[0]+.16*fx, work[1]+.16*fy)
+        if distance(robot, retreat) > .025:
+            return approach_core(robot, ctx, retreat, heading)
+        return {'brake': True, 'heading': heading, '_busy': True}
+    if track.get('centering'):
+        if distance(robot, work) > .018:
+            return approach_core(robot, ctx, work, heading)
+        track.update(centering=False, since=ctx.time)
 
 
 def start_assembly(robot, ctx, level, core, work, heading):
@@ -645,20 +688,10 @@ def assemble(robot, ctx, core, heading):
     fields = {'move': (0, 0), 'brake': True, 'heading': heading, 'assembly_insert': True, 'assembly_lift': True,
               'assembly_flip': True, 'assembly_confirm': True, '_busy': True}
     cores = core.get('cores') or [{'core': 0, 'operation': core.get('operation'), 'target_rotation': core.get('target_rotation', 0)}]
-    if core['difficulty'] == 4 and len(cores) == 2:
-        if robot.get('arm_count', 1) >= 2:
-            fields['assembly_core'] = 2
-            fields['assembly_rotate'] = cores[0]['target_rotation']
-            fields['assembly_rotate2'] = cores[1]['target_rotation']
-            return fields
-        # One arm: work the core that is behind, finishing a confirmation before switching.
-        def rank(c):
-            return (STEP_ORDER.index(c['operation']) if c['operation'] in STEP_ORDER else 0, c.get('operation_progress', 0), c['core'])
-        open_cores = [c for c in cores if c['operation'] != 'complete'] or cores
-        verifying = [c for c in open_cores if c['operation'] == 'verifying']
-        chosen = min(verifying or open_cores, key=rank)
-        fields['assembly_core'] = chosen['core']
-        fields['assembly_rotate'] = chosen['target_rotation']
+    if core['difficulty'] == 4 and robot['arm_count'] == 2 and len(cores) == 2:
+        fields['assembly_core'] = 2
+        fields['assembly_rotate'] = cores[0]['target_rotation']
+        fields['assembly_rotate2'] = cores[1]['target_rotation']
         return fields
     if (core['difficulty'] == 3 and ctx.arena['field_geometry'].get('player_terrain')
             and core['operation'] in ('flipping', 'rotating', 'verifying')):
@@ -670,55 +703,48 @@ def assemble(robot, ctx, core, heading):
     return fields
 
 
-def heavy_post(ctx):
-    """Firing position on the central deck, beside the plinth and facing the enemy end."""
-    team = ctx.team
-    x, y = (14.9, 5.0) if TACTIC != 'guard' else (12.0, 9.6)
-    return (x, y) if team == 'red' else (28 - x, 15 - y)
+def heavy_post(robot, ctx):
+    """Cover the threatened flank or advance the gun when the base opens."""
+    if not ctx.controls(f'{ctx.team}_outpost') or TACTIC == 'guard':
+        task, points = 'defend', ((12., 9.6), (10.8, 6.3))
+    elif ctx.enemy_base_vulnerable():
+        task, points = 'siege', ((16., 5.2), (17.1, 8.8), (15.4, 10.))
+    else:
+        task, points = 'cover', ((14.9, 5.), (12.3, 4.8), (15.4, 10.))
+    memory = ctx.state.setdefault('battery', {})
+    if memory.get('task') != task:
+        memory.update(task=task, index=0, arrived=None, started=ctx.time)
+    x, y = points[memory['index']]
+    goal = (x, y) if ctx.team == 'red' else (28-x, 15-y)
+    if distance(robot, goal) < .8 and memory['arrived'] is None:
+        memory['arrived'] = ctx.time
+    if (memory['arrived'] is not None and ctx.time-memory['arrived'] > 7) or ctx.time-memory['started'] > 24:
+        memory.update(index=(memory['index']+1) % len(points), arrived=None, started=ctx.time)
+    return goal
 
 
 def heavy_combat(robot, ctx):
     obs = ctx.obs
     fields = {}
-    fields.update(ammo_fields(robot, ctx, 3, 20, 10, 60))
-    if robot['ammo'] == 0 and not robot.get('pending_ammo') and not fields:
+    fields.update(ammo_fields(robot, ctx, AMMO_RUN_BELOW, 60))
+    if remaining_rounds(ctx) > 0 and robot['ammo'] == 0 and not robot.get('pending_ammo') and not fields:
         # Out of 42 mm and coins: hold at the nearest local exchange point, where the heavy robot
         # is invulnerable. That used to mean driving home past a captured outpost shop.
         return drive(robot, nearest_shop(robot, ctx) or ctx.zone(ctx.team, 'supply'), obs, ctx.memory)
     if robot['hp'] < robot['max_hp'] * .3:
         fields.update(drive(robot, ctx.zone(ctx.team, 'supply'), obs, ctx.memory))
         return fields
-    shop = resupply_goal(robot, ctx)
+    shop = resupply_goal(robot, ctx) if not robot.get('pending_ammo') else None
     if shop is not None:
         fields.update(drive(robot, shop, obs, ctx.memory, .3))
         fields.update(weapon(robot, ctx, reach=12.0))
         return fields
-    fields.update(drive(robot, heavy_post(ctx), obs, ctx.memory, .5))
+    fields.update(drive(robot, heavy_post(robot, ctx), obs, ctx.memory, .5))
     foe = nearest_foe(robot, ctx)
     fields.update(weapon(robot, ctx, reach=12.0))
-    evade(robot, ctx, fields, foe)
+    if not fields.get('_busy'):
+        evade(robot, ctx, fields, foe)
     return fields
-
-
-# ---- Infantry ------------------------------------------------------------------------------
-
-def infantry_job(robot, ctx):
-    """striker: take the enemy outpost position; flex: shoot structures and escort; guard."""
-    if TACTIC == 'guard':
-        return 'guard'
-    mates = sorted(r['slot'] for r in ctx.obs['robots'] if r['role'] == 'infantry')
-    if TACTIC == 'assault':
-        return 'striker' if mates.index(robot['slot']) % 2 == 0 else 'flex'
-    return 'striker' if mates and robot['slot'] == mates[0] else 'flex'
-
-
-def outpost_card_spot(ctx, owner, side=0):
-    """A standing point on an outpost buff card, on the deck side away from the kerb."""
-    x, y = ctx.obs['outposts'][owner]['x'], ctx.obs['outposts'][owner]['y']
-    toward = (14 - x, 7.5 - y)
-    length = math.hypot(*toward) or 1
-    ux, uy = toward[0] / length, toward[1] / length
-    return (x + ux * .62 - uy * side * .3, y + uy * .62 + ux * side * .3)
 
 
 def resupply_goal(robot, ctx):
@@ -728,7 +754,7 @@ def resupply_goal(robot, ctx):
     robot that runs dry on the far half can turn to the nearest shop instead of driving home past
     one it is already standing on.
     """
-    if robot['ammo'] >= AMMO_RUN_BELOW or can_buy_here(robot, ctx):
+    if remaining_rounds(ctx) <= 0 or robot['ammo'] >= AMMO_RUN_BELOW or can_buy_here(robot, ctx):
         return None
     shop = nearest_shop(robot, ctx)
     if shop is None:
@@ -736,254 +762,20 @@ def resupply_goal(robot, ctx):
     return shop if distance(robot, shop) <= AMMO_RUN_RANGE else None
 
 
-def infantry(robot, ctx):
-    obs, team, enemy = ctx.obs, ctx.team, ctx.enemy
-    fields = {}
-    if obs['tick'] == 0:
-        fields['profile'] = {'chassis': robot['chassis_profile'], 'weapon': robot['weapon_profile']}
-    fields.update(ammo_fields(robot, ctx, 30, 150, 100, 200))
-    if robot['weak'] or robot['hp'] < robot['max_hp'] * (.45 if TACTIC == 'guard' else .3):
-        fields.update(drive(robot, ctx.zone(team, 'supply'), obs, ctx.memory))
-        fields.update(weapon(robot, ctx, reach=6, structures=False))
-        return fields
-    if ctx.time < 1.2:
-        return fields
-    shop = resupply_goal(robot, ctx)
-    if shop is not None:
-        # Dry and standing next to a shop: take it before anything else, and keep shooting on the
-        # way so a resupply run is not a free kill.
-        fields.update(drive(robot, shop, obs, ctx.memory, .3))
-        fields.update(weapon(robot, ctx, reach=9))
-        foe = nearest_foe(robot, ctx)
-        evade(robot, ctx, fields, foe)
-        return fields
-    job = infantry_job(robot, ctx)
-    side = 1 if robot['slot'] % 2 else -1
-    if job == 'guard':
-        goal = ctx.zone(team, 'central') if robot['slot'] % 2 else outpost_card_spot(ctx, team, side)
-    elif job == 'striker':
-        holds_outpost = ctx.controls(f'{enemy}_outpost')
-        if holds_outpost and ctx.time >= 180 and obs['bases'][enemy]['hp'] > 0:
-            goal = ctx.zone(enemy, 'fortress')       # open the enemy base and take its position
-        else:
-            goal = ctx.zone(enemy, 'central')        # take the enemy outpost position
-    elif TACTIC != 'assault' and not ctx.controls(f'{team}_outpost', full=True) and not sentry_holds(ctx):
-        goal = ctx.zone(team, 'central')             # our outpost position is only held by presence
-    else:
-        outpost = ctx.hostile_outpost()
-        if outpost and outpost['site'] == enemy:
-            goal = outpost_card_spot(ctx, enemy, side)
-        elif not ctx.controls(f'{team}_outpost'):
-            goal = ctx.zone(team, 'central')         # win back our own outpost position
-        else:
-            goal = ctx.zone(enemy, 'central') if TACTIC != 'assault' else outpost_card_spot(ctx, enemy, side)
-    fields.update(drive(robot, goal, obs, ctx.memory, .3))
-    fields.update(weapon(robot, ctx, reach=7 if job == 'guard' else 9))
-    foe = nearest_foe(robot, ctx)
-    evade(robot, ctx, fields, foe)
-    return fields
-
-
-def sentry_holds(ctx):
-    """An own sentry is alive on (or close to) the own central-highland card."""
-    spot = ctx.zone(ctx.team, 'central')
-    return any(r['role'] == 'sentry' and r['alive'] and not r['weak'] and distance(r, spot) < 1.5 for r in ctx.obs['robots'])
-
-
-# ---- Sentry --------------------------------------------------------------------------------
-
-def sentry(robot, ctx):
-    obs, team = ctx.obs, ctx.team
-    memory = ctx.state.setdefault('sentry', {})
-    fields = {}
-    # Holding the card matters more than rations: while our outpost position is held only
-    # by our presence, leaving it for 5 s hands it to the enemy. The sentry never touches the
-    # team's shared 1000-round purchase pool — the rulebook gives it 100 rounds a minute on its
-    # own supply card and lets the unclaimed grant accumulate, so it collects instead of buying,
-    # and the whole pool stays with the infantry that has no card of its own.
-    covered = any(r['alive'] and not r['weak'] and r['slot'] != robot['slot'] and r['role'] != 'aerial'
-                  and distance(r, ctx.zone(team, 'central')) < .6 for r in obs['robots'])
-    low = robot['ammo'] < SENTRY_SUPPLY_BELOW
-    dry = robot['ammo'] == 0
-    if low and (covered or dry or ctx.controls(f'{team}_outpost', full=True)):
-        # A sentry out of rounds cannot contest the card at all, so a dry one leaves even when it
-        # is the only machine holding the position: the alternative is a sentry that stands there
-        # for the rest of the match with nothing to fire.
-        goal = ctx.zone(team, 'supply')              # collect the accumulating supply grant
-    elif robot['weak'] or (robot['hp'] < robot['max_hp'] * .25 and (covered or ctx.controls(f'{team}_outpost', full=True))):
-        goal = ctx.zone(team, 'supply')
-    elif TACTIC == 'assault' and ctx.controls(f'{ctx.enemy}_outpost'):
-        goal = ctx.zone(ctx.enemy, 'central')
-    else:
-        goal = ctx.zone(team, 'central')             # hold our outpost position (exclusive card)
-    moving = distance(robot, goal) > .6
-    fields.update(drive(robot, goal, obs, ctx.memory, .3))
-    shot = weapon(robot, ctx, reach=10)
-    fields.update(shot)
-    threatened = ctx.time - robot.get('last_damage_time', -99) < 2.0
-    if robot['hp'] < robot['max_hp'] * .5 and threatened:
-        wanted = 'defense'
-    elif shot and not moving:
-        wanted = 'attack'
-    elif moving and distance(robot, goal) > 4:
-        wanted = 'move'
-    else:
-        wanted = 'defense' if TACTIC == 'guard' else robot.get('posture', 'move')
-    if wanted != robot.get('posture') and ctx.time >= (robot.get('posture_ready_at') or 0):
-        fields['posture'] = wanted
-    enhanced = wanted == 'defense' and robot['hp'] < robot['max_hp'] * .3 and threatened
-    if bool(robot.get('posture_enhanced')) != enhanced and ctx.time >= (robot.get('posture_ready_at') or 0):
-        fields['posture_enhanced'] = enhanced
-    memory['last'] = wanted
-    foe = nearest_foe(robot, ctx)
-    # A sentry does not abandon its card, but it still slides out of a body check; the hull has
-    # enough yaw authority that the gun keeps the target.
-    evade(robot, ctx, fields, foe, EVADE_RANGE['sentry'] * .8)
-    return fields
-
-
-# ---- Aerial robot system -----------------------------------------------------------------
-
-DASH_STANDOFF = .45   # hold this far outside the armor ring, then dash
-DASH_TIME = .32       # seconds from the hold point to the plate
-DASH_TOLERANCE = .13  # radians of lead error accepted when launching a dash
-
-
-def aerial(robot, ctx):
-    obs, team = ctx.obs, ctx.team
-    memory = ctx.state.setdefault('aerial', {})
-    hangar = ctx.arena['hangars'][team]
-    target = aerial_target(ctx, memory)
-    commands = {}
-    fleet = [d for d in drones(robot) if d['state'] != 'disabled']
-    for k, d in enumerate(fleet):
-        key = str(d['index'])
-        if d['state'] == 'down':
-            commands[key] = {'launch': True} if target else {}
-            continue
-        if target is None or d['battery_wh'] < .5:
-            if d['state'] != 'docked':
-                commands[key] = {'dock': True}
-            continue
-        if d['state'] == 'docked':
-            commands[key] = {'launch': True}
-            continue
-        exit_point = gantry_exit(hangar, target, ctx)
-        m = memory.setdefault(d['id'], {'mode': 'exit'})
-        if m['mode'] == 'exit':
-            if math.hypot(d['x'] - exit_point[0], d['y'] - exit_point[1]) > .2:
-                commands[key] = {'goto': [exit_point[0], exit_point[1], 2.0]}
-                continue
-            m['mode'] = 'approach'
-        commands[key] = ram(d, target, k, len(fleet), ctx.time, memory, (hangar['x'], hangar['y']))
-    return {'drones': commands}
-
-
-def aerial_target(ctx, memory):
-    """The rotating outpost first; the enemy base once it can be damaged (guard: outposts only)."""
-    obs = ctx.obs
-    outpost = ctx.hostile_outpost()
-    if outpost:
-        track_spin(memory, outpost['site'], outpost, ctx.time)
-        return dict(outpost, spin=memory.get('spin', {}).get(outpost['site'], 0.0))
-    if TACTIC != 'guard' or ctx.time >= 300:
-        if ctx.enemy_base_vulnerable():
-            return dict(obs['bases'][ctx.enemy], kind='base', spin=0.0)
-    return None
-
-
-def track_spin(memory, owner, outpost, now):
-    last = memory.setdefault('rotation', {}).get(owner)
-    if last and now > last[0] and not outpost.get('rotation_stopped'):
-        memory.setdefault('spin', {})[owner] = wrap(outpost['rotation'] - last[1]) / (now - last[0])
-    elif outpost.get('rotation_stopped'):
-        memory.setdefault('spin', {})[owner] = 0.0
-    memory['rotation'][owner] = [now, outpost['rotation']]
-
-
-def gantry_exit(hangar, target, ctx):
-    """Leave the hangar sideways: its platform sits beside a rune-gantry post."""
-    rune = ctx.arena['rune']
-    axis = (hangar['x'] - rune['x'], hangar['y'] - rune['y'])
-    length = math.hypot(*axis) or 1
-    side = (-axis[1] / length, axis[0] / length)
-    toward = (target['x'] - hangar['x'], target['y'] - hangar['y'])
-    if side[0] * toward[0] + side[1] * toward[1] < 0:
-        side = (-side[0], -side[1])
-    return (hangar['x'] + side[0] * .6, hangar['y'] + side[1] * .6)
-
-
-def ram(d, target, k, n, now, memory, hangar):
-    """Hold outside the armor of `target` at a fixed bearing; dash when a plate turns into
-    line `DASH_TIME` ahead. Each robot takes its own plate and bearing."""
-    plates = sorted(target.get('armor_plates', []), key=lambda p: p['face'])
-    if not plates:
-        return {'goto': [hangar[0], hangar[1], 2.0]}
-    cx, cy = target['x'], target['y']
-    m = memory.setdefault(d['id'], {'mode': 'approach'})
-    if target['spin'] == 0:
-        plate = plates[k % len(plates)]
-        bearing = math.atan2(plate['normal'][1], plate['normal'][0])
-        radius = math.hypot(plate['center'][0] - cx, plate['center'][1] - cy)
-        anchor = (plate['center'][0] - math.cos(bearing) * radius, plate['center'][1] - math.sin(bearing) * radius)
-    else:
-        plate = plates[k % len(plates)]
-        bearing = math.atan2(hangar[1] - cy, hangar[0] - cx) + (k - (n - 1) / 2) * .9
-        radius = math.hypot(plate['center'][0] - cx, plate['center'][1] - cy)
-        anchor = (cx, cy)
-    hold = (anchor[0] + math.cos(bearing) * (radius + DASH_STANDOFF), anchor[1] + math.sin(bearing) * (radius + DASH_STANDOFF),
-            plate['center'][2])
-    if m['mode'] == 'dash' and now < m['until']:
-        return {'move': m['dir']}
-    if m['mode'] == 'dash':
-        m.update(mode='retreat', until=now + .4)
-    if m['mode'] == 'retreat' and now < m['until']:
-        return {'move': [math.cos(bearing), math.sin(bearing), 0]}
-    m['mode'] = 'approach'
-    if math.hypot(d['x'] - anchor[0], d['y'] - anchor[1]) < radius + .15:
-        return {'move': [math.cos(bearing), math.sin(bearing), 0]}
-    gap = math.dist((d['x'], d['y'], d['z']), hold)
-    if gap > .07 or math.hypot(d['vx'], d['vy']) > .35:
-        return {'goto': [round(v, 3) for v in hold]}
-    facing = math.atan2(plate['normal'][1], plate['normal'][0]) + target['spin'] * DASH_TIME
-    if abs(wrap(facing - bearing)) <= DASH_TOLERANCE:
-        m.update(mode='dash', until=now + DASH_TIME + .15,
-                 dir=[-math.cos(bearing), -math.sin(bearing), round((plate['center'][2] - d['z']) * 3, 3)])
-        return {'move': m['dir']}
-    return {'goto': [round(v, 3) for v in hold]}
-
-
-# ---- Entry ---------------------------------------------------------------------------------
-
-ROLES = {'heavy': heavy, 'infantry': infantry, 'sentry': sentry, 'aerial': aerial}
-
-
 def decide(robot, ctx):
-    if robot['role'] != 'aerial' and not robot['alive']:
-        return revive_fields(robot, ctx, 100 if robot['role'] == 'heavy' else 200)
-    fields = ROLES[robot['role']](robot, ctx)
-    if robot['role'] != 'aerial':
-        # 小陀螺 belongs to every role, not just the ones that happened to call it: a heavy
-        # pushing a core into a plinth and an infantry running for the supply zone are shot at
-        # exactly like a sentry holding the highland. Applying it here, after the role has built
-        # its fields, means no task can forget it.
-        busy = bool(fields.pop('_busy', False) or fields.get('pick_unit') or fields.get('assembly')
-                    or fields.get('assembly_confirm') or robot.get('unit_pickup'))
-        fields = spin(robot, ctx, fields, nearest_foe(robot, ctx), busy)
-    return fields
+    if not robot['alive']:
+        ctx.memory.pop('carrier_route', None)
+        ctx.state.pop('alignment', None)
+        return revive_fields(robot, ctx, 100)
+    fields = heavy(robot, ctx)
+    busy = (fields.pop('_busy', False) or fields.get('pick_unit') or fields.get('assembly')
+            or fields.get('install_launcher') or fields.get('assembly_confirm') or robot.get('unit_pickup'))
+    return spin(robot, ctx, fields, nearest_foe(robot, ctx), busy)
 
 
 def act(obs, state):
-    state = dict(state or {})
+    state = state or {}
     ctx = Context(obs, state)
-    commands = {}
-    for robot in obs['robots']:
-        slot = str(robot['slot'])
-        if slot not in obs['controlled_ids']:
-            continue
-        try:
-            commands[slot] = action(**decide(robot, ctx))
-        except Exception:
-            commands[slot] = action()       # hold still rather than lose the program
-    state['ticks'] = state.get('ticks', 0) + 1
+    commands = {str(r['slot']): action(**decide(r, ctx)) for r in obs['robots']
+                if str(r['slot']) in obs['controlled_ids']}
     return commands, state

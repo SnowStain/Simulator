@@ -30,6 +30,12 @@ def arena_map(name="rmuc2026"):
 
 def binary_path():
     path = Path(os.environ.get("RMUC_SIM_BINARY", ROOT / "simulation/target/release" / ("rmuc-sim.exe" if os.name == "nt" else "rmuc-sim")))
+    # A running Windows game can hold the previous cargo output open.
+    # Prefer the integrated release until a newer local build supersedes it.
+    if os.name == "nt" and "RMUC_SIM_BINARY" not in os.environ:
+        shipped = ROOT / "build/lan-engine/release/rmuc-sim.exe"
+        if shipped.is_file() and (not path.is_file() or shipped.stat().st_mtime_ns >= path.stat().st_mtime_ns):
+            path = shipped
     if not path.is_file():
         raise RuntimeError("Build Rust first: cargo build --release --manifest-path simulation/Cargo.toml")
     return path
@@ -115,8 +121,8 @@ class Match:
             return self._frame[name]
         raise AttributeError(name)
 
-    def countdown_drive(self, commands):
-        frame = self._request({"op": "countdown_drive", "commands": commands})
+    def countdown_drive(self, commands, *, per_robot=False):
+        frame = self._request({"op": "countdown_drive", "commands": commands, "per_robot": per_robot})
         distance = frame.pop("countdown_distance")
         self._frame = dict(sorted({**frame, **self._static}.items()))
         return self._frame, distance

@@ -16,6 +16,13 @@ function load(){
   return context.exports;
 }
 const aiming=load();
+test('the player heavy uses separate front, side and rear armour centres',()=>{
+  const centers=[[.305247,0,.267564],[.049775,.266972,.227564],[-.228697,0,.172564],[.049775,-.266972,.227564]];
+  const r={role:'heavy',x:0,y:0,z:0,chassis_size_m:[.55,.55,.115],quaternion:[0,0,0,1],armor_hit_centers_m:centers};
+  for(const [i,eye] of [[2,0,0],[0,2,0],[-2,0,0],[0,-2,0]].entries()){
+    assert.deepEqual(Array.from(aiming.robotPlate(r,eye).point),centers[i]);
+  }
+});
 
 // A flat 28 × 15 m field with no terrain relief unless a test adds it.
 const arena=(obstacles=[],terrain=[])=>({width:28,height:15,obstacles,terrain,zones:[],name:'test',asset:''});

@@ -28,8 +28,14 @@ def validate_commander_action(action):
     if not isinstance(action, dict):
         raise ValueError("指挥操作格式无效")
     fields = set(action)
+    tasks = ("attack", "scout", "intercept", "dock")
     if fields == {"drone_mode"}:
-        valid = action["drone_mode"] in ("attack", "scout", "intercept")
+        valid = action["drone_mode"] in tasks
+    elif fields == {"drone_order"}:
+        order = action["drone_order"]
+        valid = (isinstance(order, dict) and set(order) == {"index", "mode"}
+                 and type(order["index"]) is int and 1 <= order["index"] <= 4
+                 and order["mode"] in tasks)
     elif fields in ({"dart_open"}, {"dart_switch"}):
         valid = next(iter(action.values())) in ("outpost", "fixed", "random_fixed", "random_moving", "terminal_moving")
     elif fields == {"dart_fire"}:
@@ -62,6 +68,8 @@ class CommanderOrders:
     """Each request id has one payload and at most one receipt for this match."""
     def __init__(self, robots):
         self.hangars = {(r["team"], r["slot"]) for r in robots if r["role"] == "aerial"}
+        self.airframes = {(r["team"], r["slot"]): {d["index"] for d in r.get("drones", [])}
+                          for r in robots if r["role"] == "aerial"}
         self.sentries = {(r["team"], r["slot"]) for r in robots if r["role"] == "sentry"}
         self.lock = threading.Lock()
         self.pending = {}
@@ -72,9 +80,11 @@ class CommanderOrders:
 
     def submit(self, team, slot, request_id, action, *, active):
         validate_commander_action(action)
-        if "drone_mode" in action:
+        if "drone_mode" in action or "drone_order" in action:
             if type(slot) is not int or (team, slot) not in self.hangars:
                 raise ValueError("该编号未部署无人机库")
+            if "drone_order" in action and action["drone_order"]["index"] not in self.airframes[team, slot]:
+                raise ValueError("该机位未部署无人机")
         elif next(iter(action)) in ("dart_open", "dart_switch", "dart_fire"):
             if type(slot) is not int or slot != 8 or team not in ("red", "blue"):
                 raise ValueError("飞镖系统编号为 8")

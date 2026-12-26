@@ -42,51 +42,57 @@ type Chunk={p:THREE.Vector3;v:THREE.Vector3;r:THREE.Euler;w:THREE.Vector3;age:nu
 type Ring={p:THREE.Vector3;age:number;life:number;r0:number;r1:number;c:THREE.Color;a:number;delay:number};
 type Flash={p:THREE.Vector3;c:THREE.Color;i:number;age:number;life:number;range:number};
 
-// Only the active prefix is drawn. Reuse each attribute's range between frames.
-function upload(attribute:THREE.BufferAttribute,count:number){
+// One contiguous upload per particle pool, limited to the live prefix.
+function upload(attribute:THREE.BufferAttribute|THREE.InterleavedBuffer,count:number){
   if(!count)return;
-  const size=count*attribute.itemSize;
+  const size=count*('stride' in attribute?attribute.stride:attribute.itemSize);
   attribute.clearUpdateRanges();attribute.addUpdateRange(0,size);attribute.needsUpdate=true;
 }
 class SpritePool{
   items:Sprite[]=[];geometry=new THREE.BufferGeometry();n=0;
-  private position:Float32Array;private color:Float32Array;private size:Float32Array;private alpha:Float32Array;private seed:Float32Array;
+  private buffer:THREE.InterleavedBuffer;
   constructor(readonly capacity:number,transient:number){
-    const total=capacity+transient;this.position=new Float32Array(total*3);this.color=new Float32Array(total*3);this.size=new Float32Array(total);this.alpha=new Float32Array(total);this.seed=new Float32Array(total);
-    for(const [name,array,width] of [['position',this.position,3],['aColor',this.color,3],['aSize',this.size,1],['aAlpha',this.alpha,1],['aSeed',this.seed,1]] as const)this.geometry.setAttribute(name,new THREE.BufferAttribute(array,width).setUsage(THREE.DynamicDrawUsage));
+    this.buffer=new THREE.InterleavedBuffer(new Float32Array((capacity+transient)*9),9).setUsage(THREE.DynamicDrawUsage);
+    for(const [name,offset,width] of [['position',0,3],['aColor',3,3],['aSize',6,1],['aAlpha',7,1],['aSeed',8,1]] as const)
+      this.geometry.setAttribute(name,new THREE.InterleavedBufferAttribute(this.buffer,width,offset));
     this.geometry.setDrawRange(0,0);
   }
   add(s:Partial<Sprite>&{p:THREE.Vector3}){
     if(this.items.length>=this.capacity)this.items.splice(0,this.items.length-this.capacity+1);
-    this.items.push({v:new THREE.Vector3(),age:0,life:.5,s0:.2,s1:.2,c0:HOT,c1:HOT,a:1,drag:0,g:0,seed:Math.random(),fadeIn:0,...s});
+    this.items.push({v:s.v??new THREE.Vector3(),age:0,life:.5,s0:.2,s1:.2,c0:HOT,c1:HOT,a:1,drag:0,g:0,seed:Math.random(),fadeIn:0,...s});
   }
   write(p:THREE.Vector3,size:number,c0:RGB,c1:RGB,t:number,alpha:number,seed=0){
-    if(this.n>=this.size.length)return;const i=this.n++;
-    this.position[i*3]=p.x;this.position[i*3+1]=p.y;this.position[i*3+2]=p.z;
-    for(let k=0;k<3;k++)this.color[i*3+k]=c0[k]+(c1[k]-c0[k])*t;
-    this.size[i]=size;this.alpha[i]=alpha;this.seed[i]=seed;
+    if(this.n>=this.buffer.count)return;
+    const a=this.buffer.array,i=this.n++*this.buffer.stride;
+    a[i]=p.x;a[i+1]=p.y;a[i+2]=p.z;
+    for(let k=0;k<3;k++)a[i+3+k]=c0[k]+(c1[k]-c0[k])*t;
+    a[i+6]=size;a[i+7]=alpha;a[i+8]=seed;
   }
   step(dt:number){
     let j=0;
     for(const s of this.items){
-      if((s.age+=dt)>=s.life)continue;
-      s.v.multiplyScalar(Math.exp(-s.drag*dt));s.v.y-=s.g*dt;s.p.addScaledVector(s.v,dt);
+      // The elapsed delta precedes a newly received event. Even a 40 ms
+      // muzzle glint must get its first image on a slow frame.
+      if(s.age>=s.life)continue;
       const t=s.age/s.life,grow=1-(1-t)*(1-t),fade=(s.fadeIn>0?Math.min(1,t/s.fadeIn):1)*Math.pow(1-t,1.3);
       this.write(s.p,s.s0+(s.s1-s.s0)*grow,s.c0,s.c1,t,s.a*fade,s.seed);this.items[j++]=s;
+      s.age+=dt;
+      s.v.multiplyScalar(Math.exp(-s.drag*dt));s.v.y-=s.g*dt;s.p.addScaledVector(s.v,dt);
     }
     this.items.length=j;
   }
-  commit(){this.geometry.setDrawRange(0,this.n);if(this.n)for(const name in this.geometry.attributes)upload(this.geometry.attributes[name] as THREE.BufferAttribute,this.n);this.n=0;}
+  commit(){this.geometry.setDrawRange(0,this.n);upload(this.buffer,this.n);this.n=0;}
 }
 
 class SparkPool{
   private tail=new THREE.Vector3();private tint:RGB=[0,0,0];
   items:Spark[]=[];geometry=new THREE.InstancedBufferGeometry();n=0;
-  private start:Float32Array;private end:Float32Array;private color:Float32Array;private width:Float32Array;
+  private buffer:THREE.InstancedInterleavedBuffer;
   constructor(readonly capacity:number,transient:number){
-    const total=capacity+transient;this.start=new Float32Array(total*3);this.end=new Float32Array(total*3);this.color=new Float32Array(total*4);this.width=new Float32Array(total);
+    this.buffer=new THREE.InstancedInterleavedBuffer(new Float32Array((capacity+transient)*11),11).setUsage(THREE.DynamicDrawUsage);
     this.geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([0,-1,0,0,1,0,1,-1,0,1,1,0]),3));this.geometry.setIndex([0,2,1,2,3,1]);
-    for(const [name,array,width] of [['aStart',this.start,3],['aEnd',this.end,3],['aColor',this.color,4],['aWidth',this.width,1]] as const)this.geometry.setAttribute(name,new THREE.InstancedBufferAttribute(array,width).setUsage(THREE.DynamicDrawUsage));
+    for(const [name,offset,width] of [['aStart',0,3],['aEnd',3,3],['aColor',6,4],['aWidth',10,1]] as const)
+      this.geometry.setAttribute(name,new THREE.InterleavedBufferAttribute(this.buffer,width,offset));
     this.geometry.instanceCount=0;
   }
   add(s:Partial<Spark>&{p:THREE.Vector3;v:THREE.Vector3}){
@@ -94,9 +100,10 @@ class SparkPool{
     this.items.push({age:0,life:.3,w:.014,tail:.03,c0:HOT,c1:EMBER,a:1,drag:1.5,g:9.8,floor:-Infinity,...s});
   }
   write(from:THREE.Vector3,to:THREE.Vector3,width:number,c:RGB,alpha:number){
-    if(this.n>=this.width.length)return;const i=this.n++;
-    this.start[i*3]=from.x;this.start[i*3+1]=from.y;this.start[i*3+2]=from.z;this.end[i*3]=to.x;this.end[i*3+1]=to.y;this.end[i*3+2]=to.z;
-    this.color[i*4]=c[0];this.color[i*4+1]=c[1];this.color[i*4+2]=c[2];this.color[i*4+3]=alpha;this.width[i]=width;
+    if(this.n>=this.buffer.count)return;
+    const a=this.buffer.array,i=this.n++*this.buffer.stride;
+    a[i]=from.x;a[i+1]=from.y;a[i+2]=from.z;a[i+3]=to.x;a[i+4]=to.y;a[i+5]=to.z;
+    a[i+6]=c[0];a[i+7]=c[1];a[i+8]=c[2];a[i+9]=alpha;a[i+10]=width;
   }
   step(dt:number){
     let j=0;const tail=this.tail,c=this.tint;
@@ -109,22 +116,47 @@ class SparkPool{
     }
     this.items.length=j;
   }
-  commit(){this.geometry.instanceCount=this.n;if(this.n)for(const name in this.geometry.attributes)if(name!=='position')upload(this.geometry.attributes[name] as THREE.BufferAttribute,this.n);this.n=0;}
+  commit(){this.geometry.instanceCount=this.n;upload(this.buffer,this.n);this.n=0;}
 }
 
-const spriteVertex=`attribute float aSize;attribute float aAlpha;attribute vec3 aColor;attribute float aSeed;uniform float uScale;varying vec3 vColor;varying float vAlpha;varying float vSeed;
-void main(){vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;gl_PointSize=min(aSize*uScale/max(.05,-mv.z),480.);vColor=aColor;vAlpha=aAlpha;vSeed=aSeed;}`;
+const spriteVertex=`attribute float aSize;attribute float aAlpha;attribute vec3 aColor;attribute float aSeed;uniform float uScale;varying vec3 vColor;varying float vAlpha;varying vec2 vAxis;
+void main(){
+  vec4 mv=modelViewMatrix*vec4(position,1.);
+  gl_Position=projectionMatrix*mv;
+  gl_PointSize=min(aSize*uScale/max(.05,-mv.z),480.);
+  vColor=aColor;vAlpha=aAlpha;
+  vAxis=vec2(cos(aSeed*6.283185),sin(aSeed*6.283185));
+}`;
 const glowFragment=`varying vec3 vColor;varying float vAlpha;
-void main(){vec2 c=gl_PointCoord*2.-1.;float r=dot(c,c);if(r>1.)discard;float g=exp(-r*5.)+.35*exp(-r*1.4)*(1.-r);gl_FragColor=vec4(mix(vColor,vec3(1.),exp(-r*16.)*.6)*g*vAlpha,1.);}`;
-const smokeFragment=`varying vec3 vColor;varying float vAlpha;varying float vSeed;
-void main(){vec2 c=gl_PointCoord*2.-1.;float r=length(c);if(r>1.)discard;float a=atan(c.y,c.x),edge=.66+.12*sin(a*3.+vSeed*17.)+.08*sin(a*5.-vSeed*29.);
-float m=1.-smoothstep(edge*.35,edge,r);gl_FragColor=vec4(vColor*(.78+.36*(1.-gl_PointCoord.y)),m*vAlpha);}`;
+void main(){
+  vec2 c=gl_PointCoord*2.-1.;
+  float r=dot(c,c),falloff=max(0.,1.-r);
+  float core=exp2(-24.*r),halo=falloff*falloff;
+  float g=.8*core+.48*halo*halo+.12*halo;
+  gl_FragColor=vec4(mix(vColor,vec3(1.),core*.55)*g*vAlpha,1.);
+}`;
+// Rotate the soft lobes once per puff. No per-fragment angle or sine
+// calculations on the overlapping smoke quads close to the camera.
+const smokeFragment=`varying vec3 vColor;varying float vAlpha;varying vec2 vAxis;
+float lobe(vec2 p,float scale){return max(0.,1.-dot(p,p)*scale);}
+void main(){
+  vec2 c=gl_PointCoord*2.-1.;
+  vec2 p=vec2(dot(c,vAxis),dot(c,vec2(-vAxis.y,vAxis.x)));
+  float m=.85*lobe(p,2.1)+.42*lobe(p-vec2(.31,.13),4.5)
+         +.32*lobe(p+vec2(.25,.27),5.)+.27*lobe(p-vec2(-.17,.38),6.);
+  gl_FragColor=vec4(vColor*(.78+.36*(1.-gl_PointCoord.y)),smoothstep(0.,1.2,m)*vAlpha);
+}`;
 const sparkVertex=`attribute vec3 aStart;attribute vec3 aEnd;attribute vec4 aColor;attribute float aWidth;uniform float uScale;varying vec2 vCorner;varying vec4 vColor;
 void main(){vec3 s=(modelViewMatrix*vec4(aStart,1.)).xyz,e=(modelViewMatrix*vec4(aEnd,1.)).xyz,p=mix(s,e,position.x),d=e-s;float len=length(d);d=len>1e-5?d/len:vec3(0.,1.,0.);
 vec3 side=cross(d,normalize(p));float sl=length(side);side=sl>1e-4?side/sl:vec3(1.,0.,0.);float w=max(aWidth,1.6*max(.05,-p.z)/uScale);
 p+=side*position.y*w*.5+d*(position.x*2.-1.)*w*.5;gl_Position=projectionMatrix*vec4(p,1.);vCorner=position.xy;vColor=vec4(aColor.rgb,aColor.a*aWidth/w);}`;
 const sparkFragment=`varying vec2 vCorner;varying vec4 vColor;
-void main(){float across=1.-vCorner.y*vCorner.y,a=across*pow(vCorner.x,1.4)*vColor.a;gl_FragColor=vec4(mix(vColor.rgb,vec3(1.),smoothstep(.55,1.,across)*.55)*a,1.);}`;
+void main(){
+  float along=vCorner.x;
+  float across=1.-smoothstep(.08,.62+.38*along,abs(vCorner.y));
+  float a=across*along*(.4+.6*along)*vColor.a;
+  gl_FragColor=vec4(mix(vColor.rgb,vec3(1.),across*along*.52)*a,1.);
+}`;
 
 function ringTexture(){
   const canvas=document.createElement('canvas');canvas.width=canvas.height=256;const ctx=canvas.getContext('2d')!,g=ctx.createRadialGradient(128,128,0,128,128,128);
@@ -263,7 +295,8 @@ class FxWorld{
       }
     }else if(e.type==='collision'){
       const k=THREE.MathUtils.clamp((e.impulse_n_s??20)/40,.25,1);
-      for(let i=0;i<2+k*4;i++)this.smoke.add({p:p.clone().setY(this.ground(p.x,p.z)+.05),v:this.w.set(rand(-1,1),rand(.1,.3),rand(-1,1)).multiplyScalar(.4+k*.5).clone(),life:rand(.6,.9),s0:.1,s1:.3+k*.4,c0:DUST,c1:DUST,a:.32,drag:2.5,fadeIn:.1});
+      const floor=this.ground(p.x,p.z)+.05;
+      for(let i=0;i<2+k*4;i++)this.smoke.add({p:p.clone().setY(floor),v:this.w.set(rand(-1,1),rand(.1,.3),rand(-1,1)).multiplyScalar(.4+k*.5).clone(),life:rand(.6,.9),s0:.1,s1:.3+k*.4,c0:DUST,c1:DUST,a:.32,drag:2.5,fadeIn:.1});
       if(k>.6)this.structureHit(p,false);
     }else if(['respawn','level_up','overheat','remote_heal','ammo_purchase'].includes(e.type)){
       const s=this.rendered(feed,e.robot,alpha);if(!s)return;const base=this.robot.clone();
@@ -394,6 +427,7 @@ void main(){vec3 n=normalize(vPos);vec2 uv=vec2(atan(n.z,n.x)*2.6,asin(clamp(n.y
 type DomeState={mode:'idle'|'break'|'form';age:number;hp:number;baseHp:number;shield:number;holder:TeamId};
 
 export function Effects({feed}:{feed:MutableRefObject<RenderFeed>}){
+  const lastEvents=useRef<MatchEvent[]|null>(null);
   const fx=useMemo(()=>new FxWorld(),[]),seen=useRef(new Set<string>()),generation=useRef(''),debris=useRef<THREE.InstancedMesh>(null),balls=useRef<THREE.InstancedMesh>(null),rings=useRef<THREE.InstancedMesh>(null),lights=useRef<(THREE.PointLight|null)[]>([]);
   const domes=useRef<Record<TeamId,THREE.Mesh|null>>({red:null,blue:null}),domeState=useRef<Record<TeamId,DomeState>>({red:{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1,holder:'red'},blue:{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1,holder:'blue'}});
   const domeMaterials=useMemo(()=>({red:new THREE.ShaderMaterial({vertexShader:domeVertex,fragmentShader:domeFragment,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,uniforms:{uColor:{value:new THREE.Color('#ff3b30')},uAlpha:{value:0},uCrack:{value:0},uTime:{value:0},uFlash:{value:0}}}),
@@ -407,6 +441,7 @@ export function Effects({feed}:{feed:MutableRefObject<RenderFeed>}){
       smoke:new THREE.ShaderMaterial({uniforms,vertexShader:spriteVertex,fragmentShader:smokeFragment,transparent:true,depthWrite:false}),
       spark:new THREE.ShaderMaterial({uniforms,vertexShader:sparkVertex,fragmentShader:sparkFragment,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}),
       chunk:new THREE.BoxGeometry(1,1,1),metal:new THREE.MeshStandardMaterial({metalness:.55,roughness:.45}),
+      debrisDepth:new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}),depthReady:false,
       ball:new THREE.SphereGeometry(1,10,6),plastic:new THREE.ShaderMaterial({vertexShader:ballVertex,fragmentShader:ballFragment,transparent:true,depthWrite:false}),
       plate:new THREE.PlaneGeometry(2,2).rotateX(-Math.PI/2),ring:new THREE.MeshBasicMaterial({map:ringTexture(),transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,toneMapped:false,fog:false})};
   },[]);
@@ -419,14 +454,26 @@ export function Effects({feed}:{feed:MutableRefObject<RenderFeed>}){
       mesh.setColorAt(0,white);mesh.count=0;
     }
     if(balls.current)balls.current.count=0;
+    // compileAsync prepares the colour pass only. Let the first shadow
+    // update submit the empty instanced mesh before the first explosion.
+    if(debris.current)debris.current.onAfterShadow=()=>{assets.depthReady=true;};
   },[assets]);
-  useEffect(()=>()=>{for(const item of [assets.glow,assets.smoke,assets.spark,assets.chunk,assets.metal,assets.ball,assets.plastic,assets.plate,assets.ring,fx.glow.geometry,fx.smoke.geometry,fx.sparks.geometry])item.dispose();assets.ring.map?.dispose();},[assets,fx]);
+  useEffect(()=>()=>{for(const item of [assets.glow,assets.smoke,assets.spark,assets.chunk,assets.metal,assets.debrisDepth,assets.ball,assets.plastic,assets.plate,assets.ring,fx.glow.geometry,fx.smoke.geometry,fx.sparks.geometry])item.dispose();assets.ring.map?.dispose();},[assets,fx]);
   useFrame(({camera,size,gl},delta)=>{
     const current=feed.current,f=current.frame,alpha=liveAlpha(current);
     const dt=current.paused?0:Math.min(delta,.05)*current.speed;
-    if(generation.current!==current.generation){generation.current=current.generation;fx.clear();seen.current.clear();for(const d of Object.values(domeState.current))Object.assign(d,{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1});}
+    if(generation.current!==current.generation){generation.current=current.generation;fx.clear();seen.current.clear();lastEvents.current=null;for(const d of Object.values(domeState.current))Object.assign(d,{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1});}
     assets.uniforms.uScale.value=size.height*gl.getPixelRatio()/(2*Math.tan(((camera as THREE.PerspectiveCamera).fov||42)*Math.PI/360));
-    if(f){fx.arena=f.arena;for(const e of current.events){const key=e.id||`${e.tick}:${e.type}:${e.robot}:${e.x}:${e.y}`;if(seen.current.has(key))continue;seen.current.add(key);fx.spawn(e,current,alpha);}}
+    if(f&&lastEvents.current!==current.events){
+      fx.arena=f.arena;
+      lastEvents.current=current.events;
+      for(const e of current.events){
+        const key=e.id||`${e.tick}:${e.type}:${e.robot}:${e.x}:${e.y}`;
+        if(seen.current.has(key))continue;
+        seen.current.add(key);
+        fx.spawn(e,current,alpha);
+      }
+    }
     if(f)for(const team of ['red','blue'] as const){
       const d=domeState.current[team],outpost=f.outposts?.[team],base=f.bases[team],mesh=domes.current[team],u=domeMaterials[team].uniforms;
       if(!outpost||!mesh)continue;
@@ -453,13 +500,21 @@ export function Effects({feed}:{feed:MutableRefObject<RenderFeed>}){
     }
     fx.step(dt,current,alpha,balls.current||undefined);
     if(debris.current)fx.writeDebris(debris.current,dt);if(rings.current)fx.writeRings(rings.current,dt);fx.writeLights(lights.current,dt);
+    // Three sets up uniforms and VAOs even for a draw with zero instances.
+    // Gate only empty pools, after all spawns and writes for this frame.
+    assets.smoke.visible=fx.smoke.geometry.drawRange.count>0;
+    assets.glow.visible=fx.glow.geometry.drawRange.count>0;
+    assets.spark.visible=fx.sparks.geometry.instanceCount>0;
+    if(balls.current)balls.current.visible=balls.current.count>0;
+    if(debris.current)debris.current.visible=!assets.depthReady||debris.current.count>0;
+    if(rings.current)rings.current.visible=rings.current.count>0;
   });
   return <>
     <points geometry={fx.smoke.geometry} material={assets.smoke} frustumCulled={false} renderOrder={5}/>
     <points geometry={fx.glow.geometry} material={assets.glow} frustumCulled={false} renderOrder={6}/>
     <mesh geometry={fx.sparks.geometry} material={assets.spark} frustumCulled={false} renderOrder={7}/>
     <instancedMesh ref={balls} args={[assets.ball,assets.plastic,320]} frustumCulled={false}/>
-    <instancedMesh ref={debris} args={[assets.chunk,assets.metal,DEBRIS]} frustumCulled={false} castShadow/>
+    <instancedMesh ref={debris} args={[assets.chunk,assets.metal,DEBRIS]} customDepthMaterial={assets.debrisDepth} frustumCulled={false} castShadow/>
     <instancedMesh ref={rings} args={[assets.plate,assets.ring,RINGS]} frustumCulled={false} renderOrder={4}/>
     {Array.from({length:LIGHTS},(_,i)=><pointLight key={i} ref={e=>{lights.current[i]=e;}} intensity={0} distance={8} decay={2}/>)}
     {(['red','blue'] as const).map(team=><mesh key={team} ref={e=>{domes.current[team]=e;}} geometry={dome} material={domeMaterials[team]} visible={false} renderOrder={8} frustumCulled={false}/>)}

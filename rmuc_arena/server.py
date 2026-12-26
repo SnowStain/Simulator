@@ -40,7 +40,7 @@ from .strategy_library import StrategyLibrary
 from .video_export import JOB_PATTERN, MAX_VIDEO_BYTES, VideoExporter, VideoExportError
 from .submissions import write_json, manifest_season
 from . import seasons as season_rules
-from . import driving
+from . import driving, lan
 
 # The bundled baseline pair each season starts with when a request names no strategies.
 DEFAULT_PAIRS = {"2026": ("claude_opus55_xhigh_team", "claude_opus55_xhigh_hold"), "2027": ("gpt61_sol_max_2027", "gpt61_sol_max_2027")}
@@ -261,6 +261,7 @@ class ArenaService:
         self.streams = set()
         self.driver = None
         self.seat = None
+        self.lobby = None
         self.waiting_for_scene = False
         self.frame = initial
         # Snapshots travel to the browser up to 20 times a second, and the static half of a frame
@@ -467,7 +468,8 @@ class ArenaService:
             self.waiting_for_scene = driver is not None
             if driver:
                 self.speed = 1
-                self.seat = driving.LocalSeat(driver["team"], driver["slot"])
+                if not self.lobby:
+                    self.seat = driving.LocalSeat(driver["team"], driver["slot"])
             self.match_id = uuid.uuid4().hex[:16]
             self.metadata = {"engine":"rust","rules":season_rules.rules_profile(season),"season":season,"roster":list(season_rules.slots(season)),"test_match":args.duration!=420,"seed":args.seed,"duration":args.duration,"map":args.map,
                              "teams":team_metadata if decks else {t:{k:v for k,v in choices[key].items() if k!="path"} for t,key in (("red",args.red),("blue",args.blue))}}
@@ -567,6 +569,8 @@ class ArenaService:
                     self.prematch = None
                     self.waiting_for_scene = False
                     self.seat = None
+                    if self.lobby:
+                        self.lobby.members.clear()
                 self.advance_revision()
 
     def _prematch(self):
@@ -590,6 +594,8 @@ class ArenaService:
             announced, left, last = seconds, seconds, time.monotonic()
             while left > 0:
                 with self.lock:
+                    if self.lobby:
+                        self.lobby.expire()
                     if self.stopping or (stage in ("lineup", "self_check") and self.skip_prematch):
                         break
                     now = time.monotonic()
@@ -605,28 +611,33 @@ class ArenaService:
                     self.prematch = {"stage": "self_check" if stage=="lineup" else stage, "remaining": round(max(0.0, left), 3), "duration": round(announced, 3)}
                     if self.driver and stage == "countdown":
                         self.prematch["sample"] = int((announced - max(0., left)) / DT)
-                        if self.seat:
-                            if not self.paused and left > 0 and (self.battle.manual or self.battle.countdown_actions):
-                                commands = self.battle._manual_commands()
-                                if not self.battle.countdown_actions and self.battle.jump_pilot:
-                                    commands["jump_pilot"] = self.battle.jump_pilot
-                                if not self.battle.countdown_actions and self.battle.driver_profile is not None:
-                                    commands[self.seat.team][str(self.seat.slot)]["profile"] = self.battle.driver_profile
-                                self.battle.countdown_actions.append(commands)
-                                frame, distance = self.battle.match.countdown_drive(commands)
-                                self._publish(frame)
+                        if (self.seat or self.lobby) and not self.paused and left > 0 and (
+                                self.battle.manual or self.battle.countdown_actions):
+                            commands = self.battle._manual_commands()
+                            if not self.battle.countdown_actions:
+                                self.battle.apply_driver_setup(commands)
+                            self.battle.countdown_actions.append(commands)
+                            frame, distance = self.battle.match.countdown_drive(commands, per_robot=bool(self.lobby))
+                            self._publish(frame)
+                            if self.lobby:
+                                for seat in self.lobby.members.values():
+                                    driving.countdown_limit(seat, self.battle, distance.get(f"{seat.team}-{seat.slot}", 0.))
+                            else:
                                 driving.countdown_limit(self.seat, self.battle, distance)
+                        if self.seat:
                             self.prematch["outside"] = self.seat.outside
                     if self.driver and stage != "countdown":
                         self.prematch["lineup"] = stage=="lineup"
                         if stage=="self_check":
                             self.prematch["profiles"] = driving.entry_profiles(self.driver["season"])
-                            self.prematch["selection"] = self.battle.driver_profile
+                            if self.seat:
+                                self.prematch["selection"] = self.battle.driver_profiles.get((self.seat.team, str(self.seat.slot)))
                     self.advance_revision()
                 time.sleep(max(0., DT-(time.monotonic()-last)) if self.driver and stage=="countdown" else .1)
         with self.lock:
             if self.driver and self.battle:
-                self.battle.set_manual(self.driver["team"], self.driver["slot"], None)
+                for team, slot in self.battle.ground_slots:
+                    self.battle.set_manual(team, slot, None)
             self.prematch = None
             self.prematch_extra = 0.0
             self.advance_revision()
@@ -691,7 +702,7 @@ class ArenaService:
             active = self.busy and not (self.paused or self.prematch or self.stopping)
             return self.battle.queue_commander(args.team, args.slot, args.request_id, args.action, active=active)
 
-    def player_control(self, data):
+    def player_control(self, data, *, sequence=None):
         """Take over one robot of either team while its strategy keeps running for the rest."""
         args = PlayerRequest.model_validate(data)
         with self.lock:
@@ -702,6 +713,10 @@ class ArenaService:
                 raise ValueError("对局正在准备中，请稍候再接管")
             if battle.match.status == "finished":
                 raise ValueError("比赛已结束，请重新开始对局")
+            if self.lobby:
+                # Multiple simultaneous drivers are not handoffs. Keep broadcasts on the match clock.
+                battle.set_manual(args.team, args.slot, args.action, args.assist, sequence=sequence)
+                return {"team": args.team, "slot": args.slot}
             previous_player, previous_speed = self.pilot(), self.speed
             battle.set_manual(args.team, args.slot, args.action, args.assist)
             # A pilot needs the real-time tick rate, not a sped-up replay of their own inputs.
@@ -748,18 +763,43 @@ class DriveRoom(ArenaService):
         self._init_session(host.frame, host.test_mode)
         self.prematch_stages = () if host.test_mode else (("lineup", None), ("self_check", 15.), ("countdown", 5.))
 
-    def state(self, since=-1, slim=False):
-        # This room is only streamed to the driver. A paused tab continues
-        # receiving heartbeats, even when the user isn't moving the robot.
+    def state(self, since=-1, slim=False, viewer=None):
         with self.lock:
             if self.seat:
                 self.seat.last_seen = time.monotonic()
-            return super().state(since, slim)
+            if viewer and (viewer.match_id != self.match_id or
+                           self.busy and viewer.player_id not in self.lobby.members):
+                raise HTTPException(409, "机位已释放")
+            state = super().state(since, slim)
+            if viewer and self.busy:
+                seat = self.lobby.member(viewer.player_id)
+                if viewer.compact and seat.subscription is not viewer:
+                    raise HTTPException(409, "机位已在另一连接恢复")
+                state["player"] = None
+                if viewer.compact and self.battle:
+                    applied = self.battle.applied_inputs.get((seat.team, str(seat.slot)))
+                    if applied and applied["tick"] <= self.frame["tick"]:
+                        state["input_ack"] = applied
+                players = self.lobby.members.values()
+                if self.waiting_for_scene:
+                    state["loading"] = {"loaded": sum(p.loaded for p in players), "total": len(players)}
+                stage = state["prematch"]
+                if stage:
+                    if stage["stage"] == "countdown":
+                        stage["outside"] = seat.outside
+                    elif stage["lineup"]:
+                        stage["skipped"] = seat.skipped
+                    else:
+                        stage["selection"] = self.battle.driver_profiles.get((seat.team, str(seat.slot)))
+                        stage["confirmed"] = seat.confirmed
+            return state
 
     def expire_abandoned_seat(self):
         # An interrupted page load or a crashed browser cannot send pagehide.
         with self.lock:
-            if self.seat and time.monotonic() - self.seat.last_seen > 45:
+            if self.lobby:
+                self.lobby.expire()
+            elif self.seat and time.monotonic() - self.seat.last_seen > 45:
                 self.stopping = True
                 self.seat = None
                 self.advance_revision()
@@ -770,7 +810,10 @@ class DriveRoom(ArenaService):
             self.thread.join(timeout=30)
 
 
-def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=False,workspace_registry=None):
+def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=False,workspace_registry=None,
+               *, lan_host=None, dedicated_host=False, frontend_dir=None, room_code=None):
+    if dedicated_host and not lan_host:
+        raise ValueError("专职主持需要局域网地址")
     service = ArenaService(sandbox,submission_root,data_root,test_mode,workspace_registry)
     drive = DriveRoom(service)
     @asynccontextmanager
@@ -780,15 +823,21 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
     app = FastAPI(title="ARTINX-Soul (A-SOUL)",version=__version__,lifespan=lifespan)
     app.state.arena = service
     app.state.drive = drive
+    if lan_host:
+        drive.lobby = lan.Lobby(drive, dedicated_host)
+        lan.register(app, drive)
     driving.register(app, drive)
-    app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost","testserver"])
-    app.add_middleware(CORSMiddleware,allow_origins=["http://127.0.0.1:5173","http://localhost:5173"],allow_methods=["GET","POST","DELETE"],allow_headers=["Content-Type"])
+    app.add_middleware(TrustedHostMiddleware,allowed_hosts=[lan_host] if lan_host else ["127.0.0.1","localhost","testserver"])
+    if not lan_host:
+        app.add_middleware(CORSMiddleware,allow_origins=["http://127.0.0.1:5173","http://localhost:5173"],allow_methods=["GET","POST","DELETE"],allow_headers=["Content-Type"])
 
     @app.middleware("http")
     async def boundary(request:Request,call_next):
         if request.method in ("POST","DELETE"):
             origin = request.headers.get("origin")
-            allowed = {f"http://{request.headers.get('host')}","http://127.0.0.1:5173","http://localhost:5173"}
+            allowed = {f"{request.url.scheme}://{request.headers.get('host')}"}
+            if not lan_host:
+                allowed.update(("http://127.0.0.1:5173","http://localhost:5173"))
             if origin and origin not in allowed:
                 return JSONResponse({"error":"Invalid origin"},status_code=403)
         if request.method == "POST":
@@ -800,6 +849,8 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
                 size=int(request.headers.get("content-length",0))
                 # Strategy sources and robot models are larger than ordinary control requests.
                 limit=MAX_VIDEO_BYTES if video else 48*1024*1024 if request.url.path=="/api/custom-models" else 8*1024*1024 if request.url.path=="/api/submissions" else 600000
+                if lan_host and (size <= 0 or request.headers.get("transfer-encoding")):
+                    return JSONResponse({"error":"Content-Length required"},status_code=411)
                 if size>limit:
                     return JSONResponse({"error":"Request too large"},status_code=413)
             except ValueError:
@@ -821,12 +872,14 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
                              for kind,rule in ammo.items()}
             projectiles=rules_config.get(profile,{}).get("projectiles",{})
             heat[season]={kind:rule.get("heat_per_shot",0) for kind,rule in projectiles.items() if isinstance(rule,dict)}
-        return {"version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
+        return {"lan":bool(lan_host),"version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
                 "team_size":len(season_rules.slots(default)),"seasons":driving.roster_rules(),"duration":420,"engine":service.frame["engine"],
                 "simulation_hz":20,"policy_hz":10,"transport":"websocket","sandbox":sandbox,
                 # Level spans, so a first-person HUD can draw the experience bar from the rules.
                 "experience":{"thresholds":rules_config["rulebook"]["experience"]["thresholds"]},
-                "economy":economy,"heat":heat}
+                "economy":economy,"heat":heat,
+                "projectile_speed":{season:{role:spec["projectile_speed"] for role,spec in rules_config["seasons"][season]["specs"].items()}
+                                    for season in driving.roster_rules()}}
 
     @app.get("/api/matches/{match_id}/video")
     def match_video(match_id: str):
@@ -844,19 +897,15 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
 
     @app.get('/api/drive/models')
     def drive_models():
+        from .custom_models import PLAYER_MODELS
         hardware = models()
         rules = driving.roster_rules()
         allowed = {model for season in rules.values() for model in season['legal_models']}
-        hardware['models'] = {k: v for k, v in hardware['models'].items() if v['slot'] in allowed}
-        heavy = str(driving.PLAYER_HEAVY)
-        if heavy in hardware['models']:
-            skin = BUILTIN_SKINS[driving.HEAVY_SKIN]
-            hardware['models'][heavy] = {**hardware['models'][heavy], 'name': skin['name'], 'asset': skin['asset']}
-        sentry = str(driving.PLAYER_SENTRY)
-        if sentry in hardware['models']:
-            skin = BUILTIN_SKINS[driving.SENTRY_SKIN]
-            hardware['models'][sentry] = {**hardware['models'][sentry], 'name': skin['name'], 'asset': skin['asset'],
-                                          'focus': '平衡小头、双侧四连杆、双 MID360'}
+        hardware['models'] = {k: {**v, **PLAYER_MODELS[k]} for k, v in hardware['models'].items()
+                              if v['slot'] in allowed}
+        for key in (*driving.HEAVY_SKINS.values(), driving.SENTRY_SKIN):
+            skin = BUILTIN_SKINS[key]
+            hardware['models'][str(skin['base_model'])]['asset'] = skin['asset']
         hardware['seasons'] = rules
         hardware['default_team_lineup'] = rules[hardware['default_season']]['default_lineup']
         return hardware
@@ -880,21 +929,51 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
     async def drive_broadcast(websocket:WebSocket):
         await stream(websocket, drive)
 
-    async def stream(websocket: WebSocket, service: ArenaService):
-        if not await driving.accept_local(websocket):
+    async def stream(websocket: WebSocket, service: DriveRoom, *, observer=False):
+        if not await driving.accept_local(websocket, lan=bool(lan_host)):
             return
+        viewer = None
+        if lan_host and not observer:
+            # Keep private identifiers out of URLs, access logs and shared frames.
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+                viewer = lan.Subscription.model_validate_json(raw)
+                with service.lock:
+                    if viewer.match_id != service.match_id or viewer.player_id not in service.lobby.members:
+                        raise ValueError("机位已释放")
+                    if viewer.compact:
+                        seat = service.lobby.member(viewer.player_id)
+                        seat.subscription, seat.disconnected = viewer, False
+            except WebSocketDisconnect:
+                return
+            except (ValueError, asyncio.TimeoutError):
+                await websocket.close(code=1008)
+                return
         # `match_id` is None before the first match starts, so the initial sentinel must be
         # something else or the idle arena never receives its static frame.
         revision,since,match_id=-1,-1,object()
         last_send=time.monotonic()
         wake = asyncio.Event()
         listener = asyncio.get_running_loop(), wake
+        # A successful TCP write does not mean the browser's main thread has
+        # consumed the snapshot. Bound each subscriber independently.
+        flow = viewer and viewer.flow
+        window = lan.SnapshotWindow() if flow else None
+        credit = asyncio.Event()
 
         async def receive_until_close():
             try:
                 while True:
-                    await websocket.receive_text()
+                    raw = await websocket.receive_text()
+                    if flow:
+                        try:
+                            seen = lan.SnapshotReceipt.model_validate_json(raw).seen
+                        except ValueError:
+                            continue
+                        if window.received(seen, time.monotonic()):
+                            credit.set()
             finally:
+                credit.set()
                 wake.set()
 
         reader = asyncio.create_task(receive_until_close())
@@ -902,23 +981,36 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
             service.streams.add(listener)
         try:
             while not reader.done():
+                while window and len(window.pending) >= window.limit and not reader.done():
+                    credit.clear()
+                    await asyncio.wait_for(credit.wait(), timeout=3)
+                if reader.done():
+                    break
                 # Clear before reading: a publish racing with the read or send
                 # either appears in this snapshot or wakes the next iteration.
                 wake.clear()
-                current=await asyncio.to_thread(service.state,since,True)
+                current=await asyncio.to_thread(service.state,since,True,viewer)
                 if current["match_id"]!=match_id:
                     match_id=current["match_id"]
                     since=-1
-                    current=await asyncio.to_thread(service.state,since,True)
+                    current=await asyncio.to_thread(service.state,since,True,viewer)
                     # The static half of the frame — arena geometry, hardware tables, rule text —
                     # never changes during a match, so a new connection receives it once and the
                     # snapshot stream stays about a third of its former size.
                     static=await asyncio.to_thread(service.static_state)
                     if static["frame"]:
                         await websocket.send_json({"type":"static","state":static})
-                        current=await asyncio.to_thread(service.state,since,True)
+                        current=await asyncio.to_thread(service.state,since,True,viewer)
                 if current["revision"]!=revision:
-                    await websocket.send_json({"type":"snapshot","state":current})
+                    if window:
+                        window.pending[current["revision"]] = time.monotonic()
+                    if viewer and current["prematch"] is None:
+                        packet = service.lobby.encode_live(current, since, revision if viewer.compact else None)
+                        await asyncio.wait_for(websocket.send_text(packet), timeout=2)
+                        if not current["busy"]:
+                            return
+                    else:
+                        await websocket.send_json({"type":"snapshot","state":current})
                     revision=current["revision"]
                     since=current["frame"]["tick"]
                     last_send=time.monotonic()
@@ -930,9 +1022,20 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
                     await asyncio.wait_for(wake.wait(), timeout=1)
                 except asyncio.TimeoutError:
                     pass
+        except HTTPException:
+            await websocket.close(code=1008)
+        except asyncio.TimeoutError:
+            await websocket.close(code=1013)
         except (WebSocketDisconnect,RuntimeError,ConnectionError):
             pass
         finally:
+            if viewer and viewer.compact:
+                with service.lock:
+                    seat = service.lobby.members.get(viewer.player_id)
+                    if seat and seat.subscription is viewer:
+                        seat.subscription, seat.disconnected = None, True
+                        if service.battle:
+                            service.battle.set_manual(seat.team, seat.slot, None)
             with service.stream_lock:
                 service.streams.discard(listener)
             reader.cancel()
@@ -949,7 +1052,6 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
             raise HTTPException(404,"Unknown match")
         return value
 
-    @app.delete("/api/matches/{match_id}")
     def delete_match(match_id:str):
         with drive.lock:
             if drive.busy and drive.match_id==match_id:
@@ -961,6 +1063,9 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
         if not deleted:
             raise HTTPException(404,"Unknown match")
         return {"deleted":match_id}
+
+    if not lan_host:
+        app.delete("/api/matches/{match_id}")(delete_match)
 
     @app.get("/api/replays")
     def replays():
@@ -981,7 +1086,13 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
         except ValueError as exc:
             raise HTTPException(409,str(exc)) from exc
 
-    assets=ROOT/"frontend/dist"
+    assets=frontend_dir or ROOT/"frontend/dist"
+    if room_code:
+        from .lan_access import RoomAccess
+        app.add_middleware(RoomAccess, host=lan_host, code=room_code)
+    if dedicated_host:
+        from .lan_host import DedicatedHost
+        app.add_middleware(DedicatedHost, room=drive, lan_host=lan_host, assets=assets, stream=stream)
     if assets.exists():
         app.mount("/",BroadcastStaticFiles(directory=assets,html=True),name="frontend")
     return app

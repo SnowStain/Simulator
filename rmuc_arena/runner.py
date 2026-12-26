@@ -336,8 +336,8 @@ class Policy:
                        "-i", IMAGE, "/submission/strategy.py", str(seed)]
         elif sandbox == "trusted-local":
             # Copy only the public runtime. Local mode is for trusted developer code.
-            shutil.copyfile(worker, stage / "worker.py")
-            shutil.copyfile(worker.with_name("sdk.py"), stage / "sdk.py")
+            for module in ("worker.py", "sdk.py", "ground_policy.py", "terrain_routes.py"):
+                shutil.copyfile(worker.with_name(module), stage / module)
             shutil.copyfile(worker.parent.parent / "config/rules.json", stage / "rules.json")
             command = [sys.executable, "-I", str(stage / "worker.py"), str(stage / "strategy.py"), str(seed)]
         else:
@@ -515,10 +515,18 @@ class Battle:
             map_name = season_rules.map_of(found.pop() if len(found) == 1 else season_rules.LEGACY_SEASON)
         season = season_rules.season_of_map(map_name)
         self.season, rules_profile, slot_ids = season, season_rules.rules_profile(season), season_rules.slots(season)
-        self.driver_profile = None
+        self.driver_profiles = {}
         self.countdown_actions = []
         self.driver_slot = (driver["team"], str(driver["slot"])) if driver else None
-        self.command_seat = bool(driver) and season_rules.roles(season)[driver["slot"]] == "aerial"
+        # The primary slot remains in replay metadata for single-player viewers.
+        # Ownership, edge-triggered input and profiles belong to individual seats.
+        players = driver.get("players", [driver]) if driver else []
+        self.driver_slots = tuple((p["team"], str(p["slot"])) for p in players)
+        self.command_teams = {team for team, slot in self.driver_slots
+                              if season_rules.roles(season)[int(slot)] == "aerial"}
+        self.command_seat = bool(self.command_teams)
+        self.ground_slots = tuple(key for key in self.driver_slots
+                                  if season_rules.roles(season)[int(key[1])] != "aerial")
         self.idle_slots = [(team, slot) for team, modes in driver["modes"].items()
                            for slot, mode in modes.items() if mode == "idle"] if driver else []
         if driver and sandbox == "trusted-local":
@@ -554,6 +562,14 @@ class Battle:
         measured = bool(driver) and season == "2027"
         self.match, self.sandbox, self.policies, self.closed = Match(seed, duration, map_name, lineups=lineups, battle_settings=battle_settings, player_terrain=measured, **sentries), sandbox, [], False
         self.commander = CommanderOrders(self.match.robots)
+        # Player hangars run in the simulation. Record the high-level order so
+        # replays need neither a Python steering loop nor its private timers.
+        self.flight_orders = {
+            (r["team"], str(r["slot"])): {"drones": {} if r["team"] in self.command_teams
+                                         else {str(d["index"]): {"attack": True} for d in r["drones"]}}
+            for r in self.match.robots if measured and r["role"] == "aerial"
+            and (r["team"], str(r["slot"])) not in self.idle_slots
+        }
         self.deck_mode = decks is not None
         self.deadline, self.stop_event = deadline, stop_event
         self.pool = ThreadPoolExecutor(max_workers=24 if self.deck_mode else 12)
@@ -575,21 +591,29 @@ class Battle:
         self.navigation = PlayerNavigation(self.frames.static) if self.driver_slot else None
         # Warm the route graph during the pre-match display, not on the first map click.
         self.sentry_routes = None
+        self.sentry_motion = {}
         if self.command_seat:
-            from .sdk import _prepare_chapter4
-            self.sentry_routes = self.pool.submit(_prepare_chapter4, self.match.arena, self.driver_slot[0], False)
-        self.jump_pilot = next((r["id"] for r in self.match.robots if r["model_slot"] == 305
-                                and (r["team"], str(r["slot"])) == self.driver_slot), None) if self.driver_slot else None
+            from .terrain_routes import field
+            sentry = next((r for r in self.match.robots if r["team"] in self.command_teams
+                           and r["role"] == "sentry"), None)
+            if sentry:
+                self.sentry_routes = self.pool.submit(field, self.match.arena, sentry)
+        self.jump_pilots = [r["id"] for r in self.match.robots if r["model_slot"] == 305
+                            and (r["team"], str(r["slot"])) in self.ground_slots]
+        self.jump_pilot = self.jump_pilots[0] if self.jump_pilots else None
         self.actions, self.diagnostics = [], []
         self.metadata["rules_hash"] = self.frames[0]["rules_hash"]
         self.metadata["engine_hash"] = self.frames[0]["engine_hash"]
         self.held_commands = {"red": {}, "blue": {}}
         # A human pilot's live commands, keyed (team, slot) and re-applied until they go stale.
         self.manual, self.manual_lock = {}, threading.Lock()
+        # Steering receipts are private transport state, never part of actions or replays.
+        self.manual_sequences = {}
+        self.applied_inputs = {}
         # Ammunition orders wait here until a tick the rulebook actually reads (every second tick).
         self.pending_orders = {}
-        self._trigger_edge = None
-        self._jump_edge = None
+        self._trigger_edges = {}
+        self._jump_edges = {}
         self._armor_team = None
         # Last published gun elevation per piloted robot: a lobbed round is only released once the
         # launcher has stopped climbing, otherwise the frame's one-tick lag is a few degrees of arc.
@@ -608,7 +632,9 @@ class Battle:
             else:
                 self.metadata['red_lineup'],self.metadata['blue_lineup']=chosen["red"],chosen["blue"]
             self.metadata['test_match']=duration!=420 or practice_lineup or bool(battle_settings) or "lineups" in self.metadata
+        self.referee_lock = threading.Lock()
         self.pending_referee = []
+        self.referee_log = []
         self.metadata["agents"] = {}
         starting = []
         try:
@@ -620,7 +646,10 @@ class Battle:
                     self.metadata["agents"][team] = {str(d["slot"]): ({**deck_metadata[team]["agent"], "strategy": deck_metadata[team].get("display_name") or Path(controller).name}
                         if controller else {**card["agent"], "strategy": card.get("display_name") or card["name"]}) for d, card in zip(lineups[team], cards)}
                     for slot, path, digest in deck_policies[team]:
-                        if (not self.command_seat and self.driver_slot == (team, str(slot))) or (team, str(slot)) in self.idle_slots:
+                        if (team, str(slot)) in self.flight_orders:
+                            del self.metadata["agents"][team][str(slot)]
+                            continue
+                        if (team, str(slot)) in self.ground_slots or (team, str(slot)) in self.idle_slots:
                             del self.metadata["agents"][team][str(slot)]
                             continue
                         if self.cancelled():
@@ -669,7 +698,7 @@ class Battle:
     def cancelled(self):
         return (self.deadline is not None and time.monotonic() >= self.deadline) or bool(self.stop_event and self.stop_event.is_set())
 
-    def set_manual(self, team, slot, action, assist=None):
+    def set_manual(self, team, slot, action, assist=None, *, sequence=None):
         """Hold `action` for one robot of `team`; `action=None` hands it back to its strategy.
 
         `assist` names an enemy robot the pilot is locking onto: the gimbal then follows the
@@ -678,10 +707,10 @@ class Battle:
         if action is None:
             with self.manual_lock:
                 self.manual.pop((team, str(slot)), None)
+                self.manual_sequences.pop((team, str(slot)), None)
                 self.pending_orders.pop((team, str(slot)), None)
-                if self.driver_slot == (team, str(slot)):
-                    self._trigger_edge = None
-                    self._jump_edge = None
+                self._trigger_edges.pop((team, str(slot)), None)
+                self._jump_edges.pop((team, str(slot)), None)
             return
         robot = next((item for item in self.match.robots
                       if item["team"] == team and str(item["slot"]) == str(slot)), None)
@@ -689,7 +718,7 @@ class Battle:
             raise ValueError("Robot is not on the field")
         if robot.get("role") == "aerial":
             raise ValueError("空中机器人由自动飞行系统控制，不能手动驾驶")
-        validated = validate_action(action, driver=self.driver_slot == (team, str(slot)))
+        validated = validate_action(action, driver=(team, str(slot)) in self.ground_slots)
         # The rulebook reads orders every second tick, so an order that only rides on one 50 ms
         # command would be dropped half the time. Queue it and let `_manual_commands` deliver it on
         # a tick the engine reads, exactly once.
@@ -704,19 +733,21 @@ class Battle:
             previous = self.manual.get(key)
             pressed = validated.get("fire") and (
                 not previous or not previous[0].get("fire") or now - previous[1] > PLAYER_COAST)
-            if key == self.driver_slot and "rune_target" in validated:
+            if key in self.ground_slots and "rune_target" in validated:
                 # A rune click is tied to a specific light and last shot.
                 # Never transfer a buffered trigger between aim modes.
-                self._trigger_edge = None
-            elif key == self.driver_slot and pressed:
-                self._trigger_edge = now
-            if key == self.driver_slot and robot["model_slot"] == 305 and validated.get("jump"):
+                self._trigger_edges.pop(key, None)
+            elif key in self.ground_slots and pressed:
+                self._trigger_edges[key] = now
+            if key in self.ground_slots and robot["model_slot"] == 305 and validated.get("jump"):
                 # A short jump press can be followed by aim or movement before
                 # the 20 Hz loop samples it. Never hold the impulse as a level.
-                self._jump_edge = (validated.pop("jump"), time.monotonic())
+                self._jump_edges[key] = (validated.pop("jump"), now)
             self.manual[key] = (validated, now, assist)
+            if sequence is not None:
+                self.manual_sequences[key] = sequence
 
-    def _manual_commands(self):
+    def _manual_commands(self, sampled=None):
         """Live pilot actions by team. A piloted robot never falls back to its strategy while the
         pilot is still connected: a brief gap only brakes it, and silence for `PLAYER_TIMEOUT`
         hands it back."""
@@ -726,21 +757,27 @@ class Battle:
                 if now - sent > PLAYER_TIMEOUT:
                     del self.manual[key]
             held = dict(self.manual)
-            jump, self._jump_edge = self._jump_edge, None
-            if jump and now - jump[1] <= PLAYER_COAST and self.driver_slot in held:
-                action, stamp, assist = held[self.driver_slot]
-                held[self.driver_slot] = ({**action, "jump": jump[0]}, stamp, assist)
-            edge, self._trigger_edge = self._trigger_edge, None
-            if edge is not None and now - edge <= PLAYER_COAST and self.driver_slot in held:
-                action, stamp, assist = held[self.driver_slot]
-                held[self.driver_slot] = ({**action, "fire": True}, stamp, assist)
-        # In a dedicated driving match this seat belongs to the user from tick
-        # zero, even during a reconnect. Never replay the bot's cached trigger.
-        if self.driver_slot and not self.command_seat and self.driver_slot not in held:
-            team, slot = self.driver_slot
-            robot = next(r for r in self.match.robots if r["team"] == team and str(r["slot"]) == slot)
-            held[self.driver_slot] = ({"move": [0., 0.], "fire": False, "brake": True,
-                                       "aim": robot["aim"], "pitch": robot["pitch"]}, now, None)
+            if sampled is not None:
+                for key, seq in self.manual_sequences.items():
+                    if key in held and now - held[key][1] <= PLAYER_COAST:
+                        sampled[key] = seq
+                self.manual_sequences.clear()
+            for key in self.ground_slots:
+                jump = self._jump_edges.pop(key, None)
+                edge = self._trigger_edges.pop(key, None)
+                if key not in held:
+                    # An unresponsive human seat brakes without running an AI.
+                    team, slot = key
+                    robot = next(r for r in self.match.robots if r["team"] == team and str(r["slot"]) == slot)
+                    held[key] = ({"move": [0., 0.], "fire": False, "brake": True,
+                                  "aim": robot["aim"], "pitch": robot["pitch"]}, now, None)
+                    continue
+                action, stamp, assist = held[key]
+                if jump and now - jump[1] <= PLAYER_COAST:
+                    action = {**action, "jump": jump[0]}
+                if edge is not None and now - edge <= PLAYER_COAST:
+                    action = {**action, "fire": True}
+                held[key] = (action, stamp, assist)
         if not held:
             return {}
         robots = {(item["team"], str(item["slot"])): item for item in self.match.robots}
@@ -806,6 +843,15 @@ class Battle:
             commands.setdefault(team, {})[slot] = action
         return commands
 
+    def apply_driver_setup(self, commands):
+        """The first countdown sample and live step use the same setup for replay."""
+        if len(self.jump_pilots) > 1:
+            commands["jump_pilots"] = self.jump_pilots
+        elif self.jump_pilot:
+            commands["jump_pilot"] = self.jump_pilot
+        for (team, slot), profile in self.driver_profiles.items():
+            commands[team][slot] = {**commands[team].get(slot, {}), "profile": profile}
+
     def enable_player_armor(self, team):
         """Called once by the single-player room, before the first recorded step."""
         with self.manual_lock:
@@ -829,7 +875,9 @@ class Battle:
 
     def _opposing_darts(self):
         # The opposing AI uses the same opportunities and one-shot receipts as the player.
-        team = "blue" if self.driver_slot[0] == "red" else "red"
+        if len(self.command_teams) != 1:
+            return
+        team = "blue" if "red" in self.command_teams else "red"
         if not any(t == team and (t, str(slot)) not in self.idle_slots for t, slot in self.commander.hangars):
             return
         d = self.match.darts[team]
@@ -845,7 +893,7 @@ class Battle:
 
     def _navigate_sentries(self, commands):
         """Respond to accepted map marks without mutating the policy's held decisions."""
-        from .sdk import navigate
+        from .terrain_routes import drive, xy
 
         routed = {team: dict(slots) for team, slots in commands.items()}
         goals = self.commander.destinations
@@ -855,8 +903,10 @@ class Battle:
                 continue
             if robot.get("red_card"):
                 del goals[key]
+                self.sentry_motion.pop(key, None)
                 continue
             if not robot["alive"]:
+                self.sentry_motion.pop(key, None)
                 continue
             team, slot = robot["team"], str(robot["slot"])
             action = dict(commands[team].get(slot, {}))
@@ -864,37 +914,23 @@ class Battle:
             # A click on the central structure or outside the driving surface
             # needs a reachable stopping point, not a path through the structure.
             arena = self.match.arena
+            nav = self.sentry_motion.setdefault(key, {})
             if isinstance(goal, list) and self.sentry_routes is not None:
-                nodes, edges, clear, inside = self.sentry_routes.result()
-                start = robot["x"], robot["y"]
-                if inside(goal) or not (robot["radius"] <= goal[0] <= arena["width"] - robot["radius"]
-                                        and robot["radius"] <= goal[1] <= arena["height"] - robot["radius"]):
-                    origin = inside(start)
-                    reachable = {i for i, node in enumerate(nodes) if clear(start, node, origin, False)}
-                    queue = list(reachable)
-                    while queue:
-                        for near, _ in edges[queue.pop()]:
-                            if near not in reachable:
-                                reachable.add(near)
-                                queue.append(near)
-                    if reachable:
-                        goal = min((nodes[i] for i in reachable), key=lambda p: math.dist(goal, p))
-                goals[key] = goal = tuple(goal)
-            if math.dist((robot["x"], robot["y"]), goal) <= robot["radius"]:
+                route = self.sentry_routes.result().plan(xy(robot), tuple(goal), snap=True)
+                if route:
+                    goals[key] = goal = route[-1][0]
+            # A held policy climb or heading for a different destination must
+            # never be mixed into the commander's movement.
+            for op in ("heading", "yaw_rate", "climb", "power", "brake"):
+                action.pop(op, None)
+            if math.dist(xy(robot), goal) <= robot["radius"] and "cross" not in nav:
                 # Brake on arrival, then hand movement back to the policy.
                 action.update(move=[0., 0.], brake=True)
                 del goals[key]
+                self.sentry_motion.pop(key, None)
             else:
-                move = navigate(robot, goal, self.match.arena)
-                # Let physics steer along the new route, including reverse on two wheels.
-                # A policy heading or spin for the previous objective would fight the turn.
-                action.pop("heading", None)
-                action.pop("yaw_rate", None)
-                # Cap the wheel-leg approach speed to avoid overshooting tight ramp turns.
-                factor = max(1., 2. * math.hypot(*move))
-                action.update(move=[v / factor for v in move], brake=False)
-                if getattr(move, "heading", None) is not None:
-                    action["heading"] = move.heading
+                action.update(drive(robot, goal, arena, nav, self.match.time), brake=False)
+                action["move"] = list(action["move"])
             routed[team][slot] = action
         return routed
 
@@ -906,11 +942,14 @@ class Battle:
 
     def queue_referee(self, command):
         value = validate_referee(command, [robot["id"] for robot in self.match.robots])
-        if self.match.status == "finished":
-            raise ValueError("The match has ended")
-        if len(self.pending_referee) >= 16:
-            raise ValueError("Too many pending referee decisions")
-        self.pending_referee.append(value)
+        with self.referee_lock:
+            if self.closed or self.match.status == "finished":
+                raise ValueError("The match has ended")
+            if len(self.pending_referee) >= 16:
+                raise ValueError("Too many pending referee decisions")
+            self.pending_referee.append(value)
+            self.referee_log.append({"command": value, "tick": None, "events": []})
+            return len(self.referee_log)
 
     def observation(self, team, slots):
         observation = self.match.observation(team, slots)
@@ -1047,7 +1086,10 @@ class Battle:
         self.held_commands = commands
         # A pilot overrides the strategy for their own robot only, every tick, so the
         # policy's held actions keep driving the rest of the team.
-        manual = self._manual_commands()
+        sampled = {}
+        manual = self._manual_commands(sampled)
+        for (team, slot), order in self.flight_orders.items():
+            manual.setdefault(team, {})[slot] = order
         for team, slot in self.idle_slots:
             manual.setdefault(team, {})[slot] = {"move": [0., 0.], "fire": False, "brake": True}
         if manual:
@@ -1056,12 +1098,12 @@ class Battle:
             commands = self._navigate_sentries(commands)
         if self.navigation is not None:
             commands = self.navigation.route(commands, self.match.robots, manual, self.match.tick, self.match.teams)
-        if self.driver_slot and self.match.tick == 0 and self.driver_profile is not None:
-            team, slot = self.driver_slot
-            commands[team][slot] = {**commands[team].get(slot, {}), "profile": self.driver_profile}
-        if self.pending_referee:
-            commands = {**commands, "referee": self.pending_referee}
-            self.pending_referee = []
+        # HTTP writers run while the simulation thread is outside the room lock.
+        with self.referee_lock:
+            rulings, self.pending_referee = self.pending_referee, []
+            if rulings:
+                first_ruling = len(self.referee_log) - len(rulings)
+                commands = {**commands, "referee": rulings}
         # Never store these requests in held_commands, even on a lagged policy tick.
         if self.command_seat:
             self._opposing_darts()
@@ -1075,11 +1117,27 @@ class Battle:
         if self.driver_slot and self.match.tick == 0:
             # Replay the same contact and chassis model without changing old recordings.
             commands = {**commands, "player_drive": True}
-            if self.jump_pilot:
-                commands["jump_pilot"] = self.jump_pilot
+            self.apply_driver_setup(commands)
         if self.countdown_actions and self.match.tick == 0:
             commands = {**commands, "countdown_actions": self.countdown_actions}
         frame = self.match.step(commands)
+        if sampled:
+            self.applied_inputs = {**self.applied_inputs, **{
+                key: {"sequence": seq, "tick": frame["tick"]} for key, seq in sampled.items()}}
+        if rulings:
+            # Keep acknowledgements separate from the replay command format.
+            with self.referee_lock:
+                for index, decision in enumerate(rulings, first_ruling):
+                    kind = decision["kind"]
+                    expected = {"red": "red_card", "yellow": "yellow_card",
+                                "coins": "referee_adjustment", "team_state": "referee_adjustment",
+                                "robot_state": "referee_adjustment"}.get(kind, kind)
+                    results = [e for e in frame["events"] if e["type"] == "referee_error" or (
+                        e["type"] == expected and
+                        (expected != "referee_adjustment" or e["command_index"] == index - first_ruling) and
+                        ("robot" not in decision or decision["robot"] == e.get("robot")) and
+                        ("team" not in decision or decision["team"] == e.get("team")))]
+                    self.referee_log[index] = dict(command=decision, tick=frame["tick"], events=results)
         if interventions:
             self.commander.settle(frame["events"])
         self.communication.update_referee(frame)
@@ -1123,8 +1181,8 @@ class Battle:
         with self.manual_lock:
             self.manual.clear()
             self.pending_orders.clear()
-            self._trigger_edge = None
-            self._jump_edge = None
+            self._trigger_edges.clear()
+            self._jump_edges.clear()
         self.pool.shutdown(wait=True, cancel_futures=True)
         if self.policies:
             with ThreadPoolExecutor(max_workers=12) as pool:

@@ -2,7 +2,9 @@ import * as THREE from 'three';
 
 export function applyArmorNumber(asset:THREE.Object3D,slot:string){
   const canvas=document.createElement('canvas');canvas.width=128;canvas.height=128;
-  const white=asset.userData.whiteArmorDigits===true, size=white ? .104 : .043;
+  const white=asset.userData.whiteArmorDigits===true,model=asset.getObjectByName('Chassis')?.userData.rm27;
+  const cadDigit=white&&(model==='balance'||model==='omni');
+  const size=cadDigit?.12:white?.104:.043;
   const ctx=canvas.getContext('2d')!;ctx.fillStyle=white?'#f6f4ec':'#15202a';
   if(asset.getObjectByName('Chassis')?.userData.rm27==='dogleg'){
     // The roster uses 7. Trace the outlined sentry and its separate plinth
@@ -10,11 +12,14 @@ export function applyArmorNumber(asset:THREE.Object3D,slot:string){
     ctx.lineWidth=6;ctx.strokeStyle=ctx.fillStyle;ctx.lineJoin='miter';
     ctx.stroke(new Path2D('M17 28 H32 L39 20 H52 V15 H75 V20 H86 L97 33 H111 V49 H87 L69 66 V78 H77 V84 H43 V78 H51 V66 L36 54 V49 H17 Z M39 94 H81 L94 111 H26 Z'));
   }else{
-    ctx.font=white?'italic bold 120px Arial':'bold 104px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(slot,64,68,118);
+    ctx.font=cadDigit?'bold 140px Arial':white?'italic bold 120px Arial':'bold 104px Arial';
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(slot,64,68,118);
   }
   const texture=new THREE.CanvasTexture(canvas),geometry=new THREE.PlaneGeometry(size,size).rotateX(-Math.PI/2);
   if(white)texture.colorSpace=THREE.SRGBColorSpace;
-  const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false});
+  // Each decal is one plane. Its two sides never overlap, so a second
+  // transparency pass only repeats the draw and the material switches.
+  const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,forceSinglePass:true,depthWrite:false});
   const labels:THREE.Mesh[]=[];
   asset.traverse(node=>{if(node.name.startsWith('ArmorNumber')&&!(node instanceof THREE.Mesh)){
     node.children.forEach(child=>{child.visible=false;});const label=new THREE.Mesh(geometry,material);node.add(label);labels.push(label);

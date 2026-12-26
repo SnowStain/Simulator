@@ -1,0 +1,185 @@
+/* The match board and cockpit share a 1920-wide reference grid. Keep the
+   scoreboard and map anchored to the edges even on wider displays. */
+.viewport.pilot-active .operator-board.bc-stage .bc-top{scale:1}
+.operator-board{font-variant-numeric:tabular-nums;text-shadow:0 2px 4px #000}
+.operator-board .bc-side{gap:0;top:13px}
+.operator-board .bc-side.red{right:calc(50% + 166px)}
+.operator-board .bc-side.blue{left:calc(50% + 166px)}
+.operator-board .bc-team-main{width:430px;gap:3px}
+.operator-board .bc-team-name{padding:0 18px;font-family:var(--num);font-style:italic;letter-spacing:1.4px}
+.viewport.pilot-active .operator-board .bc-team-name>span{font-size:28px;line-height:34px}
+.operator-board .bc-outpost{margin:22px 12px 0;gap:0;white-space:nowrap}
+.operator-board .bc-outpost>span{font-size:16px;padding:0 18px;background:#070e18c7;color:white}
+.operator-board .bc-outpost>b{font-size:19px;min-width:115px;line-height:24px}
+.operator-board .bc-tower{background:white}
+.operator-board .bc-basebar{height:36px;border:2px solid #ffffff9c;clip-path:polygon(0 0,100% 0,100% 100%,4% 100%)}
+.operator-board .blue .bc-basebar{clip-path:polygon(0 0,100% 0,96% 100%,0 100%)}
+.operator-board .bc-basebar>b{line-height:33px;font-size:22px}
+.operator-board .bc-basebar>.fill,.operator-board .bc-outpost>b.held-red{background:linear-gradient(#ffaaa1,#fa4737 34%,#d12017 80%,#ff7256)}
+.operator-board .blue .bc-basebar>.fill,.operator-board .bc-outpost>b.held-blue{background:linear-gradient(#aff9ff,#45caff 34%,#068bda 80%,#42cefa)}
+.operator-board .bc-team-sub{font-size:13px;gap:8px}
+.operator-board .bc-team-sub>span{background:#05111dc9;padding:0 5px}
+.operator-board :is(.bc-base-icon,.bc-basebar-hex,.bc-card-agent,.bc-card-buffs){display:none}
+.operator-board .bc-clock>small{font:700 14px/20px var(--num);border-bottom:1px solid #bed8e2}
+.operator-board .bc-clock-row{height:67px;background:linear-gradient(#0b1116ec,#06141af5 70%,#18363ee6);gap:24px;border-top:none;border-bottom:2px solid #c5e3e9}
+.operator-board .bc-clock-row strong{font-size:42px;min-width:102px;letter-spacing:2px;text-shadow:none}
+.operator-board .bc-wins{border-width:1px;font-size:30px;background:linear-gradient(#ffffff35,#010203 60%)}
+.operator-board .bc-coins{margin-top:32px;gap:3px;padding:3px 12px;background:linear-gradient(100deg,#520e19dd,#07111bea 45%,#07111bea 55%,#004569dd);clip-path:polygon(5% 0,95% 0,100% 50%,95% 100%,5% 100%,0 50%)}
+.operator-board .bc-coins>span{min-width:78px;text-align:center}
+.operator-board .bc-coins>span:last-child{font-size:17px}
+.viewport.pilot-active .operator-board.bc-stage .bc-cards{scale:1;top:107px;gap:6px}
+.operator-board .bc-cards.red{left:38px;right:auto}
+.operator-board .bc-cards.blue{right:38px;left:auto}
+.operator-board .bc-card{width:114px;height:86px}
+.operator-board .bc-card-art{background:none;border:none;inset:0 6px 26px;clip-path:none}
+.operator-board .bc-card-art img{width:108%;transform:translate(-50%,-51%)}
+.operator-board .bc-card-id{top:33px;height:23px;padding:0 9px;background:linear-gradient(90deg,#03060970,#06080ce8,#05090ba6);border:1px solid #b3c8d444;transform:skew(-16deg)}
+.operator-board .blue .bc-card-id{flex-direction:row-reverse}
+.operator-board .bc-card-id em{font-size:24px;font-style:normal;line-height:20px}
+.operator-board .bc-card-id>span{font-size:17px;line-height:22px;text-align:center;white-space:nowrap}
+.operator-board .bc-card-id>.bc-chev{flex:0 0 14px}
+.operator-board .bc-card-hp{top:57px;left:13px;right:13px;transform:skew(22deg)}
+.operator-board .bc-card-meta{top:66px;left:12px;right:12px;background:#030711ca;justify-content:space-evenly;align-items:center;font-size:15px;font-weight:bold}
+.operator-board .bc-card-meta.muted{display:none}
+.operator-board .bc-card.player .bc-card-id{border-color:#ffeb98;color:#ffeb98}
+.operator-board .bc-card.player .bc-card-meta{color:#ffeb98}
+.operator-board .bc-tickers{top:243px}
+.viewport.pilot-active .operator-board .bc-mini{width:400px;height:215px;bottom:94px;right:60px;border:1px solid #cfebf598;background:#09111cf2;box-shadow:0 1px 10px #0008}
+.operator-board .bc-minimap>[fill="#0d1218"]{fill:#071019}
+.operator-board .bc-minimap>[fill="#3a4350"]{fill:#172733;stroke:#657683}
+.operator-board .bc-minimap>[fill="#77818c"]{fill:#455561}
+.operator-board .mm-bot.sel circle{stroke:#ffde60;stroke-width:2}
+.operator-ground .operator-board .bc-killfeed{display:none}
+.viewport.operator-ground .operator-board.bc-stage .bc-notices{inset:0 auto auto 25px;width:466px;display:flex;flex-direction:column;align-items:start;top:300px}
+.operator-ground .operator-board .bc-toasts{zoom:.62;max-width:100%;justify-content:start}
+.operator-ground .operator-board .bc-banner{padding:6px 30px;font-size:24px}
+
+/* Ground instruments. The commander keeps independent optics and view controls. */
+.viewport.operator-ground :is(.pilot-reticle,.pilot-readout,.pilot-drive,.pilot-cap,.pilot-vitals,.operator-log,.operator-keys,.operator-input,.operator-task,.operator-rune,.operator-modes,.pilot-aim-mode,.terrain-modes,.pilot-status,.pilot-prompts){
+  position:absolute;z-index:9;pointer-events:none;zoom:var(--operator-scale);
+  font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #000,0 0 4px #031019;
+}
+.viewport.operator-ground :is(.pilot-reticle,.pilot-aim-mode,.pilot-readout,.pilot-status,.pilot-prompts,.pilot-drive,.operator-task){zoom:var(--instrument-scale)}
+.operator-ground kbd{font-family:Bahnschrift,system-ui,sans-serif}
+.operator-ground :is(.operator-rune,.pilot-aim-mode,.pilot-drive,.operator-keys) kbd{
+  display:inline-grid;place-items:center;width:36px;height:36px;line-height:1;color:#fff;
+  background:linear-gradient(#71808aaf,#0c151bd9 42%,#142027ca);border:1px solid #e1f7ff99;border-radius:4px;box-shadow:0 1px 3px #0007;font-size:21px;font-weight:bold
+}
+.operator-ground .pilot-reticle{width:1120px;height:500px}
+.operator-ground .pilot-readout{left:72.6%;top:49%;transform:translate(-50%,-50%);justify-items:center;font-size:14px;font-weight:bold;gap:4px;color:white}
+.operator-ground .pilot-readout.scoped{top:61%}
+.operator-ground .pilot-readout :is(b,.pilot-ammo b){font:700 23px/1.2 Bahnschrift,system-ui}
+.operator-ground .pilot-readout :is(.pilot-ammo i,.pilot-ammo em){display:none}
+.operator-ground .pilot-readout:not(.scoped) .barrel-reading{display:none}
+.operator-ground .pilot-readout .pilot-ammo.reserve em{display:inline;font-size:13px}
+.operator-ground .pilot-readout strong,.operator-ground .pilot-readout small{font-size:14px}
+.operator-ground .pilot-aim-mode{left:50%;top:37%;transform:translate(-50%,-50%);background:none;gap:16px;color:#ff7d94;font-size:30px;letter-spacing:2px;font-weight:800;white-space:nowrap}
+.operator-ground .pilot-aim-mode.rune{color:#ffda86}
+.operator-ground .pilot-aim-mode em{position:absolute;top:100%;width:100%;text-align:center;font-size:16px;font-weight:bold}
+.operator-ground .pilot-status{top:calc(50% + 177px);width:600px}
+.operator-ground .pilot-status>div{font-size:15px}
+.operator-ground .pilot-prompts{bottom:234px;width:460px}
+.operator-critical{position:absolute;inset:0;z-index:2;pointer-events:none;background:radial-gradient(ellipse,transparent 46%,#a80c0c57)}
+.operator-rune{left:24px;top:195px;display:flex;gap:22px;align-items:center;font-size:17px;font-weight:bold;color:white}
+.terrain-modes{width:840px;top:20.6%;left:50%;transform:translateX(-50%);color:#4bffed;filter:drop-shadow(0 1px 1px #001318cc)}
+.operator-task{top:23%;left:50%;transform:translateX(-50%);background:linear-gradient(90deg,transparent,#03131ae6 12%,#03131ae6 88%,transparent);padding:12px 55px;white-space:nowrap;color:#f4faff;display:flex;gap:24px;align-items:center;font-size:19px;font-weight:600}
+.operator-task i{height:19px;width:1px;background:#b0d6df7d}
+.operator-task b{color:#54ffee;font-size:23px}
+.operator-task meter{width:190px;height:16px}
+.operator-task meter::-webkit-meter-bar{background:#2c4652;border:none}
+.operator-task meter::-webkit-meter-optimum-value{background:#57ffe9}
+.operator-task.stance span{padding:3px 10px;color:#c1cdd5}
+.operator-task.stance span b{display:inline-block;color:inherit;font-size:19px;min-width:55px}
+.operator-task.stance .current{color:#58ffee;box-shadow:inset 0 -3px currentColor}
+.operator-modes{top:min(31%,335px);right:42px;display:flex;flex-direction:column;color:#4bfff0;font-size:22px;font-weight:600;white-space:nowrap}
+.operator-modes strong{color:#ff727a;font:400 35px/1.1 Bahnschrift,system-ui;letter-spacing:2px}
+.operator-modes>div{display:grid;grid-template-columns:1fr 110px;align-items:center;gap:22px;height:39px}
+.operator-modes kbd{justify-self:end;font-weight:500;letter-spacing:1px}
+.operator-modes .on{color:#ffdc74}
+.operator-modes .on kbd:before{content:'▸ ';color:#ffdc74}
+.operator-keys{bottom:11px;left:50px;display:flex;gap:42px;font-size:16px;color:white}
+.operator-keys span{display:flex;gap:8px;align-items:center}
+.operator-ground .operator-keys kbd{width:24px;height:24px;font-size:16px}
+.operator-input{right:60px;bottom:14px;width:400px;display:grid;grid-template-columns:auto 1fr;gap:10px 12px;align-items:center;font-size:14px;font-weight:bold;color:#fff}
+.operator-input small{padding:2px 10px;border:1px solid #a9c1c788;background:#07121ac7;border-radius:3px;font-size:14px}
+.operator-log{bottom:255px;left:47px;width:427px;color:#f3fbff;font-size:15px;font-weight:600;white-space:nowrap}
+.operator-log section{position:relative;display:flex;flex-direction:column;justify-content:flex-start;gap:5px;padding:7px 9px;height:124px;background:#0c141d4f;border:1px solid #d3f6ff70;border-radius:4px;box-shadow:0 1px 5px #0004;line-height:23px}
+.operator-log section+section{margin-top:7px}
+.operator-log strong{position:absolute;top:-1px;right:100%;height:81px;width:33px;display:grid;place-items:center;writing-mode:vertical-lr;letter-spacing:6px;background:#041219b5;border:1px solid #b7e1e994;border-radius:6px 0 0 6px}
+.operator-log time{margin-right:8px;font-family:Bahnschrift,system-ui}
+.operator-log .own{color:#7dfff0}
+.operator-log .warn{color:#ffad88}
+
+/* Chassis, energy and local telemetry. */
+.operator-ground .pilot-drive{width:320px;height:140px;bottom:78px;background:#07101993;border:1px solid #c2e3ed80;border-radius:7px;box-shadow:0 1px 6px #0006;clip-path:none;justify-content:space-between;align-items:flex-end;padding:12px 20px}
+.operator-ground .pilot-drive>svg,.operator-ground .pilot-drive>kbd{position:absolute;left:50%;transform:translateX(-50%)}
+.operator-ground .pilot-drive>svg{top:9px;width:102px;height:102px}
+.operator-ground .pilot-drive>kbd{top:61px;width:44px;height:44px;font-size:26px}
+.operator-ground .pilot-drive>div{font-size:16px;color:white;font-weight:600;min-width:0;border:0;padding:0}
+.operator-ground .pilot-drive>div:last-child{text-align:right}
+.operator-ground .pilot-drive>div>span{font-size:12px;color:#c7d7de}
+.operator-ground .pilot-drive b{font-size:17px}
+.operator-ground .pilot-drive i{display:none}
+.operator-ground .pilot-drive .operator-supply{position:absolute;top:calc(100% + 13px);left:50%;transform:translateX(-50%);font-size:16px;font-weight:600}
+.operator-ground .pilot-cap{bottom:348px;right:60px;width:400px;height:88px;display:flex;justify-content:space-between;align-items:start;color:#eff;line-height:1.3;font-size:16px;font-weight:bold}
+.operator-ground .pilot-cap i{position:absolute;inset:29px -4px 0;background:#00131c99;border:4px solid #42fffb;box-shadow:0 1px 6px #0008}
+.operator-ground .pilot-cap i:after{content:'';position:absolute;top:18px;right:-10px;width:4px;height:15px;background:#42fffb}
+.operator-ground .pilot-cap em{display:block;height:100%;background:#a2ff15}
+.operator-ground .pilot-cap[data-level=mid] em{background:#ffcb42}
+.operator-ground .pilot-cap[data-level=low] em{background:#ff617d}
+.viewport.pilot-active.operator-ground .pilot-vitals{bottom:49px;left:34px;width:574px;gap:20px;color:#fff}
+.operator-ground .vitals-top{gap:0}
+.operator-ground .vitals-badge{width:134px;height:134px;padding:0;z-index:1}
+.operator-ground .vitals-level{z-index:2;width:37px;height:37px;font-size:12px;left:12px;top:-1px;border-width:1px}
+.operator-ground .vitals-exp{position:absolute;inset:0;width:auto;height:auto;border-radius:50%;background:conic-gradient(from 210deg,#ffe150 var(--xp),#b8c7cef0 var(--xp));box-shadow:0 1px 4px #0009}
+.operator-ground .vitals-exp>em{display:none}
+.operator-ground .vitals-face{margin:5px;width:124px;height:124px}
+.operator-ground .vitals-face-art{border:0;background:radial-gradient(circle at 40% 42%,#22272c,#030507 83%)}
+.operator-ground .vitals-slot{left:40px;bottom:-5px;width:41px;height:41px;font-size:21px}
+.operator-ground .vitals-bars{padding-bottom:0;margin-left:-21px;gap:8px}
+.operator-ground .vitals-tags{margin:0 84px 0 30px}
+.operator-ground .vitals-buffs{margin-left:0}
+.operator-ground .vitals-buffs .buff-chip>svg{width:21px;height:21px;padding:3px}
+.operator-ground .vitals-posture{font-size:14px}
+.operator-ground .vitals-hp{height:42px;clip-path:polygon(0 0,100% 0,94% 100%,0 100%)}
+.operator-ground .vitals-hp>span{font-size:21px}
+.operator-ground .vitals-disengage,.operator-ground .vitals-disengage small{font-size:15px;font-weight:bold;color:#ffdc73}
+.operator-ground .vitals-buffer-row{display:grid;grid-template-columns:264px auto;gap:4px 15px;margin-left:2px;line-height:12px;white-space:nowrap}
+.operator-ground .vitals-buffer-label{grid-column:2;grid-row:1}
+.operator-heat{display:none}
+.operator-ground .operator-heat{height:10px;position:relative;background:#0a2230;transform:skew(-25deg);margin-left:-7px;display:block;width:264px;box-shadow:0 1px 3px #0007}
+.operator-ground .operator-heat>span{position:absolute;left:calc(100% + 22px);transform:skew(25deg);top:-1px}
+.operator-ground .operator-heat>span,.operator-ground .vitals-buffer-label{font-size:12px;color:#ebfeff;font-weight:600}
+.operator-ground .vitals-buffer,.operator-ground .operator-heat>i{width:100%;height:10px;background:#0a2230;margin:0;transform:skew(-25deg);border-radius:0;box-shadow:0 1px 3px #0009}
+.operator-ground .vitals-buffer>i,.operator-ground .operator-heat>i{background:linear-gradient(white,#94e7ff)}
+.operator-ground .operator-heat>i{display:block;transform:none;box-shadow:none}
+.operator-ground .vitals-overload{font-size:13px}
+.operator-ground .vitals-modules{grid-template-columns:repeat(6,max-content);justify-content:space-between;padding:0 24px 0 18px}
+.operator-ground .vitals-module{font-size:17px;gap:10px}
+.operator-ground .vitals-module i{height:18px;margin-left:5px}
+.operator-ground .vitals-module.is-on i{background:#e1ff95;box-shadow:0 1px 4px #0007}
+.operator-ground .pilot-backdrop:has(+.pilot-ammo-board){background:#050a1347}
+.operator-ground .pilot-panel.pilot-ammo-board{width:min(648px,94vw);background:#101b23ed;border:1px solid #98bfcc9e;clip-path:none;border-radius:6px;box-shadow:0 8px 30px #0005}
+.operator-ground .pilot-ammo-slot{background:#020b134d;border-color:#86b1bf63}
+.operator-ground .pilot-ammo-caption,.operator-ground .pilot-ammo-meta{font-size:13px}
+.operator-ground .pilot-ammo-ratio{font-size:27px}
+.operator-ground .pilot-ammo-stepper button{padding:14px 0;font-size:16px}
+.operator-ground .pilot-ammo-stepper output{font-size:24px}
+
+/* Hangar instruments never cover the map, the wall or their modal controls. */
+.operator-air .command-station{--signal:#60ffeb}
+.operator-air .command-health{width:clamp(306px,24cqw,437px);border-left:3px solid var(--signal)}
+.operator-air .command-health>div{grid-template-columns:1.6em 2.4em 5.1em 1fr 4em 4.6em}
+.operator-air .command-health>div small:last-child{text-align:right;color:#bcf5f0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.command-shortcuts{position:absolute;bottom:13%;left:50%;transform:translateX(-50%);display:flex;gap:1.4cqw;white-space:nowrap;pointer-events:none;font-size:clamp(11px,.85cqw,16px);text-shadow:0 1px 4px #000,0 0 4px #031019}
+.command-shortcuts kbd{margin-right:7px;color:var(--signal);background:#06151fcf}
+@container(max-width:1100px){
+  .command-shortcuts{bottom:18%;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .operator-air .command-health{width:264px;font-size:10px}
+}
+@container(max-width:770px){
+  .command-shortcuts{display:none}
+  .operator-air .command-health{width:228px}
+  .operator-air .command-health>div{grid-template-columns:1.6em 2.4em 5.1em 4em 4.6em}
+  .operator-air .command-health i{display:none}
+}

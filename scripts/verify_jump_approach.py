@@ -29,10 +29,12 @@ TRIALS = [
     ("first-late", ("high", 8.96), None),
     ("second-early", ("high", 8.45), ("high", 9.40)),
     ("second-late", ("high", 8.45), ("high", 9.83)),
-    ("both", ("high", 8.45), ("high", 9.50)),
+    # After a high first jump the 305 needs the extra run-up on both decks.
+    # Compare the two strengths at exactly the same second press.
+    ("both", ("high", 8.45), ("high", 9.55)),
     ("quick-first", ("quick", 8.70), None),
     ("space-z", ("quick", 8.70), ("high", 9.50)),
-    ("quick-second", ("high", 8.45), ("quick", 9.50)),
+    ("quick-second", ("high", 8.45), ("quick", 9.55)),
 ]
 
 
@@ -137,10 +139,12 @@ def main():
     try:
         trials = {}
         for name, first, second in TRIALS:
-            if measured and name in ("both", "quick-second"):
-                # The CAD tread changes where the full-strength first jump stops.
-                # Wait for 0.318 m/s of run-up before the second press.
-                second = second[0], 9.55
+            if not measured and name == "second-late":
+                # The taller legacy lip stops the chassis before x=9.83.
+                # Trigger at front contact so this trial still attempts a jump.
+                rim = next(t for t in match.arena["terrain"] if t["id"] == "central_red_rim")
+                robot = next(r for r in match.robots if r["id"] == "red-4")
+                second = second[0], rim["x"] - robot["chassis_size_m"][0] / 2
             trials[name] = exercise(match, opts, name, first, second)
         result = dict(dt=DT, start=START, engine_hash=match.snapshot()["engine_hash"], trials=trials)
     finally:

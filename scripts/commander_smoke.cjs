@@ -77,7 +77,8 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
    await snap('seat');
    await press('开始比赛');
    await page.locator('.cer-skip').waitFor();
-   await page.waitForFunction(()=>!!window.arenaDebug?.camera);
+   // The station has its own top camera until the first rendered lineup frame.
+   await page.waitForFunction(()=>window.arenaDebug?.camera?.up.y===1);
    assert.deepEqual(await page.evaluate(()=>window.arenaDebug.camera.up.toArray()),[0,1,0],
      'The lineup camera must be upright after loading the command station');
    const station=()=>page.evaluate(()=>{
@@ -123,9 +124,12 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
      await veil.waitFor();
      await checkLock(true);
      assert.deepEqual(await veil.boundingBox(),await page.locator('#viewport').boundingBox());
-     for(const selector of ['.bc-clock','.bc-minimap','.pilot-reticle','.pilot-readout','.command-health','.command-controls']){
+     for(const selector of ['.bc-clock','.bc-minimap','.pilot-reticle','.pilot-readout','.command-health','.command-toggle']){
        assert.ok(await page.locator(selector).isVisible(),selector);
      }
+     // No usable channels in this fixture. N must leave us on the live gimbal.
+     await key('n');await gimbal.waitFor();await checkLock(true);
+     assert.equal(await page.locator('.command-grid').count(),0);
      await key('m');await page.locator('.command-map').waitFor();await checkLock(false);
      assert.equal(await veil.count(),0);
      await key('m');await gimbal.waitFor();await checkLock(true);
@@ -136,27 +140,149 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
      await page.getByRole('button',{name:'确认买活'}).waitFor();
      await snap('revive');
      await key('j');await checkLock(true);
-     await key('i');await checkLock(false);
+     await key('i');await checkLock(true);
      await page.getByRole('dialog',{name:'飞镖目标'}).waitFor();
-     await page.getByRole('button',{name:'关闭飞镖面板'}).click();await checkLock(true);
+     await key('i');await checkLock(true);
      await key('m');await checkLock(false);
      await key('j');await key('i');await key('i');await checkLock(false);
      await key('m');await checkLock(true);
-     console.log('M/J/I release and return lock OK');
+     console.log('M and J restore lock, I keeps gimbal lock OK');
      await key('p');await press('退出驾驶');await press('确认结束比赛');
      assert.deepEqual(errors,[]);
      console.log('Gimbal and buyback UI OK');
      return;
    }
+   if(process.argv.includes('--deck')){
+     const crew=()=>frame.robots.find(r=>r.team==='red'&&r.role==='aerial').drones;
+     assert.ok(crew().every(d=>d.state==='docked'&&d.lift_drop_m>.107));
+     await key('h');
+     await page.locator('.command-channel').filter({hasText:'机库甲板'}).waitFor();
+     await page.waitForTimeout(600);
+     await snap('hangar');
+     await key('Tab');
+     const menu=page.getByRole('dialog',{name:'指挥菜单'});
+     await menu.getByRole('button',{name:'2 号机'}).click();
+     assert.deepEqual(await order(()=>key('2')),{drone_order:{index:2,mode:'scout'}});
+     await key('Tab');
+     await page.waitForFunction(()=>{
+       const pad=window.arenaScene.getObjectByName('robot:red-6').getObjectByName('DroneBay_1');
+       return pad.position.y>.12&&pad.position.y<.193;
+     });
+     await snap('raising');
+     await page.waitForFunction(()=>window.arenaScene.getObjectByName('robot:red-6').getObjectByName('DroneBay_1').position.y>=.19599);
+     await snap('ready');
+     await page.locator('.command-health>div').nth(1).locator('span').filter({hasText:/^起飞 [1-3]s$/}).waitFor();
+     await page.waitForTimeout(450);await snap('launch');
+     await page.waitForTimeout(1050);await snap('depart');
+     assert.equal(crew()[1].state,'flying');
+     assert.ok(crew().every(d=>d.index===2||d.state==='docked'&&d.lift_drop_m>.107));
+     await key('Tab');
+     await menu.getByRole('button',{name:'4 号机'}).click();
+     assert.deepEqual(await order(()=>key('3')),{drone_order:{index:4,mode:'intercept'}});
+     await menu.getByRole('button',{name:'4 号机'}).filter({hasText:'反导'}).waitFor();
+     await snap('independent');
+     await menu.getByRole('button',{name:'2 号机'}).click();
+     assert.deepEqual(await order(()=>key('1')),{drone_order:{index:2,mode:'attack'}});
+     await menu.getByRole('button',{name:'2 号机'}).filter({hasText:'进攻'}).waitFor();
+     assert.equal(crew()[3].assignment,'intercept');
+     await menu.locator('.command-recall:enabled').waitFor();
+     assert.deepEqual(await order(()=>key('4')),{drone_order:{index:2,mode:'dock'}});
+     await key('Tab');
+     await page.locator('.command-health>div').nth(1).filter({hasText:'返航'}).waitFor();
+     await page.waitForFunction(()=>window.arenaScene.getObjectByName('robot:red-6').getObjectByName('DroneBay_1').position.y<.185);
+     await snap('lowering');
+     await page.waitForFunction(()=>window.arenaScene.getObjectByName('robot:red-6').getObjectByName('DroneBay_1').position.y<.08801);
+     assert.equal(crew()[1].state,'docked');
+     if(crew()[3].state==='docked')await page.locator('.command-health>div').nth(3).locator('span').filter({hasText:/^起飞 [1-3]s$/}).waitFor();
+     assert.equal(crew()[3].state,'flying');
+     await key('p');await press('退出驾驶');await press('确认结束比赛');
+     assert.deepEqual(errors,[]);
+     console.log('Independent lifts, launch, split tasks, retask and recall OK');
+     return;
+   }
+   if(process.argv.includes('--gimbal')){
+     const locked=()=>page.evaluate(()=>document.pointerLockElement===document.querySelector('.command-station'));
+     const heading=()=>page.locator('.command-gimbal .pilot-heatring g').getAttribute('transform');
+     await snap('clean');
+     await page.mouse.click(720,450);
+     await page.waitForFunction(()=>!!document.pointerLockElement);
+     await page.mouse.move(800,458);
+     await page.waitForTimeout(250);
+     const angle=await heading();
+     for(const [n,name] of ['外场侧','防守侧','进攻侧'].entries()){
+       await page.mouse.wheel(0,120);
+       await page.locator('.command-channel').filter({hasText:name}).waitFor();
+       await page.waitForTimeout(180);
+       await snap('view-'+[2,3,1][n]);
+     }
+     assert.equal(await heading(),angle);
+     for(const direction of ['e','q']){
+       const views=['进攻侧','外场侧','防守侧','四分屏'];
+       for(let n=1;n<=4;n++){
+         await key(direction);
+         const name=views[(direction==='e'?n:4-n)%4];
+         if(name==='四分屏')await page.locator('.command-grid').waitFor();
+         else await page.locator('.command-channel').filter({hasText:name}).waitFor();
+         assert.ok(await locked(),direction+' lost pointer lock on '+name);
+       }
+       assert.equal(await heading(),angle);
+     }
+     await key('n');await page.locator('.command-grid').waitFor();
+     await page.waitForFunction(()=>!document.pointerLockElement);
+     await key('n');await page.locator('.command-gimbal').waitFor();
+     await page.waitForFunction(()=>!!document.pointerLockElement);
+     await page.mouse.down({button:'right'});await page.mouse.up({button:'right'});
+     const drawer=page.getByRole('dialog',{name:'指挥菜单'});
+     await drawer.waitFor();
+     assert.ok(await locked());
+     await snap('orders');
+     await page.mouse.wheel(0,120);
+     await drawer.locator('.is-current').filter({hasText:'侦察'}).waitFor();
+     assert.deepEqual(await order(async()=>{await page.mouse.down();await page.mouse.up();}),{drone_mode:'scout'});
+     await drawer.waitFor({state:'hidden'});
+     await key('i');
+     const dart=page.getByRole('dialog',{name:'飞镖目标'});
+     await dart.waitFor();
+     await key('2');
+     await dart.getByRole('button',{name:'基地固定',pressed:true}).waitFor();
+     await dart.locator('.is-current').filter({hasText:'基地固定'}).waitFor();
+     await snap('aim');
+     assert.ok(await locked());
+     await page.locator('.command-open:enabled').waitFor({timeout:100000});
+     await key('i');await dart.waitFor({state:'hidden'});
+     assert.deepEqual(await order(()=>key('l')),{dart_open:'fixed'});
+     await page.locator('.command-ordnance.armed').waitFor();
+     await snap('armed');
+     assert.deepEqual(await order(()=>key('l')),{dart_fire:true});
+     await page.locator('.command-rounds span').filter({hasText:'3 枚'}).waitFor();
+     assert.ok(await locked());
+     assert.equal(await heading(),angle);
+     await key('p');await press('退出驾驶');await press('确认结束比赛');
+     assert.deepEqual(errors,[]);
+     console.log('Locked gimbal menu, fleet change, target, gate and launch OK');
+     return;
+   }
    const air=frame.robots.find(r=>r.team==='red'&&r.role==='aerial');
    console.log(air.drones.map(d=>[d.index,d.state]));
    assert.equal(air.drones.length,4);
-   assert.ok(air.drones.some(d=>d.state==='flying'));
+   assert.ok(air.drones.every(d=>d.state==='docked'));
+   await key('Tab');
+   assert.deepEqual(await order(()=>key('1')),{drone_mode:'attack'});
+   await page.locator('.command-health>div').first().locator('span').filter({hasText:/^起飞 [1-3]s$/}).waitFor();
    await page.getByRole('region',{name:'机库二轴云台'}).waitFor();
    assert.equal(await page.locator('.command-health>div').count(),4);
    assert.ok(await page.locator('.bc-clock').first().isVisible());
+   assert.equal(await page.locator('.command-health>div').filter({hasText:'排队中'}).count(),3);
    await snap('default');
    await key('n');await page.locator('.command-grid').waitFor();
+   await page.waitForFunction(()=>document.querySelectorAll('.command-grid>div:not(.offline)').length===4);
+   await page.waitForTimeout(600);
+   for(const [selector,control] of [['.command-grid>div:nth-child(2)>b','.command-view-title'],
+       ['.command-grid>div:nth-child(2)>small','.command-ordnance'],
+       ['.command-grid>div:nth-child(3)>b','.command-toggle']]){
+     const a=await page.locator(selector).boundingBox(),b=await page.locator(control).boundingBox();
+     assert.ok(a&&b&&(a.x+a.width<=b.x||a.x>=b.x+b.width||a.y>=b.y+b.height||a.y+a.height<=b.y));
+   }
    await snap('wall');
    await key('n');await page.locator('.command-gimbal').waitFor();
    const canvas=await page.locator('#viewport canvas').first().elementHandle();
@@ -167,9 +293,10 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
    }
    await page.locator('.command-gimbal').waitFor();
    const mode=async (label,value)=>{
+     await key('Tab');
      const button=page.getByRole('button',{name:label,exact:true});
      assert.deepEqual(await order(()=>button.click()),{drone_mode:value});
-     await page.getByRole('button',{name:label,exact:true,pressed:true}).waitFor();
+     await page.locator('.command-health header em').filter({hasText:label}).waitFor();
    };
    await mode('侦察','scout');
    await mode('进攻','attack');
@@ -205,7 +332,7 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
    await dart.getByRole('button',{name:'基地固定',exact:true}).click();
    assert.ok(await dart.evaluate(el=>el.clientHeight>=el.scrollHeight-1));
    await snap('dart');
-   await page.locator('.command-controls>button:enabled').filter({hasText:'开舱'}).waitFor({timeout:100000});
+   await page.locator('.command-open:enabled').waitFor({timeout:100000});
    // The enemy can launch first. Observe the four-second alert from the
    // start of the opening cycle, even while we wait for our own gate.
    const intercepted=page.getByText('无人机已拦截飞镖').waitFor({timeout:60000}).then(()=>true,()=>false);
@@ -224,16 +351,16 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
    assert.deepEqual(await order(()=>page.locator('.command-fire').click()),{dart_fire:true});
    await page.waitForFunction(()=>window.arenaDiagnostics().tick>820);
 
-   // A fleet already on its mandatory landing approach cannot intercept.
-   // Require a real hit in that case and the referee + UI intercept otherwise.
+   // A swept contact is possible even on approach. Check the actual
+   // referee decision and the HUD, independent of the selected mission.
    console.log('First incoming dart',firstApproach,firstOutcome?.type);
    assert.equal(firstApproach.length,4);
-   if(firstApproach.every(phase=>['return','align','descend','charge'].includes(phase))){
+   if(!firstOutcome.drone){
      assert.equal(firstOutcome.type,'dart_hit');
      await page.getByText('无人机已拦截飞镖').waitFor({state:'hidden'});
    }else{
      assert.equal(firstOutcome.type,'dart_miss');
-     assert.ok(firstOutcome.drone);
+     assert.equal(typeof firstOutcome.disabled,'boolean');
      assert.ok(await intercepted,'No intercept alert seen');
      await snap('intercept');
    }

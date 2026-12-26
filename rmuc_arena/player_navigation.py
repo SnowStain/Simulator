@@ -118,10 +118,10 @@ class PlayerNavigation:
         return True
 
     def _dock(self, bot, action, manual, team_state, tick):
-        """Align 2711 with the real rack. Only the engine can select a unit."""
+        """Align the player heavies with the real rack. Only the engine can select a unit."""
         team = bot["team"]
         units = team_state.get("resource_units")
-        if (not units or bot["model_slot"] != 2711 or bot["weak"]
+        if (not units or bot["model_slot"] not in (2711, 2712) or bot["weak"]
                 or team + "_resource" not in bot["last_raw_zones"]
                 or action.get("rescue") or action.get("assembly")
                 or "arm" in action or "arm2" in action):
@@ -213,7 +213,9 @@ class PlayerNavigation:
                 allies.extend(foes)
             adjusted = self._avoid(bot, move, magnitude, allies, (tick-stamp)*DT)
             if adjusted is not None:
-                routed[team][slot] = {**action, "move": adjusted}
+                # Yield in line under a low roof. Turning onto a tangent
+                # would drive the folded chassis into the tunnel wall.
+                routed[team][slot] = {**action, "move": [0., 0.] if action.get("transform") else adjusted}
         return routed
 
     def _avoid(self, bot, move, magnitude, nearby, age):
@@ -253,6 +255,12 @@ class PlayerNavigation:
             return first
 
         if speed and (impact := contact(bot["vx"], bot["vy"])) and impact[4]-impact[3] <= stop:
+            # Contact discs can overlap when two rectangular hulls touch.
+            # After braking to a crawl, allow a separating order instead of
+            # repeatedly cancelling it because of residual wheel motion.
+            if (speed <= brake*DT and impact[4] < impact[3]
+                    and ux*impact[1]+uy*impact[2] < 0 and contact(ux*target, uy*target) is None):
+                return None
             return [0., 0.]
         impact = contact(ux*target, uy*target)
         if impact is None:

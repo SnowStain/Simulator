@@ -97,6 +97,10 @@ export function chassisLighting(asset:THREE.Object3D){
 
 export function cloneForTeam(scene:THREE.Object3D,team?:TeamId){
   const clone=scene.clone(true);
+  // The dogleg camera bridge now travels in the pitch batch. Preserve the
+  // two original sub-threshold casters' policy after merging their bounds.
+  const compactHead=clone.getObjectByName('Chassis')?.userData.rm27==='dogleg'
+    ?clone.getObjectByName('GunPitch_CAD'):null;
   // One tinted clone per source material, shared by every mesh that used it: a team swap used to
   // hand each mesh its own material, which multiplied state changes, defeated batching and made the
   // renderer sort the whole field one draw at a time.
@@ -114,7 +118,7 @@ export function cloneForTeam(scene:THREE.Object3D,team?:TeamId){
     // cast one doubled the shadow pass for shadows nobody can see from a broadcast camera.
     if(!o.geometry.boundingSphere)o.geometry.computeBoundingSphere();
     const radius=o.geometry.boundingSphere?.radius??0;
-    o.castShadow=radius===0||radius>=SHADOW_CASTER_RADIUS;
+    o.castShadow=o.parent!==compactHead&&(radius===0||radius>=SHADOW_CASTER_RADIUS);
     o.receiveShadow=true;
     const list=Array.isArray(o.material)?o.material as THREE.Material[]:[o.material as THREE.Material];
     const shared=list.map(m=>tint(m,o.geometry));

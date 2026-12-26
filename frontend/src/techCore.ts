@@ -22,7 +22,45 @@ const tick=(degrees:number)=>clamp(Math.round(degrees/5)+18,0,36);
 const interpolate=(a:number|undefined,b:number|undefined,t:number)=>lerp(a??0,b??0,t);
 const v=()=>new THREE.Vector3();
 
-function lightControl(rig:ReturnType<typeof coreGeometry>) {
+// Draw all of a head's local light spill in one pass. The opaque diffusers
+// still occlude correctly when the gripper or another head crosses the dial.
+type LampRig=Pick<ReturnType<typeof coreGeometry>,'head'|'lamps'|'mark'>;
+function halo(rig:LampRig){
+  const positions:number[]=[],sizes:number[]=[];
+  const {strip,ends}=rig.lamps;
+  const p=strip.geometry.getAttribute('position');
+  const box=new THREE.Box3(),point=v();
+  let start=0;
+  for(const end of ends){
+    box.makeEmpty();
+    for(let j=start;j<end;j++)box.expandByPoint(point.fromBufferAttribute(p,j));
+    box.getCenter(point);
+    positions.push(box.max.x+.001,point.y,point.z);sizes.push(.069);
+    start=end;
+  }
+  for(const sign of [-1,1])for(let i=-2;i<=2;i++){
+    positions.push(.044,-.047+i*.027,sign*.0995);sizes.push(.104);
+  }
+  const g=new THREE.BufferGeometry(),colors=new THREE.Float32BufferAttribute(new Float32Array(positions.length),3);
+  g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  g.setAttribute('diameter',new THREE.Float32BufferAttribute(sizes,1));
+  g.setAttribute('color',colors);
+  const mat=new THREE.PointsMaterial({transparent:true,vertexColors:true,depthWrite:false,
+    blending:THREE.AdditiveBlending,toneMapped:false});
+  mat.onBeforeCompile=shader=>{
+    shader.vertexShader='attribute float diameter;\n'+shader.vertexShader.replace('#include <logdepthbuf_vertex>',
+      'gl_PointSize *= diameter * projectionMatrix[1][1];\n#include <logdepthbuf_vertex>');
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',
+      'diffuseColor.a *= .42 * pow(max(0.,1.-length(2.*gl_PointCoord-1.)),3.);\n#include <opaque_fragment>');
+  };
+  const points=new THREE.Points(g,mat);points.raycast=()=>{};rig.head.add(points);
+  return {paint(i:number,color:THREE.Color){
+    const on=color!==dark;
+    colors.setXYZ(i,on?color.r:0,on?color.g:0,on?color.b:0);colors.needsUpdate=true;
+  },dispose(){points.removeFromParent();g.dispose();mat.dispose();}};
+}
+export function lightControl(rig:LampRig) {
+  const spill=halo(rig);
   const {strip,windows,ends}=rig.lamps;
   const dial=strip.geometry.getAttribute('color'),sides=windows.geometry.getAttribute('color');
   const mark=rig.mark.geometry.getAttribute('color');
@@ -33,15 +71,21 @@ function lightControl(rig:ReturnType<typeof coreGeometry>) {
     attr.needsUpdate=true;
   };
   // Table 5-13. Use the simulation clock, including in paused games and replay seeks.
-  return (team:TeamId,a:Assembly,c:Progress,time:number,rotation:number) => {
+  function update(team:TeamId,a:Pick<Assembly,'stage'|'repeat_cooldown_s'>,c:Progress,time:number,rotation:number) {
     const color=tint[team], slow=time%1<.5, fast=(time*3)%1<.5;
     const ready=a.stage==='inserting', moving=a.stage==='moving'||a.stage==='unloading';
-    const recovery=(a.stage==='complete' && a.repeat_cooldown_s>0)||(ready&&c.confirmed);
-    const seated=c.inserted>=.1, lifted=(c.lifted??0)>=.1, flipped=(c.flipped??0)>=90;
-    const locked=c.step_times?.[3]!=null,turning=ready&&flipped&&(rotation!==0||locked);
+    // A confirmed side of a pair stays green until the referee starts recovery.
+    const recovery=a.stage==='complete'&&a.repeat_cooldown_s>0;
+    const seated=c.step_times?.[0]!=null||c.inserted>=.1-1e-8;
+    const lifted=c.step_times?.[1]!=null||(c.lifted??0)>=.1-1e-8,flipped=(c.flipped??0)>=90-1e-8;
+    // As in nextCoreStep, Q is already active at its starting angle of zero.
+    const locked=c.step_times?.[3]!=null,turning=ready&&flipped;
     const lamp=(high:boolean)=> (recovery?fast:!ready||flipped||(high?fast:slow)) ? color : dark;
     const side=lamp(lifted),pin=lamp(seated);
-    if(side!==sideColor){paint(sides,side);sideColor=side;}
+    if(side!==sideColor){
+      paint(sides,side);sideColor=side;
+      for(let i=37;i<47;i++)spill.paint(i,side);
+    }
     if(pin!==markColor){paint(mark,pin);markColor=pin;}
     const sweep=Math.floor(time*26)%37, target=tick(c.target_rotation), current=tick(rotation);
     for(let i=0;i<37;i++) {
@@ -54,10 +98,12 @@ function lightControl(rig:ReturnType<typeof coreGeometry>) {
       } else if(ready&&slow)light=white;
       if(colors[i]!==light) {
         colors[i]=light;
+        spill.paint(i,light);
         paint(dial,light,i===0?0:ends[i-1],ends[i]);
       }
     }
-  };
+  }
+  return {update,dispose:spill.dispose};
 }
 
 // Two-link inverse kinematics with the shoulder on the pedestal, and a wrist
@@ -235,7 +281,7 @@ export function createTechCore(owner:TeamId) {
     const retained=success?(elapsed<2.7||falling):a.core_units>0;
     unit.visible=retained && c.inserted>0 && (!borrowed||!!a.second);
     poseMount(owner,frames[owner],borrowed);
-    lamps(borrowed&&returning&&travel===0?owner:team,a,c,time,angle);
+    lamps.update(borrowed&&returning&&travel===0?owner:team,a,c,time,angle);
   }
-  return {...rig,update};
+  return {...rig,update,dispose(){lamps.dispose();rig.dispose();}};
 }

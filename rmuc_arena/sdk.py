@@ -1,4 +1,4 @@
-"""Public strategy API; this is the only arena code mounted in a policy sandbox.
+"""Public strategy API for the policy sandbox.
 
 Implement act(observation, state) -> (actions, new_state).
 Actions are keyed by robot slot, e.g. {"1": action(...)}. In independent modes
@@ -263,7 +263,8 @@ def _aim_target(robot,target):
                 height=target.get('armor_side_center_z_m',height)
                 if target.get('armor_side_hit_center_m'):
                     distance_,height=target['armor_side_hit_center_m']
-            offset=_rotate(q,(nx*distance_,ny*distance_,height))
+            centers=target.get('armor_hit_centers_m')
+            offset=_rotate(q,centers[face] if centers else (nx*distance_,ny*distance_,height))
             point=(target['x']+offset[0],target['y']+offset[1],target.get('z',0)+offset[2])
             normal=_rotate(q,(nx*math.cos(math.pi/12),ny*math.cos(math.pi/12),math.sin(math.pi/12)))
             difference=(robot['x']-point[0],robot['y']-point[1],robot.get('z',0)+robot.get('muzzle_height_m',.45)-point[2])
@@ -588,15 +589,14 @@ def _nav_inside(x,y,edges):
     return inside
 
 
-def _prepare_chapter4(arena,team,folded=True):
+def _prepare_chapter4(arena,team,folded=True,*,waypoints=None,margin=.36):
     # Roofs are overhead and do not block the route, except that in 2027 only a folded robot
     # fits under the 250-260 mm tunnel roofs; others route around the tunnels.
     under=folded or arena.get('season')!='2027'
-    key=(arena['layout_revision'],team,under)
+    key=(arena['layout_revision'],team,under,margin)
     if (arena.get('field_geometry') or {}).get('player_terrain'):
         key+=('player_terrain',)
-    if key in _NAV_GRAPHS:return _NAV_GRAPHS[key]
-    margin=.36
+    if waypoints is None and key in _NAV_GRAPHS:return _NAV_GRAPHS[key]
     walls=[w for w in arena['obstacles'] if 'roof' not in w.get('id','') or (not under and '_tunnel_roof' in w['id'])]
     # The highway no-go area behind a fly slope is entered only by flying the ramp (R58).
     walls += [w for w in arena['forbidden'] if w['kind'] in ('base','pad','highway','dart_station') or w.get('owner') not in (None,team)]
@@ -715,9 +715,9 @@ def _prepare_chapter4(arena,team,folded=True):
             if abs(z-centre)>.13:return False
             centre=z
         return True
-    nodes=[tuple(p) for p in arena['navigation']['nodes']]
+    nodes=[tuple(p) for p in (arena['navigation']['nodes'] if waypoints is None else waypoints)]
     # Only short wall-end detours are needed in addition to the public ramp nodes.
-    for cx,cy,hw,hh,c,s in boxes:
+    for cx,cy,hw,hh,c,s in (boxes if waypoints is None else ()):
         if hw>2:continue
         for x in (-hw-.04,hw+.04):
             for y in (-hh-.04,hh+.04):
@@ -729,7 +729,7 @@ def _prepare_chapter4(arena,team,folded=True):
             if math.dist(a,nodes[j])<7 and clear(a,nodes[j]):
                 d=math.dist(a,nodes[j]);edges[i].append((j,d));edges[j].append((i,d))
     value=(nodes,edges,clear,inside)
-    _NAV_GRAPHS[key]=value
+    if waypoints is None:_NAV_GRAPHS[key]=value
     return value
 
 

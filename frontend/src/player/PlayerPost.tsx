@@ -8,7 +8,7 @@ import type {Frame,MatchEvent,RenderFeed,ServerState} from '../types';
 import {robotImage} from '../thumbnails';
 import {clipView,completedMatch,loadHighlights} from './postMatch';
 import {applySkins} from '../customModels';
-import {DOGLEG} from './formation';
+import {applyPlayerModels} from './formation';
 
 type Phase='victory'|'results'|'highlight'|'mvp'|null;
 
@@ -51,7 +51,7 @@ export function usePlayerPost(live:ServerState|undefined,ending:boolean,events:M
       if(signal.aborted)return;
       for(const frames of parts)for(const f of frames){
         applySkins(f,metadata);
-        if(frame.season==='2027')for(const r of f.robots)if(r.model_slot===2771)r.model_asset=DOGLEG;
+        applyPlayerModels(f);
       }
       setWindows(parts);
     }).catch(()=>{if(!signal.aborted)setWindows(null);});

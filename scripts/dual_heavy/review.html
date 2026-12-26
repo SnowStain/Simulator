@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>华农26双臂魔改 · ARTINX-Soul</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1c242f;background:#edf0f3;font:14px "Microsoft YaHei UI",sans-serif;--mint:#c0f450;--line:#c9d0d5;--muted:#5e6876}
+button,input{font:inherit;cursor:pointer;color:inherit;accent-color:#3f5d0e}button{border:0;background:transparent;padding:0}
+button:hover{color:#497210}button:focus-visible{outline:2px solid #62841b}button:disabled{opacity:.5}
+section{height:100svh;display:grid;grid-template-rows:auto 1fr auto;padding:0 3vw;max-width:2200px;margin:auto}
+header,nav,footer,.flex,.rail{display:flex;align-items:center}header{gap:18px;padding:21px 0 17px;border-bottom:1px solid var(--line)}
+mark{background:#1c242f;color:#fff;padding:7px 12px;letter-spacing:1px;font:bold 16px Arial;transform:skew(-10deg)}
+mark b{color:var(--mint)}h1{font-weight:800;font-size:21px;letter-spacing:1px;margin:0}small,.mono,time{font:12px Consolas,monospace;letter-spacing:.4px}
+small{color:var(--muted)}.push{margin-left:auto}header button,.views button,#speed{padding:7px 12px;border:1px solid #cbd1d7;border-radius:6px;background:#f9fafbc7}
+button[aria-pressed=true],#play{background:#1c242f;color:white;border-color:#1c242f}
+main{position:relative;min-height:0}canvas{display:block;touch-action:none}#stage{position:absolute;inset:0;overflow:hidden}
+#info,.views,#reference,#stats{position:absolute}#info{left:0;top:5%;pointer-events:none}#info .mono{letter-spacing:2px;color:#617144}
+h2{font-size:clamp(22px,2.15vw,36px);margin:10px 0 4px;letter-spacing:1px}p{margin:0;color:var(--muted);line-height:1.8}
+#reference{right:0;top:5%;width:min(19vw,264px);text-align:left}#reference img{width:100%;border-radius:7px;display:block;margin-bottom:7px}
+#reference span{font-size:12px}#reference[hidden],#stats[hidden],[hidden]{display:none!important}
+#stats{right:0;bottom:64px;background:#fffE;white-space:pre;padding:14px 20px;border:1px solid var(--line);border-radius:8px;line-height:1.7}
+.views{bottom:18px;right:0;display:flex;gap:6px}.views button{font-size:12px}
+nav{border-top:1px solid var(--line);gap:12px;padding:15px 0}
+nav button{flex:1;display:flex;gap:12px;align-items:center;font-weight:bold;padding:13px 15px;text-align:left;border-radius:7px;background:#e2e6ea}
+nav button[aria-pressed=true] span{color:var(--mint)}
+nav small{margin-left:auto;color:inherit;opacity:.77}
+footer{gap:18px;padding:0 0 20px}
+#play{width:40px;height:40px;border-radius:50%;font:bold 17px Arial;color:var(--mint)}
+.rail{position:relative;flex:1;margin:0 8px}input{flex:1;min-width:0;width:100%;height:5px;margin:0;accent-color:#172734}
+#steps{display:flex;gap:6px;position:absolute;left:0;bottom:18px}
+#steps button{padding:6px 10px;background:#fafbfcdf;border:1px solid #ced5da;font-size:12px;border-radius:6px}#steps button:hover{background:var(--mint)}
+dialog{width:min(1000px,94vw);color:inherit;background:#f4f6f8;border:none;padding:22px;border-radius:10px}dialog::backdrop{background:#071320a8}
+#photo{width:100%;max-height:68svh;object-fit:contain;display:block;margin:14px auto}dialog .flex{justify-content:space-between}dialog button{padding:8px 12px;background:#e0e5ea;border-radius:5px}
+#load{position:absolute;inset:47% 0 auto;text-align:center}
+@media(max-width:900px){nav small,header small,nav span,#hint{display:none}nav button{font-size:13px;justify-content:center;padding:10px 0}h1{font-size:16px}
+header{gap:8px}header button{padding:6px;font-size:12px}#info p{max-width:46vw;font-size:12px}#stats{font-size:11px;padding:8px}#reference{width:25vw}}
+@media(max-width:610px){header mark,#info .mono,#reference small{display:none}nav{gap:4px}nav button{font-size:11px}#info{top:2%}#reference{top:2%;width:32vw}#reference span{font-size:10px}
+#info h2{font-size:20px}#steps{bottom:52px;gap:3px}#steps button,.views button{padding:5px 7px;font-size:11px}.views{bottom:12px}#stats{bottom:92px}footer{gap:6px}#speed{padding:5px}header{padding:12px 0}}
+body.clean section{display:block;padding:0}body.clean main{height:100vh}body.clean main>:not(#stage),body.clean header,body.clean aside{display:none!important}
+#clock{margin-top:14px;font-size:13px;font-weight:650;color:#086c74;line-height:1.7;white-space:pre-line;font-variant-numeric:tabular-nums}
+@media(max-width:610px){#clock{font-size:10px;margin-top:6px}}
+</style>
+<section>
+<header><mark>ARTINX <b>/</b> SOUL</mark><h1>华农26双臂魔改</h1><small>SWERVE　/　7 + 7 DOF</small>
+<button class="push" id="refs">原片快照</button><button id="bones" aria-pressed="false">显示关节</button><button id="save">保存视图</button></header>
+<main>
+<div id="stage"></div><div id="load">正在加载运动模型…</div>
+<div id="info"><div class="mono" id="source"></div><h2 id="phase"></h2><p id="desc"></p><div id="clock" hidden></div></div>
+<button id="reference"><img id="thumb" alt="查看对应的视频帧"><span id="caption"></span></button>
+<div id="stats" class="mono" hidden></div>
+<div id="steps"></div>
+<div class="views"><button>斜前</button><button>正面</button><button>侧面</button><button>俯视</button></div>
+</main>
+<aside><nav></nav><footer><button id="play" aria-label="播放">▶</button><time id="time"></time><div class="rail"><input type="range" id="seek" aria-label="动作时间" min="0" step=".001" value="0"></div>
+<button id="speed">1.0×</button><small id="hint">拖动旋转　滚轮缩放　空格播放</small></footer></aside>
+</section>
+<dialog><div class="flex"><strong>原片快照　/　华南农业大学工程机器人</strong><button id="close">关闭 ×</button></div><img id="photo" alt="原片快照"><div class="flex"><button id="prev">上一帧</button><span id="ptext"></span><button id="next">下一帧</button></div></dialog>
+<script>const modelData='__MODEL__',stills=__STILLS__,timing=__TIMING__;</script>
+<script>__JS__</script>
+</html>

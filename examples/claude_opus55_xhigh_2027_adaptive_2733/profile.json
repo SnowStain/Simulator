@@ -1,0 +1,14 @@
+{
+  "format": "rmuc-strategy-profile-v1",
+  "agent": {
+    "provider": "openai",
+    "model": "Codex"
+  },
+  "tactic": "balanced",
+  "tags": [
+    "mobility",
+    "outpost_rush"
+  ],
+  "display_name": "[2027] In_Cro_01 过洞步兵 · 侧翼夺点",
+  "description": "优先从隧道切入，沿中线收起云台，完全通过后展开。争夺敌方前哨控制点，在卡内换位，掩护队友向堡垒推进。开局在基地购弹。180 秒后控制敌方前哨时，由机动步兵攻占堡垒，另一台留在前哨。"
+}

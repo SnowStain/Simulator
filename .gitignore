@@ -35,3 +35,8 @@ site/public/media/
 frontend/public/assets/audio/*-custom.*
 # Local QA server data (match database, referee token)
 .tmp-qa/
+.cad-cache/
+*.pfx
+*.p12
+*.crt
+*.log

@@ -1,4 +1,4 @@
-import {useLayoutEffect,useMemo} from 'react';
+import {useLayoutEffect,useMemo,type MutableRefObject} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import * as THREE from 'three';
 import type {RenderFeed,Season} from './types';
@@ -10,20 +10,20 @@ import {terrainHeight} from './terrain';
 function hallReflections(gl:THREE.WebGLRenderer){
   const studio=new THREE.Scene(),panel=new THREE.PlaneGeometry();
   studio.background=new THREE.Color('#232735');
-  const overhead=new THREE.MeshBasicMaterial({color:new THREE.Color(10,9.7,9.5),toneMapped:false});
-  const side=new THREE.MeshBasicMaterial({color:new THREE.Color(6.6,7.3,11),toneMapped:false});
+  const overhead=new THREE.MeshBasicMaterial({color:new THREE.Color(14,13.8,13.6),toneMapped:false});
+  const side=new THREE.MeshBasicMaterial({color:new THREE.Color(12.6,13.5,16),toneMapped:false});
   const generator=new THREE.PMREMGenerator(gl);
   try{
     for(const sign of [-1,1]){
       for(const x of [-8,0,8]){
         const light=new THREE.Mesh(panel,overhead);
-        light.scale.set(5,.82,1);
+        light.scale.set(5.6,.86,1);
         light.position.set(x,9,sign*4);
         light.lookAt(0,0,0);
         studio.add(light);
       }
       const strip=new THREE.Mesh(panel,side);
-      strip.scale.set(21,.62,1);
+      strip.scale.set(22,.76,1);
       strip.position.set(0,2,sign*10);
       strip.lookAt(0,0,0);
       studio.add(strip);
@@ -60,7 +60,7 @@ export function fieldLighting(capacity:number){
         for(let k=0;k<2;k++){
           const wheel=wheels[2*pair+k];
           if(!wheel)continue;
-          wheel.getWorldPosition(centre);
+          centre.setFromMatrixPosition(wheel.matrixWorld);
           t.setComponent(2*k,centre.x-point.x);
           t.setComponent(2*k+1,centre.z-point.z);
         }
@@ -130,12 +130,12 @@ const bounce=/* glsl */`
     // vertical falloff. Reject the other side of walls and lower storeys.
     vec3 toLamp=vec3(-d.x,.23-d.y,-d.z);
     float facing=dot(normal,mat3(viewMatrix)*toLamp);
-    float energy=smoothstep(-.02,.18,facing)*exp2(-.72*r2-14.0*d.y*d.y);
+    float energy=smoothstep(-.02,.18,facing)*exp2(-1.32*r2-18.0*d.y*d.y);
     spill+=energy*(lamp.w>0.0?vec3(.36,.004,.001):vec3(.006,.018,.54));
   }
-  outgoingLight*=(1.0-.48*contact)*(1.0-.91*tread);
+  outgoingLight*=(1.0-.65*contact)*(1.0-.91*tread);
   // The tyre itself blocks the LED in its small contact patch.
-  outgoingLight+=spill*(.47+diffuseColor.rgb*1.6)*(1.0-.88*tread);
+  outgoingLight+=spill*(.21+diffuseColor.rgb*1.25)*(1.0-.88*tread);
 }
 `;
 
@@ -174,40 +174,55 @@ export function ArenaLighting({season}:{season:Season}){
 
 // One depth-tested sprite batch for the twin diffusers on each side plate.
 // Follow the actual posed mounts. Never re-light a disabled or hidden plate.
-export function ArmourHalos({lighting}:{lighting:ReturnType<typeof fieldLighting>}){
+export function ArmourHalos({lighting,feed}:{lighting:ReturnType<typeof fieldLighting>;feed:MutableRefObject<RenderFeed>}){
+  const {scene,camera}=useThree();
   const data=useMemo(()=>{
     const geo=new THREE.BufferGeometry(),n=lighting.capacity*4*2*3;
     const positions=new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage);
     const colors=new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position',positions);geo.setAttribute('color',colors);
-    return {geo,positions,colors,p:new THREE.Vector3(),v:new THREE.Vector3()};
+    return {geo,positions,colors,p:new THREE.Vector3(),v:new THREE.Vector3(),pending:false};
   },[lighting]);
   useLayoutEffect(()=>()=>data.geo.dispose(),[data]);
-  useFrame(({camera})=>{
-    const {geo,positions,colors,p,v}=data;
-    let n=0;
-    for(const plates of lighting.plates.values())for(const plate of plates){
-      const m=plate.material;
-      if(!(m instanceof THREE.MeshStandardMaterial)||!m.emissiveIntensity)continue;
-      let parent:THREE.Object3D|null=plate;
-      while(parent&&parent.visible)parent=parent.parent;
-      if(parent)continue;
-      plate.updateWorldMatrix(true,false);
-      p.setFromMatrixPosition(plate.matrixWorld);
-      v.subVectors(camera.position,p);
-      if(v.lengthSq()>144||v.dot(p.setFromMatrixColumn(plate.matrixWorld,0))<=0)continue;
-      const box=plate.geometry.boundingBox!;
-      const intensity=Math.min(1.75,m.emissiveIntensity*.72);
-      for(const sign of [-1,1])for(let k=-1;k<=1;k++){
-        if(n===positions.count)break;
-        p.set(box.max.x+.002,k*box.max.y*.63,sign*box.max.z*.94).applyMatrix4(plate.matrixWorld);
-        positions.setXYZ(n,p.x,p.y,p.z);
-        colors.setXYZ(n++,m.emissive.r*intensity,m.emissive.g*intensity,m.emissive.b*intensity);
+  // Three calls scene.onBeforeRender after posing the entire hierarchy, but
+  // before it uploads the point buffers. Reuse those matrices instead of
+  // walking every axle and lamp's parent chain again. All lenses share a tick.
+  useFrame(()=>{data.pending=true;},.4);
+  useLayoutEffect(()=>{
+    const previous=scene.onBeforeRender;
+    scene.onBeforeRender=function(...args){
+      previous.apply(this,args);
+      if(!data.pending)return;
+      data.pending=false;
+      lighting.update(feed.current);
+      updateHalos();
+    };
+    return ()=>{scene.onBeforeRender=previous;};
+    function updateHalos(){
+      const {geo,positions,colors,p,v}=data;
+      let n=0;
+      for(const plates of lighting.plates.values())for(const plate of plates){
+        const m=plate.material;
+        if(!(m instanceof THREE.MeshStandardMaterial)||!m.emissiveIntensity)continue;
+        let parent:THREE.Object3D|null=plate;
+        while(parent&&parent.visible)parent=parent.parent;
+        if(parent)continue;
+        p.setFromMatrixPosition(plate.matrixWorld);
+        v.subVectors(camera.position,p);
+        if(v.lengthSq()>144||v.dot(p.setFromMatrixColumn(plate.matrixWorld,0))<=0)continue;
+        const box=plate.geometry.boundingBox!;
+        const intensity=Math.min(1.75,m.emissiveIntensity*.72);
+        for(const sign of [-1,1])for(let k=-1;k<=1;k++){
+          if(n===positions.count)break;
+          p.set(box.max.x+.002,k*box.max.y*.63,sign*box.max.z*.94).applyMatrix4(plate.matrixWorld);
+          positions.setXYZ(n,p.x,p.y,p.z);
+          colors.setXYZ(n++,m.emissive.r**2*intensity,m.emissive.g**2*intensity,m.emissive.b**2*intensity);
+        }
       }
+      geo.setDrawRange(0,n);
+      if(n)positions.needsUpdate=colors.needsUpdate=true;
     }
-    geo.setDrawRange(0,n);
-    if(n)positions.needsUpdate=colors.needsUpdate=true;
-  },.4);
+  },[scene,camera,lighting,feed,data]);
   return <points geometry={data.geo} frustumCulled={false} raycast={()=>{}}>
     <pointsMaterial vertexColors transparent depthWrite={false} blending={THREE.AdditiveBlending}
       toneMapped={false} size={.14} onBeforeCompile={haloShader}/>
@@ -221,8 +236,8 @@ function haloShader(shader:THREE.WebGLProgramParametersWithUniforms){
     vec2 xy=gl_PointCoord*2.0-1.0;
     float r=length(xy);
     float glow=pow(max(1.0-r,0.0),3.0);
-    diffuseColor.a=glow*.33;
-    outgoingLight+=vec3(.72)*exp2(-85.0*r*r);
+    diffuseColor.a=glow*.46;
+    outgoingLight+=vec3(.80)*exp2(-46.0*r*r);
     #include <opaque_fragment>
   `);
 }

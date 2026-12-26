@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "referee_training_tests.rs"]
+mod referee_training_tests;
+
 fn n(v: &Value, key: &str) -> f64 {
     v[key].as_f64().unwrap_or(0.0)
 }
@@ -11,7 +15,8 @@ impl Engine {
             let r = &self.robots[i];
             if self.season == 2027 {
                 let r = &mut self.robots[i];
-                r.overspeed_locked = r.overspeed_permanent_lock || r.overspeed_lock_until > now + 1e-8;
+                r.overspeed_locked =
+                    r.overspeed_permanent_lock || r.overspeed_lock_until > now + 1e-8;
                 r.launcher_fault = false;
                 continue;
             }
@@ -103,7 +108,11 @@ impl Engine {
         let team = r.team.clone();
         let robot = r.id.clone();
         let hp = r.hp;
-        let victim_level = if r.role == "sentry" { 1 } else { r.level.max(1) };
+        let victim_level = if r.role == "sentry" {
+            1
+        } else {
+            r.level.max(1)
+        };
         let opponent = if team == "red" { "blue" } else { "red" };
         let t = self.teams.get_mut(opponent).unwrap();
         t.attack_damage += taken;
@@ -196,7 +205,8 @@ impl Engine {
                 let cutoff = &mut self.robots[j].power_cutoff_until;
                 *cutoff = cutoff.max(now + n(&rule, "sentry_chassis_off_s"));
             } else {
-                self.robots[j].fpv_blocked_until = self.robots[j].fpv_blocked_until.max(now) + duration;
+                self.robots[j].fpv_blocked_until =
+                    self.robots[j].fpv_blocked_until.max(now) + duration;
             }
             self.penalty_hp(
                 j,
@@ -214,56 +224,12 @@ impl Engine {
             self.red_card(i, "yellow_card_limit");
         }
     }
-    /// Trusted host commands have their own top-level channel. A contestant's
-    /// robot action dictionary cannot issue referee decisions.
+    /// Trusted host commands are separate from every contestant action dictionary.
     pub(super) fn process_referee_commands(&mut self, raw: Option<&Value>) {
-        let Some(raw) = raw else {
-            return;
-        };
-        let valid = |value: &Value| -> bool {
-            let Some(obj) = value.as_object() else {
-                return false;
-            };
-            if obj
-                .keys()
-                .any(|k| !["kind", "robot", "team", "reason"].contains(&k.as_str()))
-            {
-                return false;
-            }
-            if let Some(reason) = value.get("reason") {
-                if reason
-                    .as_str()
-                    .map(|s| s.chars().count() > 128)
-                    .unwrap_or(true)
-                {
-                    return false;
-                }
-            }
-            match value["kind"].as_str() {
-                Some("yellow" | "red") => {
-                    value.get("team").is_none()
-                        && value["robot"]
-                            .as_str()
-                            .map(|id| self.robots.iter().any(|r| r.id == id))
-                            .unwrap_or(false)
-                }
-                Some("yellow_both") => value.get("robot").is_none() && value.get("team").is_none(),
-                Some("locator_offline" | "locator_online") if self.season == 2027 => {
-                    value.get("team").is_none() && self.robots.iter().any(|r| r.role!="aerial" && value["robot"]==r.id)
-                }
-                Some("dart_red" | "dart_offline" | "radar_red" | "radar_offline" | "radar_online") if self.season == 2027 => {
-                    value.get("robot").is_none() && matches!(value["team"].as_str(), Some("red" | "blue"))
-                }
-                Some("forfeit") => {
-                    value.get("robot").is_none()
-                        && matches!(value["team"].as_str(), Some("red" | "blue"))
-                }
-                _ => false,
-            }
-        };
+        let Some(raw) = raw else { return };
         let Some(commands) = raw
             .as_array()
-            .filter(|c| c.len() <= 16 && c.iter().all(valid))
+            .filter(|items| (1..=16).contains(&items.len()))
         else {
             self.event(
                 "referee_error",
@@ -271,21 +237,210 @@ impl Engine {
             );
             return;
         };
-        for c in commands {
-            let reason = c["reason"].as_str().unwrap_or("referee_decision");
-            match c["kind"].as_str().unwrap() {
-                "yellow" | "red" => {
-                    let i = self
-                        .robots
-                        .iter()
-                        .position(|r| Some(r.id.as_str()) == c["robot"].as_str())
-                        .unwrap();
-                    if c["kind"] == "yellow" {
-                        self.yellow_card(i, reason);
-                    } else {
-                        self.red_card(i, reason);
+        let mut batch = Vec::with_capacity(commands.len());
+        for (index, c) in commands.iter().enumerate() {
+            match self.referee_decision(c, index + 1 == commands.len()) {
+                Ok(decision) => batch.push(decision),
+                Err(reason) => {
+                    self.event(
+                        "referee_error",
+                        json!({"reason":reason,"command_index":index}),
+                    );
+                    return;
+                }
+            }
+        }
+
+        // A card can change the next target's level (damage XP), HP ceiling or
+        // eligibility. Check the exact order using the normal card/XP code on
+        // disposable state. No physics, devices, radar resets or match finish
+        // during this pass. Ordinary matches and card-only ticks skip it.
+        if batch.iter().any(|d| d.edit.is_some()) {
+            let saved = (
+                self.robots.clone(),
+                self.teams.clone(),
+                self.assemblies.clone(),
+            );
+            let lengths = (self.events.len(), self.referee_recent_events.len());
+            let checked = self.apply_decisions(&batch, true);
+            (self.robots, self.teams, self.assemblies) = saved;
+            self.events.truncate(lengths.0);
+            self.referee_recent_events.truncate(lengths.1);
+            if let Err((index, reason)) = checked {
+                self.event(
+                    "referee_error",
+                    json!({"reason":reason,"command_index":index}),
+                );
+                return;
+            }
+        }
+        self.apply_decisions(&batch, false)
+            .expect("validated referee batch");
+    }
+
+    fn referee_decision<'a>(&self, c: &'a Value, last: bool) -> Result<Decision<'a>, &'static str> {
+        let invalid = "请检查裁判指令的目标和字段";
+        let obj = c.as_object().ok_or(invalid)?;
+        let kind = c["kind"].as_str().ok_or(invalid)?;
+        let reason = match c.get("reason") {
+            None => "referee_decision",
+            Some(v) => v
+                .as_str()
+                .filter(|s| s.chars().count() <= 128)
+                .ok_or(invalid)?,
+        };
+        let only = |fields: &[&str]| {
+            obj.keys()
+                .all(|k| k == "kind" || k == "reason" || fields.contains(&k.as_str()))
+        };
+        let mut d = Decision {
+            kind,
+            reason,
+            team: "",
+            robot: None,
+            edit: None,
+            fields: &c["values"],
+        };
+        let team = || {
+            c["team"]
+                .as_str()
+                .filter(|s| matches!(*s, "red" | "blue"))
+                .ok_or(invalid)
+        };
+        let target = || {
+            self.robots
+                .iter()
+                .position(|r| c["robot"] == r.id)
+                .ok_or("本局没有这台机器人")
+        };
+        let values = || {
+            c["values"]
+                .as_object()
+                .filter(|v| !v.is_empty() && v.values().all(|n| !n.is_null()))
+                .map(|_| c["values"].clone())
+                .ok_or(invalid)
+        };
+        match kind {
+            "yellow" | "red" if only(&["robot"]) => d.robot = Some(target()?),
+            "yellow_both" if only(&[]) => {}
+            "forfeit" if last && only(&["team"]) => d.team = team()?,
+            _ if self.season != 2027 => return Err(invalid),
+            "locator_offline" | "locator_online" | "robot_state" => {
+                let i = target()?;
+                if self.robots[i].role == "aerial" {
+                    return Err("请选择地面机器人");
+                }
+                d.robot = Some(i);
+                d.team = match self.robots[i].team.as_str() {
+                    "red" => "red",
+                    "blue" => "blue",
+                    _ => return Err(invalid),
+                };
+                if kind == "robot_state" && only(&["robot", "values"]) {
+                    let edit: RobotEdit = serde_json::from_value(values()?).map_err(|_| invalid)?;
+                    if edit.level.is_some() && edit.experience.is_some() {
+                        return Err("等级和经验请分开调整");
+                    }
+                    if (edit.level.is_some() || edit.experience.is_some())
+                        && self.robots[i].role != "infantry"
+                    {
+                        return Err("只有步兵可以调整等级和经验");
+                    }
+                    if edit.max_hp == Some(0)
+                        || edit.buffer_energy_j.is_some_and(|v| {
+                            f64::from(v) > n(&self.rules["power"], "buffer_capacity_j")
+                        })
+                        || [edit.power_cutoff_s, edit.fpv_blocked_s, edit.invulnerable_s]
+                            .into_iter()
+                            .flatten()
+                            .any(|v| f64::from(v) > n(&self.rules["match"], "duration_s"))
+                    {
+                        return Err("机器人状态超出可调范围");
+                    }
+                    d.edit = Some(Edit::Robot(edit));
+                } else if kind == "robot_state" || !only(&["robot"]) {
+                    return Err(invalid);
+                }
+            }
+            "dart_red" | "dart_offline" | "radar_red" | "radar_offline" | "radar_online"
+                if only(&["team"]) =>
+            {
+                d.team = team()?
+            }
+            "coins" if only(&["team", "set", "delta"]) => {
+                d.team = team()?;
+                d.edit = Some(match (c.get("set"), c.get("delta")) {
+                    (Some(v), None) => Edit::Balance(
+                        v.as_u64()
+                            .and_then(|n| u16::try_from(n).ok())
+                            .ok_or(invalid)?,
+                    ),
+                    (None, Some(v)) => Edit::Delta(
+                        v.as_i64()
+                            .filter(|n| *n != 0 && n.unsigned_abs() <= u16::MAX as u64)
+                            .ok_or(invalid)?,
+                    ),
+                    _ => return Err(invalid),
+                });
+            }
+            "team_state" if only(&["team", "values"]) => {
+                d.team = team()?;
+                let edit: TeamEdit = serde_json::from_value(values()?).map_err(|_| invalid)?;
+                if edit
+                    .level_cap
+                    .is_some_and(|v| v == 0 || v as usize > self.thresholds().len())
+                    || edit.energy_units_left.is_some_and(|v| {
+                        f64::from(v) > n(&self.rules["assembly"], "units_per_resource_station")
+                    })
+                    || edit
+                        .fortress_ammo
+                        .is_some_and(|v| u32::from(v) > self.teams[d.team].fortress_capacity)
+                {
+                    return Err("请检查队伍等级上限、能量单元和堡垒弹量上限");
+                }
+                if let Some(units) = edit.energy_units_left {
+                    // A unit in transit cannot also appear at the station. A
+                    // later failed assembly can return all of its core units.
+                    let mut reserved = self.assemblies[d.team].core_units;
+                    for r in self.robots.iter().filter(|r| r.team == d.team) {
+                        if r.unit_pickup.is_some() {
+                            return Err("机械臂正在取放能量单元，请完成后再调库存");
+                        }
+                        reserved += r.units_on_board();
+                    }
+                    if units as usize + reserved as usize > resource_2027::seats(d.team).len() {
+                        return Err("站内、车载和核心内的能量单元总数超过容量");
                     }
                 }
+                d.edit = Some(Edit::Team(edit));
+            }
+            _ => return Err(invalid),
+        }
+        Ok(d)
+    }
+
+    fn apply_decisions(
+        &mut self,
+        batch: &[Decision],
+        preview: bool,
+    ) -> Result<(), (usize, &'static str)> {
+        for (index, d) in batch.iter().enumerate() {
+            let Decision {
+                kind,
+                reason,
+                team,
+                robot,
+                ref edit,
+                ..
+            } = *d;
+            if let Some(edit) = edit {
+                self.adjust_training(d, edit, index, preview)
+                    .map_err(|reason| (index, reason))?;
+                continue;
+            }
+            match kind {
+                "yellow" => self.yellow_card(robot.unwrap(), reason),
+                "red" => self.red_card(robot.unwrap(), reason),
                 "yellow_both" => {
                     let now = self.time();
                     for i in 0..self.robots.len() {
@@ -296,25 +451,30 @@ impl Engine {
                     }
                     self.event("yellow_both", json!({"reason":reason}));
                 }
-                kind @ ("locator_offline" | "locator_online") => {
-                    let id=c["robot"].as_str().unwrap();
-                    if kind=="locator_offline" { self.locator_offline.insert(id.into()); }
-                    else { self.locator_offline.remove(id); }
-                    self.event(kind,json!({"robot":id,"reason":reason}));
+                _ if preview => {}
+                "locator_offline" | "locator_online" => {
+                    let id = self.robots[robot.unwrap()].id.clone();
+                    if kind == "locator_offline" {
+                        self.locator_offline.insert(id.clone());
+                    } else {
+                        self.locator_offline.remove(&id);
+                    }
+                    self.event(kind, json!({"robot":id,"reason":reason}));
                 }
-                kind @ ("dart_offline" | "dart_red") => {
-                    let team = c["team"].as_str().unwrap();
+                "dart_offline" | "dart_red" => {
                     self.disable_darts(team);
-                    self.event(kind,json!({"team":team,"reason":reason}));
+                    self.event(kind, json!({"team":team,"reason":reason}));
                 }
-                kind @ ("radar_red" | "radar_offline" | "radar_online") => {
-                    let team=c["team"].as_str().unwrap();
-                    let s=self.radar.get_mut(team).unwrap();
-                    if kind=="radar_red" { s.sent_off=true; } else { s.offline=kind=="radar_offline"; }
-                    self.event(kind,json!({"team":team,"reason":reason}));
+                "radar_red" | "radar_offline" | "radar_online" => {
+                    let s = self.radar.get_mut(team).unwrap();
+                    if kind == "radar_red" {
+                        s.sent_off = true;
+                    } else {
+                        s.offline = kind == "radar_offline";
+                    }
+                    self.event(kind, json!({"team":team,"reason":reason}));
                 }
                 "forfeit" => {
-                    let team = c["team"].as_str().unwrap();
                     let other = if team == "red" { "blue" } else { "red" };
                     let damage = self.bases[team].hp;
                     self.bases.get_mut(team).unwrap().hp = 0.0;
@@ -323,10 +483,294 @@ impl Engine {
                     t.score = t.attack_damage;
                     self.event("forfeit", json!({"team":team,"reason":reason}));
                     self.finish(Some(other.into()), "forfeit");
-                    break;
                 }
                 _ => unreachable!(),
             }
         }
+        Ok(())
     }
+
+    fn thresholds(&self) -> &[Value] {
+        self.rules["experience"]["thresholds"].as_array().unwrap()
+    }
+
+    fn adjust_training(
+        &mut self,
+        d: &Decision,
+        edit: &Edit,
+        index: usize,
+        preview: bool,
+    ) -> Result<(), &'static str> {
+        let team = d.team;
+        let before = (!preview).then(|| self.training_snapshot(d, edit));
+        match edit {
+            Edit::Balance(value) => self.teams.get_mut(team).unwrap().resources = f64::from(*value),
+            Edit::Delta(delta) => {
+                let t = self.teams.get_mut(team).unwrap();
+                let balance = t.resources + *delta as f64;
+                if !(0.0..=f64::from(u16::MAX)).contains(&balance) {
+                    return Err("调整后金币余额须在 0 至 65535 之间");
+                }
+                t.resources = balance;
+            }
+            Edit::Team(v) => {
+                let t = self.teams.get_mut(team).unwrap();
+                if let Some(units) = v.energy_units_left {
+                    t.energy_units_left = Some(units.into());
+                    if !preview {
+                        // Match resource_snapshot and seat_for even on tick 0,
+                        // before advance() sets player_field. Keep existing
+                        // holes and use fixture order for newly vacant seats.
+                        let seats = resource_2027::seats(team);
+                        let missing = seats.len() - units as usize;
+                        let taken = self.collected.entry(team.into()).or_default();
+                        taken.truncate(missing);
+                        for seat in seats {
+                            if taken.len() == missing {
+                                break;
+                            }
+                            if !taken.contains(&seat.instance) {
+                                taken.push(seat.instance);
+                            }
+                        }
+                    }
+                }
+                if let Some(ammo) = v.fortress_ammo {
+                    t.fortress_ammo = ammo.into();
+                }
+                if let Some(cap) = v.level_cap {
+                    t.level_cap = cap.into();
+                    let ceiling = self.thresholds()[cap as usize - 1].as_f64().unwrap();
+                    for i in 0..self.robots.len() {
+                        let r = &self.robots[i];
+                        if r.team == team && r.role == "infantry" && r.experience > ceiling {
+                            self.set_infantry_xp(i, ceiling);
+                        }
+                    }
+                }
+            }
+            Edit::Robot(v) => self.adjust_ground_robot(d.robot.unwrap(), v, preview)?,
+        }
+        if let Some(mut before) = before {
+            // Keep even no-op requests auditable, without repeating the entire
+            // robot state for each field in the host's rolling decision log.
+            let mut after = self.training_snapshot(d, edit);
+            before.as_object_mut().unwrap().retain(|key, old| {
+                key == "resources" || d.fields.get(key).is_some() || *old != after[key]
+            });
+            after
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| before.get(key).is_some());
+            let mut data = json!({"kind":d.kind, "command_index":index, "team":team, "reason":d.reason,
+                "before":before, "after":after});
+            if let Some(i) = d.robot {
+                data["robot"] = json!(self.robots[i].id);
+            }
+            self.event("referee_adjustment", data);
+        }
+        Ok(())
+    }
+
+    // Training sets absolute XP. Never award damage XP or consume rune bonus XP.
+    fn set_infantry_xp(&mut self, i: usize, xp: f64) {
+        let level = self
+            .thresholds()
+            .iter()
+            .take_while(|v| v.as_f64().unwrap() <= xp)
+            .count() as u32;
+        let r = &mut self.robots[i];
+        r.experience = xp;
+        if r.level != level {
+            r.level = level;
+            self.apply_performance_2027(i, true);
+        }
+    }
+
+    fn adjust_ground_robot(
+        &mut self,
+        i: usize,
+        v: &RobotEdit,
+        preview: bool,
+    ) -> Result<(), &'static str> {
+        let r = &self.robots[i];
+        if r.red_card {
+            return Err("机器人已被罚下，无法调整状态或复活");
+        }
+        let cap = self.teams[&r.team].level_cap as usize;
+        if let Some(level) = v.level {
+            if level == 0 || level as usize > cap {
+                return Err("等级须在 1 级和当前队伍等级上限之间");
+            }
+            self.set_infantry_xp(i, self.thresholds()[level as usize - 1].as_f64().unwrap());
+        } else if let Some(xp) = v.experience {
+            if f64::from(xp) > self.thresholds()[cap - 1].as_f64().unwrap() {
+                return Err("经验超出当前队伍等级上限");
+            }
+            self.set_infantry_xp(i, xp.into());
+        }
+
+        // Apply explicit overrides after level-derived stats. A later natural
+        // level/assembly stage change again uses the normal performance table.
+        let r = &mut self.robots[i];
+        if let Some(max_hp) = v.max_hp {
+            r.max_hp = max_hp.into();
+            r.hp = r.hp.min(r.max_hp);
+        }
+        if v.hp.is_some_and(|hp| f64::from(hp) > r.max_hp) {
+            return Err("当前血量超过血量上限");
+        }
+        let alive = v.hp.map_or(r.alive, |hp| hp > 0);
+        if !alive
+            && (v.weak.is_some()
+                || v.heat.is_some()
+                || v.buffer_energy_j.is_some()
+                || v.invulnerable_s.is_some())
+        {
+            return Err("请在机器人存活时调整热量、缓冲能量、虚弱或无敌状态");
+        }
+        if let Some(hp) = v.hp {
+            // Only HP/alive affect subsequent validation and card XP. The real
+            // transition also resets radar streaks and pending recovery state.
+            if preview {
+                r.alive = alive;
+            } else if r.alive && !alive {
+                r.hp = 0.0;
+                r.weak = false;
+                r.invulnerable_until = 0.0;
+                r.invulnerable = false;
+                r.shield = 0.0;
+                r.overheated = r.heat_permanent_lock;
+                self.ground_death_2027(i);
+                if self.robots[i].role == "heavy" {
+                    self.heavy_down(i);
+                }
+            } else if !r.alive && alive {
+                self.respawn_2027(i, false);
+            }
+            self.robots[i].hp = hp.into();
+        }
+        let now = self.time();
+        let r = &mut self.robots[i];
+        if let Some(ammo) = v.ammo {
+            r.ammo = ammo.into();
+        }
+        if let Some(max_heat) = v.max_heat {
+            r.max_heat = max_heat.into();
+        }
+        if let Some(rate) = v.cooling_rate {
+            r.cooling_rate = rate.into();
+        }
+        if let Some(heat) = v.heat {
+            r.heat = heat.into();
+        }
+        if v.heat.is_some() || v.max_heat.is_some() {
+            // §5.1.3 figure 5-1. A temporary lock releases only at zero.
+            let extra = if r.role == "heavy" {
+                "permanent_extra_42"
+            } else {
+                "permanent_extra_17"
+            };
+            r.heat_permanent_lock |= r.heat >= r.max_heat + n(&self.rules["heat"], extra);
+            r.overheated =
+                r.heat_permanent_lock || r.heat > r.max_heat || (r.overheated && r.heat > 0.0);
+        }
+        if let Some(energy) = v.buffer_energy_j {
+            r.buffer_energy_j = energy.into();
+        }
+        if let Some(weak) = v.weak {
+            r.weak = weak;
+            // A deliberate training toggle must survive base/supply contact.
+            // Death, respawn or an explicit release ends this override.
+            r.weak_until = weak.then_some(self.duration);
+        }
+        if let Some(seconds) = v.fpv_blocked_s {
+            r.fpv_blocked_until = now + f64::from(seconds);
+        }
+        if let Some(seconds) = v.power_cutoff_s {
+            r.power_cutoff_until = now + f64::from(seconds);
+        }
+        if let Some(seconds) = v.invulnerable_s {
+            r.invulnerable_until = now + f64::from(seconds);
+            self.robots[i].invulnerable = self.robot_invulnerable_2027(i);
+        }
+        Ok(())
+    }
+
+    // The audit event belongs to the local match frame and replay. It is not
+    // part of either team's referee telemetry. Values precede ordinary tick
+    // settlement (income, purchases, cooling, charging and card contact).
+    fn training_snapshot(&self, d: &Decision, edit: &Edit) -> Value {
+        let team = &self.teams[d.team];
+        match edit {
+            Edit::Balance(_) | Edit::Delta(_) => json!({"resources":team.resources}),
+            Edit::Team(v) => {
+                let mut snapshot = json!({"level_cap":team.level_cap, "energy_units_left":team.energy_units_left,
+                    "fortress_ammo":team.fortress_ammo, "fortress_capacity":team.fortress_capacity});
+                if v.level_cap.is_some() {
+                    snapshot["infantry"] = self.robots.iter().filter(|r| r.team == d.team && r.role == "infantry")
+                        .map(|r| json!({"robot":r.id,"level":r.level,"experience":r.experience,
+                            "hp":r.hp,"max_hp":r.max_hp,"max_heat":r.max_heat,"cooling_rate":r.cooling_rate,
+                            "power_limit":r.power_limit})).collect();
+                }
+                snapshot
+            }
+            Edit::Robot(_) => {
+                let r = &self.robots[d.robot.unwrap()];
+                let remaining = |until: f64| (until - self.time()).max(0.0);
+                json!({"hp":r.hp,"max_hp":r.max_hp,"alive":r.alive,"ammo":r.ammo,
+                    "level":r.level,"experience":r.experience,"power_limit":r.power_limit,
+                    "heat":r.heat,"max_heat":r.max_heat,"cooling_rate":r.cooling_rate,
+                    "overheated":r.overheated,"heat_permanent_lock":r.heat_permanent_lock,
+                    "buffer_energy_j":r.buffer_energy_j,"weak":r.weak,
+                    "fpv_blocked_s":remaining(r.fpv_blocked_until),
+                    "power_cutoff_s":remaining(r.power_cutoff_until),
+                    "invulnerable_s":remaining(r.invulnerable_until),
+                    "respawn_progress":r.respawn_progress,"respawn_required":r.respawn_required})
+            }
+        }
+    }
+}
+
+struct Decision<'a> {
+    kind: &'a str,
+    reason: &'a str,
+    team: &'a str,
+    robot: Option<usize>,
+    edit: Option<Edit>,
+    fields: &'a Value,
+}
+
+// u16 is a simulator editing limit. No serial protocol is parsed or emitted.
+enum Edit {
+    Balance(u16),
+    Delta(i64),
+    Team(TeamEdit),
+    Robot(RobotEdit),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TeamEdit {
+    level_cap: Option<u16>,
+    energy_units_left: Option<u16>,
+    fortress_ammo: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RobotEdit {
+    hp: Option<u16>,
+    max_hp: Option<u16>,
+    level: Option<u16>,
+    experience: Option<u16>,
+    ammo: Option<u16>,
+    heat: Option<u16>,
+    max_heat: Option<u16>,
+    cooling_rate: Option<u16>,
+    buffer_energy_j: Option<u16>,
+    weak: Option<bool>,
+    fpv_blocked_s: Option<u16>,
+    power_cutoff_s: Option<u16>,
+    invulnerable_s: Option<u16>,
 }

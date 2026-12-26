@@ -318,6 +318,9 @@ pub struct Robot {
     /// Present only on hardware with an independent lateral mounting datum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub armor_side_hit_center_m: Option<[f64; 2]>,
+    /// Independent face centres in body coordinates, in hit-test face order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armor_hit_centers_m: Option<[[f64; 3];4]>,
     pub armor_inset_m: f64,
     pub armor_mount_offset_m: f64,
     pub armor_hit_face_offset_m: f64,
@@ -1241,6 +1244,7 @@ impl Engine {
                     muzzle_reach_m: d["muzzle_reach_m"].as_f64().unwrap(),
                     armor_center_z_m: d["armor_center_z_m"].as_f64().unwrap(),
                     armor_side_center_z_m: d["armor_side_center_z_m"].as_f64(),
+                    armor_hit_centers_m: None,
                     armor_side_hit_center_m: d["armor_side_mount_m"].as_f64().map(|mount| {
                         let tilt = 15.0_f64.to_radians();
                         let offset = d["armor_hit_face_offset_m"].as_f64().unwrap_or(0.0);
@@ -1834,6 +1838,9 @@ impl Engine {
                 if let Some(center) = r.armor_side_hit_center_m {
                     v["armor_side_hit_center_m"] = json!(center);
                 }
+                if let Some(centers) = r.armor_hit_centers_m {
+                    v["armor_hit_centers_m"] = json!(centers);
+                }
                 if let Some(hip) = r.hip_angle {
                     v["hip_angle"] = json!(hip);
                     v["self_righting"] = json!(r.self_righting);
@@ -2057,18 +2064,21 @@ impl Engine {
         self.reason = Some(reason.into());
         self.event("finish", json!({"winner":self.winner,"reason":reason}));
     }
-    // Single-player countdown: the referee clock stays at zero, but a remote
+    // Player countdown: the referee clock stays at zero, but a remote
     // operator can actually actuate the chassis and gimbal before kickoff.
     // No match economy, attacks, AI or scoring during these physical ticks.
     pub fn countdown_drive(&mut self, commands: &Value) -> f64 {
+        self.countdown_distances(commands).into_values().fold(0.0, f64::max)
+    }
+
+    pub fn countdown_distances(&mut self, commands: &Value) -> BTreeMap<String, f64> {
         if self.tick != 0 || self.status == "finished"
-            || self.countdown_ticks >= (5.0 / DT) as usize { return 0.0; }
-        let mut owner = None;
-        let mut farthest = 0.0_f64;
+            || self.countdown_ticks >= (5.0 / DT) as usize { return BTreeMap::new(); }
+        let mut pilots = Vec::new();
         if self.countdown_ticks == 0 {
             let world = self.physics.as_mut().expect("physics initialized");
             world.enable_player_drive(&mut self.robots);
-            world.jump_pilot = commands["jump_pilot"].as_str().map(str::to_owned);
+            world.set_jump_pilots(commands);
             if self.season == 2027 { world.align_player_deck(&self.arena); }
         }
         let mut actions = Vec::with_capacity(self.robots.len());
@@ -2077,7 +2087,7 @@ impl Engine {
             let raw = &commands[&r.team][r.slot.to_string()];
             let idle = json!({"aim":r.aim,"pitch":r.pitch,"brake":true});
             if raw.is_object() {
-                owner = Some(i);
+                pilots.push((i, 0.0_f64));
                 if self.countdown_ticks == 0 {
                     if self.season == 2027 { self.select_profile_2027(i, raw); }
                     else { self.select_profile(i, raw); }
@@ -2089,18 +2099,18 @@ impl Engine {
         let world = self.physics.as_mut().expect("physics initialized");
         for k in 1..=6 {
             let now = (6 * self.countdown_ticks + k) as f64 * physics::PHYSICS_DT;
-            world.step(&self.arena, &mut self.robots, &actions, &goals, now);
-            if let Some(i) = owner {
-                let r = &self.robots[i];
+            world.step(&self.arena, &mut self.robots, &actions, &goals, now, &self.sim);
+            for (i, farthest) in &mut pilots {
+                let r = &self.robots[*i];
                 let base = &self.bases[&r.team];
-                farthest = farthest.max(dist(r.x, r.y, base.x, base.y));
+                *farthest = farthest.max(dist(r.x, r.y, base.x, base.y));
             }
         }
         world.take_impacts();
         world.take_arm_events();
         world.refresh_velocities(&mut self.robots);
         self.countdown_ticks += 1;
-        farthest
+        pilots.into_iter().map(|(i, d)| (self.robots[i].id.clone(), d)).collect()
     }
     pub fn step(&mut self, commands: &Value) -> Value {
         self.advance(commands);
@@ -2127,9 +2137,10 @@ impl Engine {
         if self.tick == 0 && commands["player_drive"] == true {
             let world = self.physics.as_mut().expect("physics initialized");
             world.enable_player_drive(&mut self.robots);
-            world.jump_pilot = commands["jump_pilot"].as_str().map(str::to_owned);
+            world.set_jump_pilots(commands);
             world.start_live_clock(&self.robots, self.countdown_ticks as f64 * DT);
         }
+        let rune_start = self.rune_angle;
         let mut actions = Vec::new();
         for i in 0..self.robots.len() {
             let r = &self.robots[i];
@@ -2192,10 +2203,13 @@ impl Engine {
         let mut world = self.physics.take().expect("physics initialized");
         world.update_base_covers(&self.bases);
         self.micro_dt = physics::PHYSICS_DT;
+        let turn = self.rune_angle - rune_start;
+        let shaft_step = turn.sin().atan2(turn.cos()) / 6.;
         for substep in 0..6 {
+            world.turn_rune(&self.arena, rune_start + shaft_step * (substep + 1) as f64);
             self.micro_time = (substep + 1) as f64 * physics::PHYSICS_DT;
             let now = self.time();
-            world.step(&self.arena, &mut self.robots, &actions, &goals, now);
+            world.step(&self.arena, &mut self.robots, &actions, &goals, now, &self.sim);
             self.physics = Some(world);
             if self.season == 2027 {
                 self.fire_2027(&actions);
@@ -2423,7 +2437,7 @@ impl Engine {
                         2 => self.structure_hit_2027(owner, false, p, x, y, z),
                         3 => self.structure_hit_2027(owner, true, p, x, y, z),
                         4 => self.rune_hit_2027(p, index, x, y, z),
-                        6 => self.drone_hit(index / 8, index % 8, p),
+                        6 => self.drone_hit(index / 8, index % 8, p, [x,y,z]),
                         _ => {}
                     }
                 } else if kind == 1 {

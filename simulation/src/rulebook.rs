@@ -239,9 +239,12 @@ impl Engine {
             h.update(include_bytes!("penalties.rs"));
             h.update(include_bytes!("structures.rs"));
             h.update(include_bytes!("pickup.rs"));
+            h.update(include_bytes!("assembly_grip.rs"));
             h.update(include_bytes!("season2027.rs"));
             h.update(include_bytes!("commander2027.rs"));
             h.update(include_bytes!("darts2027.rs"));
+            h.update(include_bytes!("drone2027.rs"));
+            h.update(include_bytes!("drone_dynamics.rs"));
             h.update(include_bytes!("adaptive_armor.rs"));
             h.update(include_bytes!("radar2027.rs"));
             h.update(include_bytes!("vision.rs"));
@@ -1578,14 +1581,22 @@ impl Engine {
                 if goal.mode == "stow" && ["moving", "inserting"].contains(&state.stage.as_str()) && self.raw_zone(i, "assembly", Some(&team)) {
                     let choice = state.selection(rpc, r.arm_count as u32);
                     let core = if r.arm_count < 2 { choice.min(1) as usize } else { 0 };
-                    if let Some((point, dir, roll)) = self.core_goal_2027(&team, core) {
+                    let target = |side| {
+                        let (point, mut dir, roll) = self.core_goal_2027(&team, side)?;
+                        if self.player_field && state.difficulty >= 3 && r.model_slot.unwrap_or(r.slot) == 2712 {
+                            let arm = &self.physics.as_ref().unwrap().design(i)[if side == 1 { "arm2" } else { "arm" }];
+                            dir = physics::assembly_grip::wrist_feed(r, arm, point, dir);
+                        }
+                        Some((point, dir, roll))
+                    };
+                    if let Some((point, dir, roll)) = target(core) {
                         goal.mode = "assembly".into();
                         goal.point = Some(point);
                         goal.dir = Some(dir);
                         goal.roll = roll;
                     }
                     if state.difficulty == 4 && r.arm_count == 2 {
-                        secondary_core = self.core_goal_2027(&team, 1);
+                        secondary_core = target(1);
                     }
                 }
             } else if goal.mode == "stow"

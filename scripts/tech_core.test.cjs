@@ -97,6 +97,49 @@ test('The green target requires the step 5 timestamp. Steady and flashing lamps 
   assert.ok(led.getY(index)>.9&&led.getX(index)<.2);
   rig.dispose();
 });
+test('Step 5 shows each target and white Q=0 immediately after the flip, including a zero target',()=>{
+  const rigs=['red','blue'].map(team=>createTechCore(team));
+  const head={...full,rotation:0,difficulty:4,core_units:2,step_times:[1,2,null,null,null]};
+  const second={...head,target_rotation:35};
+  for(const time of [30.1,30.7])for(const [k,r] of rigs.entries()){
+    r.update(state({...head,second},time),null,1);
+    const strip=r.lamps.strip.geometry.getAttribute('color');
+    const at=degrees=>r.lamps.ends[17+degrees/5];
+    assert.ok(strip.getX(at(0))>.9&&strip.getY(at(0))>.9);
+    const target=at(k?35:-70);
+    assert.ok(strip.getX(target)>.9&&strip.getY(target)<.2);
+    assert.ok(strip.getX(at(10))<.1);
+    r.update(state({...head,target_rotation:0,second:{...second,target_rotation:0}},time),null,1);
+    assert.ok(strip.getX(at(0))>.9&&strip.getY(at(0))<.2);
+  }
+  rigs.forEach(r=>r.dispose());
+});
+test('Either first confirmation stays green until joint recovery, then both heads flash at 3 Hz',()=>{
+  const rigs=['red','blue'].map(team=>createTechCore(team));
+  for(const lead of [0,1]){
+    const parts=[-25,35].map((q,i)=>({...full,rotation:q,target_rotation:q,confirmed:i===lead,
+      step_times:[1,2,null,3,i===lead?4:null]}));
+    const red={...parts[0],difficulty:4,core_units:2,second:parts[1]};
+    for(const [k,r] of rigs.entries()){
+      const strip=r.lamps.strip.geometry.getAttribute('color'),side=r.lamps.windows.geometry.getAttribute('color');
+      const target=r.lamps.ends[17+parts[k].target_rotation/5];
+      for(const t of [30.1,30.2,30.6,30.9]){
+        r.update(state(red,t),null,1);
+        assert.ok(strip.getX(target)<.2&&strip.getY(target)>.9&&strip.getX(0)<.1);
+        assert.ok(side.getX(0)>.9&&r.mark.geometry.getAttribute('color').getX(0)>.9);
+      }
+      for(let j=0;j<6;j++){
+        const dt=(j+.5)/6;
+        r.update(state({...red,stage:'complete',confirmed:true,second:{...red.second,confirmed:true},
+          repeat_cooldown_s:5-dt},30+dt),null,1);
+        assert.equal(strip.getY(target)>.9,j%2===0);
+        assert.equal(strip.getX(0)>.9,j%2===0);
+        assert.equal(side.getX(0)>.9,j%2===0);
+      }
+    }
+  }
+  rigs.forEach(r=>r.dispose());
+});
 test('No elbow branch flip or reach through the face as the normal approaches vertical',()=>{
   const rig=createTechCore('red'),vertical=[-.034,.112,.519,-20.23,1.05,-12.81];
   let last;

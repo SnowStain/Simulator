@@ -27,24 +27,43 @@ export function liveSnapshotFeed(current:RenderFeed,state:ServerState,events:Mat
     :(frame.dt??.05)*1000/speed;
   const previous=repeat?current.previous:prior&&frame.tick>prior.tick?prior:null;
   return {frame,previous,received:repeat?current.received:now,speed,paused,
-    events:repeat&&!events.length?current.events:events,generation,replay:false,pace};
+    events:repeat&&!events.length?current.events:events,generation,replay:false,pace,jitterMs:state.jitterMs};
 }
 
 // One subscription per mounted mode. A new connection must receive its own
 // static frame, even when both rooms happen to be idle with a null match id.
-export function subscribeSnapshots(path:string,accept:(state:ServerState)=>void,onConnection:(online:boolean)=>void):()=>void{
+export function subscribeSnapshots(path:string,accept:(state:ServerState)=>void,onConnection:(online:boolean)=>void,
+  subscription?:{hello:object;expired:()=>void}):()=>void{
   let socket:WebSocket|undefined,retry:number|undefined,disposed=false;
   const connect=()=>{
     const stream=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}${path}`);
     socket=stream;
     let cached:{match_id:string|null;frame:Partial<Frame>}|undefined;
-    let online=false;
+    let online=false,base:ServerState|undefined;
+    if(subscription)stream.onopen=()=>{if(!disposed)stream.send(JSON.stringify(subscription.hello));};
     stream.onmessage=event=>{
       if(disposed||stream!==socket)return;
       const message=JSON.parse(event.data);
       if(message.type==='static'){cached=message.state;return;}
       if(message.type!=='snapshot')return;
       const state:ServerState=message.state;
+      if(subscription){
+        state.wireChars=event.data.length;
+        if(message.input_ack)state.input_ack=message.input_ack;
+        if(state.base_revision!==undefined){
+          if(!base||base.revision!==state.base_revision||base.match_id!==state.match_id||
+              base.frame.robots.length!==state.frame.robots.length){stream.close();return;}
+          const robots=base.frame.robots.map((robot,i)=>{
+            const change=message.state.frame.robots[i];
+            return change.replace??{...robot,...change.patch};
+          });
+          state.metadata=base.metadata;
+          state.frame={...base.frame,...state.frame,robots};
+        }
+        // Keep a pristine wire baseline apart from local presentation overrides.
+        base={...state};
+        state.frame={...state.frame,robots:state.frame.robots.map(robot=>({...robot}))};
+      }
       if(!state.frame.arena){
         // A new match can start between the server's static and live reads.
         // Never render it against the previous map. Reconnect for the full pair.
@@ -52,11 +71,19 @@ export function subscribeSnapshots(path:string,accept:(state:ServerState)=>void,
         state.frame={...state.frame,...cached.frame};
       }
       accept(state);
+      if(subscription&&state.busy&&stream.readyState===WebSocket.OPEN){
+        stream.send(JSON.stringify({seen:state.revision}));
+      }
+      if(subscription&&!state.busy){
+        // A completed LAN session must not follow a new match into another lobby.
+        disposed=true;stream.close();return;
+      }
       if(!online){online=true;onConnection(true);}
     };
     stream.onerror=()=>stream.close();
-    stream.onclose=()=>{
+    stream.onclose=event=>{
       if(disposed||stream!==socket)return;
+      if(subscription&&event.code===1008){subscription.expired();return;}
       onConnection(false);
       retry=window.setTimeout(connect,1500);
     };

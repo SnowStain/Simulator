@@ -9,6 +9,7 @@
     "test:audio": "bun test ./scripts/audio.test.cjs",
     "test:js": "bun test ./scripts/*.test.cjs",
     "start": "uv run --locked python scripts/play_local.py --open",
+    "lan": "uv run --locked python scripts/play_lan.py",
     "setup": "bun install --frozen-lockfile && uv sync --locked && cargo build --locked --release --manifest-path simulation/Cargo.toml && bun run build"
   },
   "dependencies": {

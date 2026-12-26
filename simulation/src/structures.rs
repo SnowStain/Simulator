@@ -269,7 +269,12 @@ impl Engine {
                     let surface = [-spin * (d.y - cy), spin * (d.x - cx), 0.0];
                     let vn = (d.vx - surface[0]) * n[0] + (d.vy - surface[1]) * n[1] + (d.vz - surface[2]) * n[2];
                     if vn < 0.0 {
-                        let e = if armor { restitution } else { 0.0 };
+                        let e = if armor || -vn >= self.sim["drone_impact"]["min_normal_speed_mps"].as_f64().unwrap() {
+                            restitution
+                        } else { 0.0 };
+                        if -vn >= self.sim["drone_impact"]["min_normal_speed_mps"].as_f64().unwrap() {
+                            d.recover(now, &self.sim["drone_impact"], n);
+                        }
                         d.vx -= (1.0 + e) * vn * n[0];
                         d.vy -= (1.0 + e) * vn * n[1];
                         d.vz -= (1.0 + e) * vn * n[2];

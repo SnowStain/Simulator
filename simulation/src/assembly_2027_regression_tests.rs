@@ -76,6 +76,78 @@ fn insert_requires_actual_tool_contact() {
 }
 
 #[test]
+fn player_level_two_from_both_recorded_stops() {
+    // Stationary player poses at 92 s (red) and 183 s (blue). The original
+    // wrist hit its yaw stop, leaving 133.42 mm and 108.02 mm respectively.
+    let stops = [
+        ("red", 13.520378072130391, 6.776452544842344, 0.5774207126258625, 1.0658858522904933,
+            [0.005753931881655777, -0.0202776054992918, -0.507863533432572, -0.8611796226063986]),
+        ("blue", 14.64972901286156, 8.158874385707293, 0.5774221029136727, -2.8265867348527616,
+            [-0.021422919715666087, -0.004687441007408518, 0.9873801604684412, -0.15684229378893128]),
+    ];
+    let lineups = stops.iter().map(|&(team, ..)| {
+        (team.to_string(), vec![Deployment { slot: 1, model: 2711 }])
+    }).collect();
+    let mut m = Engine::new_with_terrain(42, 420.0, "rmuc2027", Some(lineups), None, true).unwrap();
+    for (team, x, y, z, heading, quaternion) in stops {
+        let r = m.robots.iter_mut().find(|r| r.team == team).unwrap();
+        (r.x, r.y, r.z, r.heading, r.quaternion) = (x, y, z, heading, quaternion);
+        r.carried_units = 1;
+        m.teams.get_mut(team).unwrap().completed_difficulties = vec![1];
+    }
+    m.physics = Some(physics::PhysicsWorld::new(&m.arena, &m.robots, &config().robot_designs));
+    m.player_field = true;
+    m.tick = 1840;
+    // Issue only the current panel step. No direct changes to the tip,
+    // joint state, socket pose or insertion progress.
+    for tick in 0..320 {
+        let mut commands = json!({});
+        for (team, _, _, _, heading, _) in stops {
+            let s = &m.assemblies[team];
+            let mut action = json!({"brake":true,"heading":heading});
+            if tick == 0 {
+                action["assembly"] = json!(2);
+            } else if s.stage == "inserting" {
+                let key = if s.step_times[0].is_none() { "assembly_insert" }
+                    else if s.step_times[1].is_none() { "assembly_lift" }
+                    else { "assembly_confirm" };
+                action[key] = json!(true);
+            }
+            commands[team]["1"] = action;
+        }
+        m.advance(&commands);
+        if stops.iter().all(|&(team, ..)| m.assemblies[team].stage == "complete") { break; }
+    }
+    for (team, ..) in stops {
+        assert_eq!(m.assemblies[team].stage, "complete", "{team}: {}", m.assembly_snapshots()[team]);
+        assert_eq!(m.teams[team].completed_difficulties, [1, 2]);
+        assert_eq!(m.robots.iter().find(|r| r.team == team).unwrap().units_on_board(), 0);
+    }
+}
+
+#[test]
+fn player_flip_keeps_the_same_feed_line() {
+    for grade in [3, 4] {
+        let (mut m, _) = setup(grade);
+        m.player_field = true;
+        ready(&mut m);
+        for side in 0..if grade == 4 { 2 } else { 1 } {
+            let mut progress = m.assemblies["red"].core(side);
+            progress.inserted = 0.1;
+            progress.lifted = 0.1;
+            m.assemblies.get_mut("red").unwrap().set_core(side, progress.clone());
+            let (_, axis, _) = m.core_goal_2027("red", side).unwrap();
+            for angle in (9..=90).step_by(9) {
+                progress.flipped = angle as f64;
+                m.assemblies.get_mut("red").unwrap().set_core(side, progress.clone());
+                let (_, feed, _) = m.core_goal_2027("red", side).unwrap();
+                assert_eq!(feed, axis, "grade {grade}, core {side}, flip {angle}");
+            }
+        }
+    }
+}
+
+#[test]
 fn wrist_roll_must_match_the_unit_during_confirmation() {
     let (mut m, h) = setup(3);
     ready(&mut m);
@@ -100,6 +172,77 @@ fn lower_difficulties_have_no_artificial_attempt_timeout() {
         m.assemblies.get_mut("red").unwrap().buffer_until = m.time();
         m.assembly_after_step_2027();
         assert_eq!(m.assemblies["red"].stage, "inserting");
+    }
+}
+
+#[test]
+fn level_four_clock_starts_on_arrival_and_expires_at_45_seconds() {
+    for with_command in [false, true] {
+        let (mut m, h) = setup(4);
+        let snapshot = |m: &Engine| {
+            let mut out = json!({});
+            m.assembly_snapshot_2027("red", &mut out);
+            out["attempt_remaining_s"].as_f64()
+        };
+        let keep_card = |m: &mut Engine| {
+            m.assemblies.get_mut("red").unwrap().buffer_until = m.time();
+        };
+        // Simulate a delayed arrival. Time spent travelling cannot use up the attempt.
+        m.tick += 1000;
+        keep_card(&mut m);
+        m.assembly_after_step_2027();
+        assert_eq!(m.assemblies["red"].stage, "moving");
+        assert_eq!(snapshot(&m), None);
+        let s = m.assemblies.get_mut("red").unwrap();
+        s.current_pose = s.pose;
+        m.assembly_after_step_2027();
+        assert_eq!(snapshot(&m), Some(45.0));
+        m.tick += 899;
+        keep_card(&mut m);
+        m.assembly_after_step_2027();
+        assert_eq!(m.assemblies["red"].stage, "inserting");
+        assert!((snapshot(&m).unwrap() - 0.05).abs() < 1e-8);
+        m.tick += 1;
+        assert_eq!(snapshot(&m), Some(0.0));
+        if with_command {
+            align(&mut m, h, 0);
+            m.assembly_rpc_2027(h, &json!({"assembly_insert":true}));
+        } else {
+            m.assembly_after_step_2027();
+        }
+        assert_eq!(m.assemblies["red"].stage, "failed");
+        assert!(m.events.iter().any(|e| e["reason"] == "timeout"));
+        assert_eq!(m.robots[h].carried_units, 2);
+    }
+}
+
+#[test]
+fn early_confirmation_locks_for_one_second_without_extending_on_retry() {
+    for (depth, lift) in [(0.05, 0.0), (0.1, 0.05)] {
+        let (mut m, h) = setup(2);
+        ready(&mut m);
+        let s = m.assemblies.get_mut("red").unwrap();
+        s.inserted = depth;
+        s.lifted = lift;
+        align(&mut m, h, 0);
+        assert_eq!(m.assembly_alignment_error_2027(h, 0), None);
+        let confirm = json!({"assembly_confirm":true});
+        m.assembly_rpc_2027(h, &confirm);
+        let deadline = m.time() + 1.0;
+        assert_eq!(m.assemblies["red"].retry_at, deadline);
+        m.tick += 10;
+        m.assembly_rpc_2027(h, &confirm);
+        assert_eq!(m.assemblies["red"].retry_at, deadline);
+        let s = m.assemblies.get_mut("red").unwrap();
+        s.inserted = 0.1;
+        s.lifted = 0.1;
+        align(&mut m, h, 0);
+        m.tick += 9;
+        m.assembly_rpc_2027(h, &confirm);
+        assert_eq!(m.assemblies["red"].stage, "inserting");
+        m.tick += 1;
+        m.assembly_rpc_2027(h, &confirm);
+        assert_eq!(m.assemblies["red"].stage, "complete");
     }
 }
 
@@ -444,4 +587,90 @@ fn borrowed_unit_stays_in_its_own_pose_until_salvage() {
     m.salvage_core_units("red");
     assert_eq!(m.assemblies["red"].core_units, 0);
     assert!(m.assemblies["red"].second.is_none());
+}
+
+#[test]
+fn player_pose_bias_preserves_both_seeded_q_targets_and_pin_coordinates() {
+    let (mut m,h) = setup(4);
+    let mut draw = |seed: i64, grade: u32, player: bool| {
+        m.seed = seed;
+        m.player_field = player;
+        m.assemblies.insert("red".into(), rulebook::AssemblyState::new());
+        m.assembly_rpc_2027(h, &json!({"assembly":grade}));
+        let s = &m.assemblies["red"];
+        assert_eq!(s.stage, "unloading");
+        let draw = (s.pose, s.target_rotation, s.second.as_ref().map(|c|c.target_rotation));
+        m.events.clear();
+        draw
+    };
+    for grade in 1..=4 {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let deviation = |p: [f64;6]| (p[3].to_radians().cos()*p[4].to_radians().sin()).acos().to_degrees();
+        for i in 0..512_i64 {
+            // Spread seeds across the full integer word, not just adjacent low bits.
+            let seed = 42_i64.wrapping_add(i.wrapping_mul(0x9e3779b97f4a7c15_u64 as i64));
+            let original = draw(seed, grade, false);
+            let result = draw(seed, grade, true);
+            assert_eq!(result, draw(seed, grade, true));
+            assert_eq!(&result.0[..3], &original.0[..3]);
+            assert_eq!((result.1,result.2), (original.1,original.2));
+            assert_eq!(result.2.is_some(), grade==4);
+            if grade==1 { assert_eq!(original, result); }
+            assert!(result.0[3].abs() <= original.0[3].abs());
+            assert!((original.0[4]..=90.).contains(&result.0[4]));
+            assert!(result.0[5].abs() <= original.0[5].abs());
+            if seed==42 {
+                println!("seed42 grade={grade} before={original:?} after={result:?}");
+            }
+            before.push(deviation(original.0));
+            after.push(deviation(result.0));
+        }
+        before.sort_by(f64::total_cmp);
+        after.sort_by(f64::total_cmp);
+        let summary = |v: &[f64]| (v.iter().sum::<f64>()/v.len() as f64,v[v.len()*95/100],v[v.len()-1]);
+        println!("pose grade={grade} count=512 mean/p95/max {:?} -> {:?}", summary(&before),summary(&after));
+        if grade>1 {
+            assert!(after[511]<before[511]);
+            assert!(after[0]<after[511]);
+        }
+    }
+}
+
+#[test]
+fn player_dual_arm_can_turn_positive_q_at_lift_stop() {
+    // Seed 7, red at the plinth. At Q=+6 degrees the old controller kept
+    // asking the lift to move past its stop and the tip stayed 23.5 mm low.
+    let list = vec![Deployment { slot: 1, model: 2712 }];
+    let lineups = Some([("red".to_string(), list.clone()), ("blue".to_string(), list)].into());
+    let mut m = Engine::new_with_terrain(7, 420.0, "rmuc2027", lineups, None, true).unwrap();
+    let h = m.robots.iter().position(|r| r.id == "red-1").unwrap();
+    let r = &mut m.robots[h];
+    let heading = std::f64::consts::FRAC_PI_2;
+    (r.x, r.y, r.z, r.heading) = (13.522781012629414, 6.625295991537119, 0.5779418158807083, heading);
+    r.quaternion = [0.008263995887219404, -0.013526519309855125, -0.7069773923368146, -0.7070584886499659];
+    r.carried_units = 2;
+    m.teams.get_mut("red").unwrap().completed_difficulties = vec![1, 2];
+    m.physics = Some(physics::PhysicsWorld::new(&m.arena, &m.robots, &config().robot_designs));
+    m.player_field = true;
+    m.tick = 3200;
+    // The entire operation up to and through the previous stall uses only
+    // the selected panel step, without ever setting joint angles or the tip.
+    for tick in 0..500 {
+        let s = &m.assemblies["red"];
+        let mut action = json!({"brake":true, "heading":heading});
+        if tick == 0 {
+            action["assembly"] = json!(3);
+        } else if s.stage == "inserting" {
+            if s.step_times[0].is_none() { action["assembly_insert"] = json!(true); }
+            else if s.step_times[1].is_none() { action["assembly_lift"] = json!(true); }
+            else if s.flipped < 90.0 { action["assembly_flip"] = json!(true); }
+            else { action["assembly_rotate"] = json!(s.target_rotation); }
+        }
+        m.advance(&json!({"red":{"1":action}}));
+        if m.assemblies["red"].rotation > 6.0 { break; }
+    }
+    assert_eq!(m.assemblies["red"].target_rotation, 55.0);
+    assert!(m.assemblies["red"].rotation > 6.0, "{}", m.assembly_snapshots()["red"]);
+    assert_eq!(m.robots[h].units_on_board(), 1);
 }

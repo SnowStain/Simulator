@@ -1,4 +1,5 @@
 import {runeWindow} from './pilotRune';
+import {pickupGaugeTicks} from './matchBatches';
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type MutableRefObject} from 'react';
 import {useFrame} from '@react-three/fiber';
 import {Html} from '@react-three/drei';
@@ -242,7 +243,6 @@ const fitPickup:PlateFit=(node,camera,viewport)=>{
   if(node.parent){node.parent.getWorldQuaternion(parentQuat);node.quaternion.premultiply(parentQuat.invert());}
 };
 const SLOT_ANGLES=[Math.PI/2,Math.PI*7/6,Math.PI*11/6];
-const TICK_ANGLES=Array.from({length:12},(_,i)=>i*Math.PI/6);
 // One soft radial falloff, shared by the gauge's bloom, the leading spark and the cells' glow.
 let haloGlow:THREE.Texture|null=null;
 function haloGlowTexture(){
@@ -262,16 +262,17 @@ export function PickupHud({id,feed,hidden}:{id:string;feed:MutableRefObject<Rend
   const arcRing=useMemo(()=>new THREE.RingGeometry(.84,.97,64,1),[]);
   const trackRing=useMemo(()=>new THREE.RingGeometry(.985,1.02,72,1),[]);
   const chaseRing=useMemo(()=>new THREE.RingGeometry(.895,.93,24,1,0,Math.PI/2.2),[]);
-  const bar=useMemo(()=>new THREE.PlaneGeometry(.014,.12),[]);
+  const bar=useMemo(pickupGaugeTicks,[]);
   const quadGeo=useMemo(()=>new THREE.PlaneGeometry(1,1),[]);
   const cell=useMemo(()=>new THREE.OctahedronGeometry(.095),[]);
   const materials=useMemo(()=>{
     const glow=haloGlowTexture();
     return{
-      track:new THREE.MeshBasicMaterial({color:'#8fb4c6',transparent:true,opacity:.14,depthTest:false,depthWrite:false,side:THREE.DoubleSide}),
-      arc:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.9,depthTest:false,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending}),
-      chase:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.32,depthTest:false,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending}),
-      tick:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.22,depthTest:false,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending}),
+      // Planar faces cannot overlap their own reverse side.
+      track:new THREE.MeshBasicMaterial({color:'#8fb4c6',transparent:true,opacity:.14,depthTest:false,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true}),
+      arc:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.9,depthTest:false,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,blending:THREE.AdditiveBlending}),
+      chase:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.32,depthTest:false,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,blending:THREE.AdditiveBlending}),
+      tick:new THREE.MeshBasicMaterial({color:'#ffffff',transparent:true,opacity:.22,depthTest:false,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,blending:THREE.AdditiveBlending}),
       bloom:new THREE.MeshBasicMaterial({map:glow,color:'#ffffff',transparent:true,opacity:.12,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending}),
       spark:new THREE.MeshBasicMaterial({map:glow,color:'#ffffff',transparent:true,opacity:.9,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending}),
       cell:new THREE.MeshBasicMaterial({color:'#ffd06a',transparent:true,opacity:.95,depthTest:false,depthWrite:false}),
@@ -318,7 +319,7 @@ export function PickupHud({id,feed,hidden}:{id:string;feed:MutableRefObject<Rend
   return <group ref={group} position={[0,1.55,0]} visible={false}>
     <mesh ref={bloom} geometry={quadGeo} material={materials.bloom} position={[0,0,-.02]} scale={[3.2,3.2,1]} renderOrder={31}/>
     <mesh geometry={trackRing} material={materials.track} renderOrder={32}/>
-    {TICK_ANGLES.map(a=><mesh key={'tick'+a} geometry={bar} material={materials.tick} position={[Math.cos(a)*1.1,Math.sin(a)*1.1,0]} rotation={[0,0,a+Math.PI/2]} renderOrder={32}/>)}
+    <mesh geometry={bar} material={materials.tick} renderOrder={32}/>
     <mesh geometry={arcRing} material={materials.arc} renderOrder={33}/>
     <mesh ref={chase} geometry={chaseRing} material={materials.chase} renderOrder={33}/>
     <mesh ref={head} geometry={quadGeo} material={materials.spark} position={[.9,0,.03]} scale={.38} renderOrder={35} visible={false}/>

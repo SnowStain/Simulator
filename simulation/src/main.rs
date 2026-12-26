@@ -141,9 +141,13 @@ fn main() {
                     Ok(e.dynamic_snapshot())
                 }
                 "countdown_drive" => {
-                    let distance = e.countdown_drive(&request["commands"]);
+                    let distance = if request["per_robot"] == true {
+                        serde_json::json!(e.countdown_distances(&request["commands"]))
+                    } else {
+                        serde_json::json!(e.countdown_drive(&request["commands"]))
+                    };
                     let mut frame = e.dynamic_snapshot();
-                    frame["countdown_distance"] = serde_json::json!(distance);
+                    frame["countdown_distance"] = distance;
                     Ok(frame)
                 }
                 "step" => Ok(e.step(&request["commands"])),

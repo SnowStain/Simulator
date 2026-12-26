@@ -9,13 +9,14 @@ import {audibleEvents} from '../audioPlaylist';
 import type {ArenaAudio} from '../media';
 import type {CameraMode,Frame,MatchRecord,RenderFeed,Replay} from '../types';
 import {request} from './transport';
-import {DOGLEG} from './formation';
+import {applyPlayerModels} from './formation';
+import {Loading,Orbit} from './Identity';
 import './history.css';
 
 const noop=()=>{};
 const replayUrl=(id:string)=>'/api/replays/'+encodeURIComponent(id);
 type Playback={id:string;frames:Frame[]};
-type Props={onHome:()=>void;onBattle:()=>void;audio:ArenaAudio;sound:boolean};
+type Props={lan?:boolean;onHome:()=>void;onBattle:()=>void;audio:ArenaAudio;sound:boolean};
 
 function ReplayView({data,audio,close}:{data:Playback;audio:ArenaAudio;close:()=>void}){
   const {frames,id}=data;
@@ -72,10 +73,19 @@ function ReplayView({data,audio,close}:{data:Playback;audio:ArenaAudio;close:()=
   </div>;
 }
 
-export default function HistoryPage({onHome,onBattle,audio,sound}:Props){
+export default function HistoryPage({lan,onHome,onBattle,audio,sound}:Props){
   const [matches,setMatches]=useState<MatchRecord[]>(),[pending,setPending]=useState<MatchRecord[]>();
   const [playback,setPlayback]=useState<Playback>(),[error,setError]=useState(''),[loading,setLoading]=useState(false);
   const controller=useRef<AbortController|undefined>(undefined);
+  useEffect(()=>{
+    const back=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.repeat||pending||loading||event.target instanceof HTMLSelectElement)return;
+      if(playback){setPlayback(undefined);audio.disable();}
+      else onHome();
+    };
+    window.addEventListener('keydown',back);
+    return()=>window.removeEventListener('keydown',back);
+  },[pending,loading,playback,audio,onHome]);
   useEffect(()=>{
     const abort=new AbortController();
     controller.current=abort;
@@ -93,7 +103,7 @@ export default function HistoryPage({onHome,onBattle,audio,sound}:Props){
         const frame={...data.static,...part};
         if(!frame.robots?.length||!(frame.dt>0)||!frame.arena)throw Error('回放帧不完整');
         applySkins(frame,data.metadata);
-        if(frame.season==='2027')for(const r of frame.robots)if(r.model_slot===2771)r.model_asset=DOGLEG;
+        applyPlayerModels(frame);
         return frame;
       });
       setPlayback({id,frames});
@@ -112,13 +122,14 @@ export default function HistoryPage({onHome,onBattle,audio,sound}:Props){
     setPending(undefined);
   }
   if(playback)return <ReplayView data={playback} audio={audio} close={()=>{setPlayback(undefined);audio.disable();}}/>;
-  return <section className="archive-page">
-    <div className="archive-heading"><div><span className="eyebrow">A-SOUL　/　MATCH JOURNAL</span><h1>比赛回放</h1></div>
+  return <section className="archive-page soul-archive">
+    <Orbit/>
+    <div className="archive-heading"><div><div className="bay-overline"><i/>A-SOUL　/　MATCH JOURNAL</div><h1>比赛回放</h1></div>
       <button onClick={onHome}><ArrowLeft size={16}/>返回首页</button>
     </div>
     {error&&<p role="alert">{error}</p>}
-    {(!matches&&!error||loading)&&<p role="status">{loading?'正在加载回放…':'正在读取比赛记录…'}</p>}
-    {matches&&<MatchHistory matches={matches} onReplay={open} onVideo={id=>window.open('/api/matches/'+encodeURIComponent(id)+'/video','_blank','noopener')} onDelete={setPending} onBattle={onBattle}/>}
+    {(!matches&&!error||loading)&&<Loading message={loading?'正在加载回放':'正在读取比赛记录'}/>}
+    {matches&&<MatchHistory matches={matches} onReplay={open} onVideo={id=>window.open('/api/matches/'+encodeURIComponent(id)+'/video','_blank','noopener')} onDelete={lan?undefined:setPending} onBattle={onBattle}/>}
     {pending&&<DeleteMatchDialog matches={pending} onCancel={()=>setPending(undefined)} onConfirm={remove}/>}
   </section>;
 }

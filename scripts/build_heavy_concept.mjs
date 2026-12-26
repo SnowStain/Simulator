@@ -9,6 +9,7 @@ import {mergeGeometries,mergeVertices} from 'three/examples/jsm/utils/BufferGeom
 import {GLTFExporter} from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {MeshoptSimplifier} from 'meshoptimizer';
 import {dressHeavyConcept} from './heavy_body.mjs';
+import {bakeGround} from './ground_finish.mjs';
 
 const html=readFileSync(process.argv[2],'utf8');
 if(createHash('sha256').update(html).digest('hex')!=='082727d652d295565dfedcda87a76178e54f0b154de88ff73bceba28fa5494fe')
@@ -24,14 +25,13 @@ const robot=runInNewContext(kinematics+geometry+';PD(three)',{
 },{timeout:30000});
 const p=robot.parts;
 robot.update({module:'forearm',q:[0,75,-120,0,15,0].map(THREE.MathUtils.degToRad),opening:.4,armorNumber:1});
-dressHeavyConcept(p);
+const {detector,ball,joints:chassisJoints}=dressHeavyConcept(p);
 p.contact.removeFromParent();
 p.launcher.visible=true;
 p.chassis.lamps.name='TeamGlow';
 p.chassis.trim.name='TeamPrimaryTrim';
 p.chassis.panels.name='TeamPrimaryPanel';
 p.qc.getObjectByName('QC status ring').material.name='HCStatus';
-const ball=p.launcher.getObjectByName('42.5 mm projectile visual');
 const breech=new THREE.Group();
 breech.position.copy(ball.position);
 ball.position.set(0,0,0);
@@ -39,12 +39,15 @@ p.launcher.add(breech);
 breech.add(ball);
 
 // Leave the modules with independent roots so they can sit on the workbench in world space.
-// Each named object is a real motion boundary. Bake all fixed children in that frame.
+// Bake fixed children in their joint frames. Keep the detector identifiable
+// as a single assembly for inspection of the finished launcher.
 const joints=new Map([
+  ...chassisJoints,
   [robot.group,'HeavyConcept'],[p.base,'Chassis'],[p.body,'HCMount'],[p.yaw,'HCYaw'],
   [p.j1,'HCRootPitch'],[p.endPitch,'HCEndPitch'],[p.pinion,'HCPinion'],[p.qc,'HCConnector'],
   [p.forearm,'HCForearm'],[p.roll,'HCInputRoll'],[p.wrist,'HCWristPitch'],[p.tool,'HCWristRoll'],
   [p.pulley,'HCPulley'],[p.gripper,'HCSideGrip'],[p.launcher,'HCLauncher'],[breech,'HCRound'],
+  [detector,'MuzzleSpeedModule'],
 ]);
 // In the source, -Z front, -Z rear, +Z front, +Z rear. In physics.rs, rear before front.
 p.chassis.wheels.forEach((wheel,i)=>joints.set(wheel,'HCWheel'+[2,0,3,1][i]));
@@ -87,15 +90,46 @@ collect(robot.group,null);
 if(nodes.size!==joints.size)throw Error('Missing HeavyConcept motion node');
 await MeshoptSimplifier.ready;
 let triangles=0;
-for(const [parent,groups] of batches)for(const [material,parts] of groups){
+// As on the 2771, keep just two vertex-colour batches per joint, with
+// separate materials for referee lamps, the coupler status and the ball.
+const graphite=new THREE.MeshStandardMaterial({name:'RobotMatteGraphite',vertexColors:true,metalness:.26,roughness:.56});
+const metal=new THREE.MeshStandardMaterial({name:'MachinedAlloy',vertexColors:true,metalness:.62,roughness:.32});
+const paint=new Map([
+  [0x15618e,0x5f508b],[0x47cfdd,0x947acb],[0xf07828,0x5f508b],
+  [0x1b2329,0x20232d],[0x252d33,0x404653],[0x070b0d,0x0c0f16],
+  [0x7e8b91,0x89909c],[0x9eacb2,0x89909c],[0xb18c45,0x89909c],
+]);
+for(const [parent,groups] of batches){
+  const surfaces=new Map();
+  for(const [material,parts] of groups){
+    const rgb=material.color.getHex();
+    const pigment=paint.get(rgb)??rgb;
+    const separate=material.name==='TeamGlow'||material.name==='HCStatus'||parent===breech;
+    const finish=separate?material:([0xc9ccd2,0x89909c].includes(pigment)?metal:graphite);
+    if(!surfaces.has(finish))surfaces.set(finish,[]);
+    if(!separate){
+      const color=new THREE.Color(pigment);
+      for(const geo of parts){
+        const values=new Float32Array(geo.attributes.position.count*3);
+        for(let j=0;j<values.length;j+=3)color.toArray(values,j);
+        geo.setAttribute('color',new THREE.BufferAttribute(values,3));
+      }
+    }
+    surfaces.get(finish).push(...parts);
+  }
+  for(const [material,parts] of surfaces)emit(parent,material,parts);
+}
+function emit(parent,material,parts){
   const source=mergeVertices(mergeGeometries(parts),1e-6);
   const indices=Uint32Array.from(source.index.array);
+  // Preserve the circular outlines seen end-on and during wheel rotation.
+  const tolerance=(parent===detector||p.rotors.includes(parent)) ? .0001 : .0007;
   const [simple]=MeshoptSimplifier.simplify(indices,source.attributes.position.array,3,
-    Math.max(3,Math.floor(indices.length/30)*3),.0007,['ErrorAbsolute']);
-  if(!simple.length)continue;
+    Math.max(3,Math.floor(indices.length/30)*3),tolerance,['ErrorAbsolute']);
+  if(!simple.length)return;
   const [remap,count]=MeshoptSimplifier.compactMesh(simple);
   const mesh=new THREE.BufferGeometry();
-  for(const key of ['position','normal']){
+  for(const key of Object.keys(source.attributes)){
     const values=new Float32Array(3*count),old=source.attributes[key].array;
     for(let i=0;i<remap.length;i++)if(remap[i]<count)values.set(old.subarray(i*3,i*3+3),remap[i]*3);
     mesh.setAttribute(key,new THREE.BufferAttribute(values,3));
@@ -110,5 +144,5 @@ globalThis.FileReader=class{
   async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend();}
 };
 const glb=await new GLTFExporter().parseAsync(nodes.get(robot.group),{binary:true,trs:true});
-writeFileSync(new URL('../frontend/public/assets/robot-heavy-concept.glb',import.meta.url),new Uint8Array(glb));
 console.log({joints:nodes.size,triangles,bytes:glb.byteLength});
+writeFileSync(new URL('../frontend/public/assets/robot-heavy-concept.glb',import.meta.url),bakeGround(glb,2711));

@@ -111,17 +111,19 @@ export function liveAlpha(feed:RenderFeed,now?:number):number{
   // A websocket update may span several engine ticks. The phase belongs to
   // the actual pair, while lag, extrapolation and drift stay in single ticks.
   const span=feed.previous&&f.time>feed.previous.time?f.time-feed.previous.time:engineStep;
+  // Delay uneven LAN arrivals by up to half an extra step. Prediction stays visual.
+  const lag=PLAYHEAD_LAG+Math.min(.5,(feed.jitterMs??0)/(engineStep*1000));
   const alpha=()=>Math.min(OVERDUE_MAX,Math.max(-PHASE_BEHIND,1+(playhead.t-f.time)/span));
   if(!playhead.ready||playhead.generation!==feed.generation){
     playhead.ready=true;playhead.generation=feed.generation;
-    playhead.t=f.time-PLAYHEAD_LAG*engineStep;
+    playhead.t=f.time-lag*engineStep;
     return alpha();
   }
   // Where the newest sample says we ought to be drawing. Unlike the arrival phase this reference is
   // *continuous* across a packet: `f.time` jumps by the step the packet advanced and the arrival clock
   // restarts from zero by the same amount, so their sum moves only with wall time.
   const expected=f.time+(now-feed.received)/1000*rate;
-  const err=(expected-PLAYHEAD_LAG*engineStep-playhead.t)/engineStep;
+  const err=(expected-lag*engineStep-playhead.t)/engineStep;
   const trim=Math.abs(err)>PLAYHEAD_DEAD?Math.max(-PLAYHEAD_TRIM,Math.min(PLAYHEAD_TRIM,PLAYHEAD_GAIN*err)):0;
   playhead.t+=elapsed*(1+trim)*rate;
   // Keep the playhead inside the band the drawn phase comes from, measured from the newest sample. A

@@ -1,126 +1,161 @@
-import type {Frame,Robot,Terrain} from './types';
-import {pointInPolygon,terrainHeight} from './terrain';
-import {Vector3,type Camera} from 'three';
+import {useMemo,useRef,type MutableRefObject} from 'react';
+import {useFrame} from '@react-three/fiber';
+import {Color,DoubleSide,MathUtils,type Group,type MeshBasicMaterial} from 'three';
+import {terrainHeight} from './terrain';
+import {pilotMask} from './pilotHud';
+import type {Arena,CameraMode,Frame,RenderFeed,Robot,Terrain} from './types';
 
-// Front gap over axial speed at the button press, not lift-off.
-// verify_jump_approach.py: quick-first (Space), then both[1] (Z).
-// The measured gap is along arena X. Convert each run to travel along
-// the actual heading at that press before applying it to another run.
-const bandSpeed=1.4212765004773869;
-// Space→Z and Z→Z takeoffs differ after the 2027 CAD treads. Keep
-// the previous press samples for replay frames with the earlier geometry.
-const classic={
-  timing:0.259217086421339/(bandSpeed*Math.cos(-0.001807986906188036)),
-  slow:0.4427088382358575,fast:0.8558923721926632,
-  short:0.26119801807825027/Math.cos(0.0011037876353776003),
-  long:0.2794236351076691/Math.cos(-0.0036914513964659435),
-};
-const measured={
-  timing:0.25721708642133834/(bandSpeed*Math.cos(-0.001807986906188036)),
-  slow:0.31759813526531006,fast:0.8558923849402846,
-  short:0.20452007209852674/Math.cos(-0.003766886721988117),
-  long:0.2694230321398141/Math.cos(-0.0036916395936232712),
-};
-function rimLead(speed:number,{slow,fast,short,long}:typeof classic){
-  if(speed<=slow)return short;
-  if(speed>fast)return speed*long/fast;
-  return short+(long-short)*(speed-slow)/(fast-slow);
+// Chassis centre at the button press, measured from each upright face.
+// verify_jump_approach.py --player-terrain: Space at 8.71 m, Z at 9.50–9.57 m.
+// Keep the paint fixed to the field throughout the run-up, jump and landing.
+const steps=[
+  {distance:.50,halfWidth:.05},
+  {distance:.46,halfWidth:.07},
+];
+const mint=new Color('#a4f4d7'),light=new Color('#dcfff1');
+
+export function isJumpView(frame:Frame,mode:CameraMode,selected:string,pilot?:string|null){
+  return mode==='fpv'&&pilot===selected&&frame.arena.name==='rmuc2027'&&
+    frame.robots.some(r=>r.id===pilot&&r.model_slot===305);
 }
 
-function face(edge:Terrain,sign:number){
-  return sign>0?edge.x:edge.x+edge.w;
-}
-
-export function jumpApproach(frame:Frame,r:Robot){
-  if(frame.status!=='running'||frame.arena.name!=='rmuc2027'||r.model_slot!==305||
-     !r.alive||!r.grounded||r.powered===false||r.tipped||r.self_righting||!r.chassis_size_m)return null;
-  const arena=frame.arena as Frame['arena'] & {field_geometry?:{player_terrain?:boolean}};
-  const press=arena.field_geometry?.player_terrain?measured:classic;
-  const sign=r.x<arena.width/2?1:-1;
-  const c=Math.cos(r.heading),s=Math.sin(r.heading);
-  const axial=r.vx*c+r.vy*s;
-  // Both measured starts have resting drift, including a tiny negative
-  // axial speed on the second ledge. Ignore it, but not sustained reverse.
-  if(sign*c<=0||axial<=-press.slow||sign*r.vx<=-press.slow)return null;
-  const band=arena.terrain.find(t=>t.id===(sign>0?'central_red_band':'central_blue_band'));
-  const rim=arena.terrain.find(t=>t.id===(sign>0?'central_red_rim':'central_blue_rim'));
-  if(!band||!rim)return null;
-  const first=sign*(face(band,sign)-r.x)>0;
-  if(!first&&(!band.polygon||!pointInPolygon(r.x,r.y,band.polygon)))return null;
-  const edge=first?band:rim;
-  const x=face(edge,sign),dx=x-r.x;
-  const [length,width]=r.chassis_size_m;
-  const gap=sign*(dx-c*length/2);
-  // Only show the two actual vertical approaches. The band is a polygon:
-  // restricting to its bounding box would also light up on the diagonal ramp.
-  // Include the run-up from rest (1.032 m of front clearance on red).
-  if(sign*dx<=0||gap>band.w+length)return null;
-  const y=r.y+dx*s/c;
-  const half=width/(2*Math.abs(c));
-  const inside=x+sign*1e-6,outside=x-sign*1e-6;
-  const rise=first?band.elevation:rim.elevation-band.elevation;
-  const onRiser=(py:number)=>Math.abs(terrainHeight(arena,inside,py)-terrainHeight(arena,outside,py)-rise)<=1e-6;
-  if(!onRiser(y-half)||!onRiser(y+half))return null;
-  // At rest preview the measured press point for this particular step.
-  // Never extrapolate resting lateral drift by dividing by near-zero vx.
-  const reference=first?bandSpeed:press.slow;
-  const drift=(r.vy-r.vx*s/c)*dx/Math.max(Math.abs(r.vx),reference*Math.abs(c));
-  if(Math.abs(drift)>half)return null;
-  // The lower floor sets the datum. The actual riser must move THROUGH
-  // this sight line as we approach, so never project the riser itself.
-  const reach=length/2+(first?Math.max(axial,bandSpeed)*press.timing:rimLead(axial,press));
-  // Both sights would cross the speed strip. Use the same riser datum
-  // just to the right of the wheel track, including the deck crossfall.
-  let offset=sign*width*.8;
-  if(offset&&!onRiser(y+offset))offset=-offset;
-  const sample=y+offset;
-  if(!onRiser(sample))return null;
-  return {stage:first?1:2,x:r.x-arena.width/2+c*reach,z:r.y-arena.height/2+s*reach+offset,
-    floor:terrainHeight(arena,outside,sample)};
-}
-
-type Mark=NonNullable<ReturnType<typeof jumpApproach>>;
-let active:{node:HTMLDivElement;mark:Mark;id:string}|null=null;
-const projected=new Vector3();
-
-// At the second Z press the foot of the riser is about 51 degrees down.
-// The regular 64-degree lens at the -0.26 rad pitch stop only sees 47.
-// Ease towards the original 80-degree lens in the lower half of that
-// downward travel, without moving the sight line or the turret.
-export function jumpSightFov(pilot:string,pitch:number,base:number,current:number,blend:number){
-  const t=active?.id===pilot?Math.min(1,Math.max(0,-2*pitch/.26-1)):0;
-  const goal=base+(80-base)*t*t*(3-2*t);
-  const next=current+(goal-current)*blend;
-  return Math.abs(goal-next)<.001?goal:next;
-}
-
-// Anchor to the physics sample used for the timing. Project through the
-// final eye pose so render extrapolation moves the mark and floor together.
-export function alignJumpApproach(camera:Camera,pilot?:string|null){
-  if(!active)return;
-  const {node,mark,id}=active;
-  if(!pilot||pilot!==id){node.style.display='none';return;}
-  camera.updateMatrixWorld();
-  const p=projected.set(mark.x,mark.floor,mark.z).project(camera);
-  // The point is below the normal driving view. A dashed hint at the
-  // screen edge indicates proximity only. Never clamp the solid aim line.
-  const preview=p.y< -1;
-  if(!(Math.abs(p.x)<=1&&p.y<=1&&Math.abs(p.z)<=1)){
-    node.style.display='none';
-    return;
+// The first tread flares out towards the second. A bounding box would put
+// the ends of both lines over the diagonal edges, in mid-air.
+function spanAt(t:Terrain,x:number){
+  const points=t.polygon??[];
+  let low=Infinity,high=-Infinity;
+  for(let i=0;i<points.length;i++){
+    const [ax,ay]=points[i],[bx,by]=points[(i+1)%points.length];
+    if(ax===bx)continue;
+    const u=(x-ax)/(bx-ax);
+    if(u< -1e-8||u>1+1e-8)continue;
+    const y=ay+(by-ay)*u;
+    low=Math.min(low,y);
+    high=Math.max(high,y);
   }
-  node.style.left=preview?'66%':(1+p.x)*50+'%';
-  node.style.top=preview?'98%':(1-p.y)*50+'%';
-  node.style.width=preview?'42px':'84px';
-  node.style.background=preview?'repeating-linear-gradient(to right,#39ff14 0 6px,transparent 6px 9px)':'#39ff14';
-  node.style.display='block';
+  return {low,high};
 }
 
-export function JumpApproach({frame,robot}:{frame:Frame;robot:Robot}){
-  const mark=jumpApproach(frame,robot);
-  if(!mark)return null;
-  return <div aria-hidden="true" className="jump-approach"
-    ref={node=>{active=node?{node,mark,id:robot.id}:null;}}
-    style={{position:'absolute',display:'none',width:84,height:2,background:'#39ff14',
-      transform:'translate(-50%,-50%)',zIndex:9,pointerEvents:'none',boxShadow:'0 0 2px #061018,0 0 5px #39ff14'}}/>;
+export function jumpLanes(arena:Arena){
+  const lanes=[];
+  if(arena.name!=='rmuc2027')return [];
+  for(const side of ['red','blue'] as const){
+    const sign=side==='red'?1:-1;
+    const band=arena.terrain.find(t=>t.id==='central_'+side+'_band');
+    const rim=arena.terrain.find(t=>t.id==='central_'+side+'_rim');
+    if(!band||!rim)continue;
+    for(const [index,t] of [band,rim].entries()){
+      const {distance,halfWidth}=steps[index];
+      const edge=sign===1?t.x:t.x+t.w,x=edge-sign*distance;
+      let {low,high}=spanAt(t,edge);
+      if(t===rim){
+        const base=spanAt(band,x-sign*halfWidth);
+        low=Math.max(low,base.low);
+        high=Math.min(high,base.high);
+      }
+      if(high>low)lanes.push({id:t.id,edge,sign,x,halfWidth,low,high});
+    }
+  }
+  return lanes;
+}
+type Lane=ReturnType<typeof jumpLanes>[number];
+type Point=[number,number,number];
+type Paint={position:Float32Array;color:Float32Array};
+type Tint=[Color,number];
+
+function paint(){
+  const positions:number[]=[],colors:number[]=[];
+  function vertex(at:Point,[color,alpha]:Tint){
+    positions.push(...at);
+    colors.push(color.r,color.g,color.b,alpha);
+  }
+  return {
+    quad(a:Point,b:Point,c:Point,d:Point,from:Tint,to=from){
+      vertex(a,from);vertex(b,from);vertex(c,to);
+      vertex(a,from);vertex(c,to);vertex(d,to);
+    },
+    buffers:():Paint=>({position:new Float32Array(positions),color:new Float32Array(colors)}),
+  };
+}
+
+export function jumpPaint(arena:Arena,lane:Lane){
+  const {x,halfWidth,edge,sign,low,high}=lane;
+  const stripe=paint(),arrows=paint();
+  const cx=arena.width/2,cy=arena.height/2;
+  const at=(px:number,y:number):Point=>[px-cx,terrainHeight(arena,px,y)+.002,y-cy];
+  // Keep the floor texture visible through the line and feather its edges.
+  const profile:[number,Tint][]=[
+    [0,[light,.72]],[.013,[mint,.62]],[.017,[mint,.16]],[halfWidth,[mint,0]],
+  ];
+  // Split at the crown of the arena so the strip follows both floor slopes.
+  for(const [a,b] of [[low,Math.min(high,cy)],[Math.max(low,cy),high]]){
+    if(a>=b)continue;
+    for(let i=1;i<profile.length;i++){
+      const [u,from]=profile[i-1],[v,to]=profile[i];
+      for(const dir of [-1,1]){
+        const l=x+dir*u,r=x+dir*v;
+        stripe.quad(at(l,a),at(l,b),at(r,b),at(r,a),from,to);
+      }
+    }
+  }
+  // The wheels reach the stripe after it has passed below the cockpit.
+  // Put the chevrons on the upper lip so the lower HUD doesn't hide them.
+  const count=Math.ceil((high-low)/.4);
+  for(let i=0;i<count;i++){
+    const y=low+(i+.5)*(high-low)/count;
+    const top=(py:number,depth:number)=>at(edge+sign*depth,py);
+    for(const dir of [-1,1]){
+      const end=y+dir*.06;
+      arrows.quad(top(y,.135),top(end,.082),top(end,.055),top(y,.108),[mint,1]);
+    }
+  }
+  return {stripe:stripe.buffers(),arrows:arrows.buffers()};
+}
+
+export function jumpHighlight(lane:Lane,r:Robot){
+  if(!r.grounded||r.tipped||r.self_righting||r.powered===false||r.y<lane.low||r.y>lane.high)return 0;
+  const gap=Math.abs(r.x-lane.x)-lane.halfWidth;
+  return 1-MathUtils.smoothstep(gap,0,.16);
+}
+
+function PaintGeometry({position,color}:Paint){
+  return <bufferGeometry>
+    <bufferAttribute attach="attributes-position" args={[position,3]}/>
+    <bufferAttribute attach="attributes-color" args={[color,4]}/>
+  </bufferGeometry>;
+}
+
+export function jumpDriver({frame,replay,prematch,paused}:RenderFeed,pilot:string){
+  if(replay||prematch||paused||frame?.status!=='running')return null;
+  const r=frame.robots.find(r=>r.id===pilot);
+  return r?.model_slot===305&&r.alive&&!pilotMask(r,frame.time)?r:null;
+}
+
+export function JumpApproach({arena,feed,pilot,enabled}:{
+  arena:Arena;feed:MutableRefObject<RenderFeed>;pilot:string;enabled:MutableRefObject<boolean>;
+}){
+  const root=useRef<Group>(null),lights=useRef<(MeshBasicMaterial|null)[]>([]);
+  const lanes=useMemo(()=>jumpLanes(arena).map(lane=>({...lane,...jumpPaint(arena,lane)})),[arena]);
+  useFrame(()=>{
+    if(!root.current)return;
+    const r=enabled.current&&jumpDriver(feed.current,pilot);
+    root.current.visible=!!r;
+    if(!r)return;
+    for(let i=0;i<lanes.length;i++){
+      const material=lights.current[i];
+      if(material)material.opacity=.22+.56*jumpHighlight(lanes[i],r);
+    }
+  });
+  return <group name="JumpApproach" ref={root} visible={false}>
+    {lanes.map(({id,stripe,arrows},i)=><group key={id} name={id}>
+      <mesh>
+        <PaintGeometry {...stripe}/>
+        <meshBasicMaterial vertexColors toneMapped={false} transparent depthWrite={false} side={DoubleSide} forceSinglePass/>
+      </mesh>
+      <mesh>
+        <PaintGeometry {...arrows}/>
+        <meshBasicMaterial ref={m=>{lights.current[i]=m;}} vertexColors toneMapped={false} transparent depthWrite={false} side={DoubleSide} forceSinglePass/>
+      </mesh>
+    </group>)}
+  </group>;
 }

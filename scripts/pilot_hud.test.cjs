@@ -14,7 +14,6 @@ function load(file,globals={}){
   return scope.exports;
 }
 imports['./types']=load('types.ts');
-imports['./jumpApproach']=load('jumpApproach.tsx');
 imports['./assemblyNotes']=load('assemblyNotes.ts');
 imports['./logistics']=load('logistics.ts');
 imports['./RespawnPanel']=load('RespawnPanel.tsx');
@@ -70,6 +69,7 @@ test('rune HUD shows the active pair clock, shrink threshold and team score',()=
   for(const text of ['3/5 组','可补射 0.5 s','均环 8.5','至少 4 环','剩余 15.0 s'])assert.ok(hud.includes(text),hud);
 });
 const {impactSector,ammoLimit,assemblyExitLeft,postureWindow}=imports['./pilotHud'];
+imports['./OperatorHud']=load('OperatorHud.tsx');
 imports['./pilot']=load('pilot.tsx');
 const {PlayerCockpit,PostureChoices}=imports['./pilot'];
 imports['./sentryOrders']=load('sentryOrders.ts');
@@ -90,6 +90,50 @@ function render(patch={},open=false,props={},world={}){
   return renderToStaticMarkup(React.createElement(PlayerCockpit,{frame,active:robot.id,view:{current:null},
     open,paused:open,matchId:'test',countdown:null,...props}));
 }
+
+test('only the 305 lists U in its menu and cockpit and leaves the jump line to the scene',()=>{
+  assert.match(render({model_slot:305},true),/<kbd>U<\/kbd>显示 \/ 隐藏起跳线/);
+  assert.doesNotMatch(render({model_slot:2733},true),/起跳线/);
+  assert.doesNotMatch(render({model_slot:305}),/jump-approach/);
+  assert.match(render({model_slot:305}),/<kbd>U<\/kbd>起跳线/);
+  assert.doesNotMatch(render({model_slot:2733}),/起跳线/);
+});
+
+test('the cockpit uses the active hardware, posture timers and inventory',()=>{
+  const fold=render({model_slot:2733,transform_allowed:true,transform_progress:1,last_shot_time:9.8},false,{},
+    {robot_models:{2733:{muzzle_speed_mps:24.6}}});
+  assert.match(fold,/云台已折叠/);
+  assert.match(fold,/射击初速度<\/span><b>24\.6/);
+  assert.doesNotMatch(fold,/terrain-modes|大跳|HEAVY MODE/);
+  const heavy=render({role:'heavy',model_slot:2712,arm_count:2,carried_units:2,launcher:'locked'});
+  assert.match(heavy,/能量单元<\/span><b>2 \/ 3<\/b>.*双臂/);
+  assert.doesNotMatch(heavy,/装甲板自瞄|起跳线|姿态强化/);
+  const sentry=render({role:'sentry',model_slot:2771,posture:'attack',posture_enhanced_time:[3,4,5]});
+  assert.match(sentry,/进攻 <b>12.0 s.*防御 <b>11.0 s.*移动 <b>10.0 s/);
+  assert.match(sentry,/<kbd>Y<\/kbd>姿态强化/);
+  assert.doesNotMatch(sentry,/取矿|大跳|折叠云台/);
+});
+
+test('the journal filters purchases, merges damage bursts and preserves intervening events',()=>{
+  const {OperatorJournal}=imports['./OperatorHud'];
+  const journal=new OperatorJournal('blue',3);
+  const me={...player,team:'blue',id:'blue-3'};
+  const frame={robots:[me,player],time:10,duration:420};
+  const hit=time=>({type:'hit',time,robot:me.id,damage:24});
+  journal.receive([{type:'ammo_purchase',robot:player.id,cost:100,amount:100},hit(8)],frame);
+  assert.equal(journal.system.length,0);
+  journal.receive([{type:'ammo_purchase',robot:me.id,cost:50,amount:50},hit(8.1)],frame);
+  assert.equal(journal.system.length,1);
+  assert.match(journal.system[0].text,/兑换 50 发 17 mm/);
+  assert.match(journal.unit[0].text,/2 次命中，损失 48/);
+  journal.receive([{type:'respawn',robot:me.id,instant:true,time:8.2},hit(8.3),hit(10)],frame);
+  assert.equal(journal.unit.length,4);
+  assert.equal(journal.unit[1].text,'满血复活');
+  assert.match(journal.unit[2].text,/1 次命中，损失 24/);
+  journal.receive([hit(11)],frame);
+  assert.equal(journal.unit.length,4);
+  assert.equal(journal.unit[0].text,'满血复活');
+});
 
 test('the sight shows reserve shots separately and never credits another holder',()=>{
   const world={zones:{red_fortress:{occupants:[player.id]}},positions:{red_outpost:{controller:'blue'}},

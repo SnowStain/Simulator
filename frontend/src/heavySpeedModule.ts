@@ -3,19 +3,15 @@ import shell from './speedModule.json';
 import {stockMast} from './stockGripper';
 
 const cache=new WeakMap<THREE.Object3D,THREE.Object3D>();
-// The stock and six-axis quick releases are separate joints. Keep their physical
-// firing origins and place only the two connected pieces of the balance SM01 on them.
+// The six-axis launcher ships with its own detector. Only retrofit stock masts.
 export function heavySpeedModule(source:THREE.Object3D,url:string) {
-  const stock=stockMast(url);
-  if(!stock&&url!=='/assets/robot-heavy-concept.glb')return source;
+  if(!stockMast(url))return source;
   const cached=cache.get(source);if(cached)return cached;
   const scene=source.clone(true);
-  const parent=scene.getObjectByName(stock?'GunPitch':'HCLauncher');
+  const parent=scene.getObjectByName('GunPitch');
   if(!parent)return source;
-  const end=stock ? .300 : .304;
-  const module=parent.getObjectByName('MuzzleSpeedModule');
-  if(stock&&module)module.removeFromParent();
-  const start=stock ? .130 : .146;
+  parent.getObjectByName('MuzzleSpeedModule')?.removeFromParent();
+  const start=.130,end=.300;
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(shell.points,3));
   geometry.setIndex(shell.indices);

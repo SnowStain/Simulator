@@ -72,7 +72,7 @@ export function bindRobotLod(asset:THREE.Object3D){
   void pending.then(levels=>{
     if(!levels.length)return;
     asset.traverse(n=>{
-      if(!(n instanceof THREE.Mesh)||n instanceof THREE.SkinnedMesh||Array.isArray(n.material))return;
+      if(!(n instanceof THREE.Mesh)||n instanceof THREE.SkinnedMesh||Array.isArray(n.material)||n.geometry.hasAttribute('aJoint'))return;
       const near=n.geometry,mid=variant(near,levels[0])??near;
       const far=variant(near,levels[1]);
       if(mid===near&&!far)return;

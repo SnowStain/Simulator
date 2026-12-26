@@ -2,6 +2,10 @@
 //! A policy's per-slot RPC and the existing debug pilot remain autonomous inputs.
 use super::*;
 
+fn valid_task(value: &Value) -> bool {
+    matches!(value.as_str(), Some("attack" | "scout" | "intercept" | "dock"))
+}
+
 fn order_kind(action: &Value) -> Option<&str> {
     let obj = action.as_object()?;
     if obj.contains_key("posture") {
@@ -17,7 +21,9 @@ fn order_kind(action: &Value) -> Option<&str> {
     let valid = match kind.as_str() {
         "dart_open" | "dart_switch" | "radar_wave" => value.is_string(),
         "dart_fire" => value == true,
-        "drone_mode" => matches!(value.as_str(), Some("attack" | "scout" | "intercept")),
+        "drone_mode" => valid_task(value),
+        "drone_order" => value.as_object().is_some_and(|o| o.len() == 2
+            && matches!(value["index"].as_u64(), Some(1..=4)) && valid_task(&value["mode"])),
         "marker" => value.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(Value::is_number)),
         "buy_ammo" => value.as_object().is_some_and(|o| {
             o.len() == 2 && value["amount"].is_u64() && value["remote"].is_boolean()
@@ -80,22 +86,15 @@ impl Engine {
             let mut receipt = json!({"request_id":id, "team":team, "robot":idx.map(|i| &self.robots[i].id),
                 "kind":kind, "fee":0, "cost":0});
             let result = match (idx, kind) {
-                (Some(i), Some("drone_mode")) if self.robots[i].role == "aerial" => {
-                    let r = &mut self.robots[i];
-                    if r.red_card || !r.alive {
-                        Err("机库已停用".into())
-                    } else {
-                        let mode = action["drone_mode"].as_str().unwrap();
-                        if r.drone_mode != mode {
-                            r.drone_mode = mode.into();
-                            for d in &mut r.drones {
-                                d.mission = Default::default();
-                            }
-                        }
-                        Ok((0., 0.))
-                    }
+                (Some(i), Some("drone_mode" | "drone_order")) if self.robots[i].role == "aerial" => {
+                    let individual = &action["drone_order"];
+                    let mode = action["drone_mode"].as_str().unwrap_or_else(|| individual["mode"].as_str().unwrap());
+                    let index = individual["index"].as_u64();
+                    receipt["index"] = json!(index);
+                    receipt["mode"] = json!(mode);
+                    self.assign_flight(i,index,mode).map(|()| (0.,0.))
                 }
-                (_, Some("drone_mode")) => Err("该编号未部署无人机库".into()),
+                (_, Some("drone_mode" | "drone_order")) => Err("该编号未部署无人机库".into()),
                 (_, Some(k @ ("dart_open" | "dart_switch" | "dart_fire"))) if slot == Some(8) => {
                     receipt["robot"] = Value::Null;
                     self.dart_order(team,k,&action[k])

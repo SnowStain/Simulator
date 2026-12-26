@@ -5,3 +5,30 @@
 .soul-transport time{font:14px Consolas,monospace}
 .soul-transport a{display:flex;gap:6px;align-items:center;color:var(--gold)}
 .soul-transport select{padding:8px}
+.soul-archive{position:relative;isolation:isolate;overflow:hidden;--cx:81%;--cy:5%;padding:clamp(25px,5vh,64px) 4.5vw}
+.soul-archive>.soul-globe{width:min(75vw,850px);pointer-events:none;opacity:.26;z-index:-1}
+.soul-archive .archive-heading{gap:12px}
+.soul-archive .archive-heading h1{font:900 clamp(28px,3.3vw,64px) var(--display);margin-top:1vh}
+.soul-archive .archive-heading button{font-size:14px;white-space:nowrap}
+.soul-archive .archive-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:2.5vw;border-color:var(--edge);padding:2.5vh 0}
+.soul-archive .archive-stats>div{background:none;display:grid;gap:8px;border-left:2px solid var(--violet);padding-left:1.5vw}
+.soul-archive .archive-stats span,.soul-archive .match-history th,.soul-archive .archive-selection-toolbar{font-size:clamp(13px,1vw,18px);color:var(--glow)}
+.soul-archive .archive-stats strong{color:white;font:800 clamp(24px,2.5vw,52px) var(--display)}
+.soul-archive .table-shell,.soul-archive .archive-selection-toolbar{border-radius:0}
+.soul-archive .table-shell{overflow-x:auto;background:#160f28de}
+.soul-archive .match-history td{padding:18px 14px;font-size:clamp(13px,1vw,18px);border-color:var(--edge);color:var(--glow)}
+.soul-archive .match-history :is(small,code,.status-tag),.soul-archive .archive-selection-toolbar span{font-size:12px;color:var(--soft)}
+.soul-archive .match-history button,.soul-archive .archive-selection-toolbar button{font-size:13px}
+.soul-archive .match-history button:first-child:not(:disabled),.soul-archive .empty-archive button{background:#6136d5}
+.soul-archive .match-history button:hover:not(:disabled){background:var(--violet)}
+.soul-archive .table-shell:has(.empty-archive) table{display:none}
+.soul-archive .empty-archive{min-height:39vh;color:var(--soft);justify-content:center;text-align:center}
+.soul-archive .empty-archive svg{width:46px;height:46px;color:#b193ff}
+.soul-archive .empty-archive p{font-size:16px}
+.soul-archive .empty-archive button{font-size:16px;padding:14px 32px;color:white;border-left:3px solid var(--signal)}
+.soul-archive .delete-match-dialog{background:#1d1334;border-radius:0}
+@media(max-width:760px){
+  .soul-archive .archive-stats{grid-template-columns:1fr 1fr;gap:20px}
+  .soul-archive .archive-heading .bay-overline{font-size:10px;gap:5px;letter-spacing:0}
+  .soul-archive .match-history td{padding:12px}
+}

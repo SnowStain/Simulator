@@ -1,0 +1,51 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const ts=require('typescript'),THREE=require('three');
+
+test('drone trails follow simulation time and reset on seeking, docking and a new game',()=>{
+  const scope={exports:{},require};
+  const src=fs.readFileSync(path.join(__dirname,'../frontend/src/droneWake.ts'),'utf8');
+  vm.runInNewContext(ts.transpileModule(src,{compilerOptions:{
+    module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022
+  }}).outputText,scope);
+  const wake=new scope.exports.DroneWake('red');
+  const [ribbon,sparks]=wake.group.children;
+  const d={state:'flying',vx:3,vy:0,vz:0};
+  const sample=(t,generation='1')=>wake.update(d,new THREE.Vector3(3*t,1,0),t,generation);
+  sample(0);
+  assert.ok(!ribbon.visible&&!sparks.visible);
+  for(let i=1;i<160;i++)sample(i*.02);
+  assert.ok(ribbon.visible);
+  const count=ribbon.geometry.drawRange.count;
+  assert.ok(count>0&&count<=ribbon.geometry.index.count);
+  sample(3.18);
+  assert.equal(ribbon.geometry.drawRange.count,count);
+  d.flight_phase='recover';
+  sample(3.2);
+  assert.ok(sparks.visible);
+  d.state='disabled';
+  sample(3.25);
+  sample(3.6);
+  assert.ok(!sparks.visible);
+  d.grounded=true;
+  sample(3.7);
+  assert.ok(sparks.visible);
+  sample(4.2);
+  assert.ok(!ribbon.visible&&!sparks.visible);
+  d.state='flying';
+  d.flight_phase='';
+  sample(4.3);sample(4.4);
+  assert.ok(ribbon.visible);
+  sample(3.1);
+  assert.ok(!ribbon.visible&&!sparks.visible);
+  sample(3.2);
+  assert.ok(ribbon.visible);
+  sample(3.3,'2');
+  assert.ok(!ribbon.visible);
+  sample(3.4,'2');
+  d.state='docked';
+  sample(3.5,'2');
+  assert.ok(!ribbon.visible);
+  wake.dispose();
+});

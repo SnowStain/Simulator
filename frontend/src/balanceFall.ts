@@ -18,46 +18,84 @@ function direction(r:Robot){
   return Math.abs(v)>.12?Math.sign(v):Math.abs(lean)>.025?Math.sign(lean):-1;
 }
 
-// Lowest supports of the assembled vehicle, including the moving muzzle and tire
-// tread. Use transformed vertices, not corners of a rotated bounding box.
-function support(asset:T.Object3D,arena:Arena){
-  asset.updateWorldMatrix(true,true);
-  let lift=-Infinity;
-  const point=new T.Vector3();
-  const bounds=new T.Box3().setFromObject(asset);
-  const terrain=arena.terrain.filter(t=>t.x<=bounds.max.x+arena.width/2&&t.x+t.w>=bounds.min.x+arena.width/2
-    &&t.y<=bounds.max.z+arena.height/2&&t.y+t.h>=bounds.min.z+arena.height/2);
-  const ceiling=terrain.reduce((h,t)=>Math.max(h,t.base_elevation??0,t.elevation+(t.bump_height??0)),0)
-    +arena.height*.5*Math.abs(Math.tan((arena.floor_slope_deg??(arena.name==='rmuc2026'?1.5:0))*Math.PI/180));
+// Capture physical links before the renderer hides them behind joint batches.
+// The batch's local vertices have no joint transforms until the vertex shader.
+function bindSupports(asset:T.Object3D,wheels:T.Object3D[]){
+  const parts:T.Mesh[]=[];
   asset.traverse(o=>{
-    if(!(o instanceof T.Mesh)||!o.visible)return;
-    const p=o.geometry.attributes.position;
-    for(let i=0;i<p.count;i++){
-      point.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld);
-      if(ceiling-point.y<=lift)continue;
-      lift=Math.max(lift,terrainHeight(arena,point.x+arena.width/2,point.z+arena.height/2,terrain)-point.y);
-    }
+    if(!(o instanceof T.Mesh)||o instanceof T.InstancedMesh||o.geometry.hasAttribute('aJoint'))return;
+    if(!o.geometry.boundingBox)o.geometry.computeBoundingBox();
+    parts.push(o);
   });
-  return lift;
+  const hull=parts.filter(o=>{
+    for(let j:T.Object3D|null=o;j;j=j.parent)if(wheels.includes(j))return false;
+    return true;
+  });
+  const box=new T.Box3(),nearby:Arena['terrain']=[];
+  let last=0;
+  function support(arena:Arena){
+    asset.updateWorldMatrix(true,true);
+    const dx=arena.width/2,dz=arena.height/2;
+    const slope=Math.tan((arena.floor_slope_deg??(arena.name==='rmuc2026'?1.5:0))*Math.PI/180);
+    let lift=-Infinity;
+    // The same link usually supports consecutive poses. Check it first and
+    // reject whole links whose lowest point cannot touch even the highest
+    // ground in their footprint. Only actual vertices determine the lift.
+    const start=last;
+    for(let k=0;k<parts.length;k++){
+      const index=(start+k)%parts.length,o=parts[index],g=o.geometry;
+      // A shared LOD may have been prepared before the first bounds pass.
+      if(!g.boundingBox)g.computeBoundingBox();
+      box.copy(g.boundingBox!).applyMatrix4(o.matrixWorld);
+      const left=box.min.x+dx-1e-8,right=box.max.x+dx+1e-8;
+      const top=box.min.z+dz-1e-8,bottom=box.max.z+dz+1e-8;
+      const floor=(slope>=0?dz-Math.max(0,box.min.z,-box.max.z):dz-Math.max(-box.min.z,box.max.z))*slope;
+      let ceiling=floor;
+      nearby.length=0;
+      for(const t of arena.terrain){
+        if(t.x>right||t.x+t.w<left||t.y>bottom||t.y+t.h<top)continue;
+        nearby.push(t);
+        if(t.plane_m){
+          const [a,b,c]=t.plane_m;
+          ceiling=Math.max(ceiling,a*(a>0?right:left)+b*(b>0?bottom:top)+c);
+        }else if(t.profile_m){
+          for(const row of t.profile_m)ceiling=Math.max(ceiling,floor+row[1]);
+        }else ceiling=Math.max(ceiling,floor+Math.max(t.base_elevation??0,t.elevation+Math.max(0,t.bump_height??0)));
+      }
+      if(ceiling-box.min.y<=lift)continue;
+      const p=g.attributes.position,m=o.matrixWorld.elements;
+      for(let i=0;i<p.count;i++){
+        const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+        const h=m[1]*x+m[5]*y+m[9]*z+m[13];
+        if(ceiling-h<=lift)continue;
+        const u=m[0]*x+m[4]*y+m[8]*z+m[12]+dx,v=m[2]*x+m[6]*y+m[10]*z+m[14]+dz;
+        const gap=terrainHeight(arena,u,v,nearby)-h;
+        if(gap>lift){lift=gap;last=index;}
+      }
+    }
+    return lift;
+  }
+  return {support,hull};
 }
 
 // Find first hull contact about the actual wheel axis for the loss-of-balance swing.
-function contactAngle(asset:T.Object3D,wheels:T.Object3D[],sign:number,radius:number){
+function contactAngle(asset:T.Object3D,wheels:T.Object3D[],hull:T.Mesh[],sign:number,radius:number){
   asset.updateWorldMatrix(true,true);
   const inv=asset.matrixWorld.clone().invert(),v=new T.Vector3();
   const axle=wheels[0].position.clone().lerp(wheels[1].position,.5);
-  let angle=Math.PI/2;
-  asset.traverse(o=>{
-    if(!(o instanceof T.Mesh)||!o.visible)return;
-    for(let j:T.Object3D|null=o;j;j=j.parent)if(wheels.includes(j))return;
-    const m=inv.clone().multiply(o.matrixWorld),p=o.geometry.attributes.position;
+  let angle=Math.PI/2,sin=1,cos=0;
+  const m=new T.Matrix4();
+  for(const o of hull){
+    m.multiplyMatrices(inv,o.matrixWorld);
+    const p=o.geometry.attributes.position;
     for(let i=0;i<p.count;i++){
       v.fromBufferAttribute(p,i).applyMatrix4(m).sub(axle);
       const x=sign*v.x;
-      if(x<=radius)continue;
+      if(x<=radius||v.y*cos-x*sin>=-radius)continue;
       angle=Math.min(angle,Math.atan2(v.y,x)+Math.asin(radius/Math.hypot(x,v.y)));
+      sin=Math.sin(angle);cos=Math.cos(angle);
     }
-  });
+  }
   return -sign*angle;
 }
 
@@ -70,6 +108,7 @@ export function bindBalanceFall(url:string,asset:T.Object3D,rig:LegRig|null,whee
   const chassis=asset.getObjectByName('Chassis_CAD')!;
   const sole=new T.Box3().setFromObject(chassis,true).min.y;
   const radius=new T.Box3().setFromObject(wheels[0],true).getSize(new T.Vector3()).y/2;
+  const {support,hull}=bindSupports(asset,wheels);
   const {hip_height_m:hip,cadRadiusDelta:delta=0}=rig.geometry;
   const lerp=T.MathUtils.lerp;
   const ease=(x:number)=>smooth(T.MathUtils.clamp(x,0,1));
@@ -107,7 +146,7 @@ export function bindBalanceFall(url:string,asset:T.Object3D,rig:LegRig|null,whee
         if(!saved.legs)saved.legs=wheels.map(w=>Math.hypot(w.position.x,hip-w.position.y)-delta);
         poseLegs(rig,saved.legs,wheels,saved.hip_angle??0);
         turret.rotation.y=source.heading-source.aim;gun.rotation.z=source.pitch;gun.position.x=gunX;
-        angle=contactAngle(asset,wheels,direction(source),radius);
+        angle=contactAngle(asset,wheels,hull,direction(source),radius);
         if(reset&&!powered(old))startTime=time-1;
       }else{
         riseLegs=lengths.slice();riseHip=swing;riseAngle=lastAngle;
@@ -152,7 +191,7 @@ export function bindBalanceFall(url:string,asset:T.Object3D,rig:LegRig|null,whee
     pivot.copy(wheels[0].position).lerp(wheels[1].position,.5);
     asset.rotation.z=lastAngle;
     asset.position.copy(pivot).applyQuaternion(asset.quaternion).negate().add(pivot);
-    const lift=support(asset,arena);
+    const lift=support(arena);
     group.position.y+=on&&lift<0?lift*(1-ease((finish-.88)/.12)):lift;
     if(settled)pos.copy(group.position);
   };

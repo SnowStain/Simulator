@@ -1,4 +1,4 @@
-"""One real-time driver's seat, separate from the strategy broadcast."""
+"""Real-time seat ownership and driver commands."""
 from dataclasses import dataclass, field
 import asyncio
 import math
@@ -20,6 +20,7 @@ PLAYER_HEAVY = 2711
 PLAYER_SENTRY = 2771
 SENTRY_SKIN = "dogleg"
 HEAVY_SKIN = "heavy-concept"
+HEAVY_SKINS = {PLAYER_HEAVY: HEAVY_SKIN, 2712: "heavy-dual"}
 
 
 def roster_rules():
@@ -32,7 +33,7 @@ def roster_rules():
         rules["legal_models"] = [
             model for model in rules["legal_models"]
             if (designs[str(model)]["role"] != "infantry" or model in infantry)
-            and (designs[str(model)]["role"] != "heavy" or model == PLAYER_HEAVY)
+            and (designs[str(model)]["role"] != "heavy" or model in HEAVY_SKINS)
             and (designs[str(model)]["role"] != "sentry" or model == PLAYER_SENTRY)
         ]
         lineup = dict(rules["default_lineup"])
@@ -176,7 +177,7 @@ def deployment(request):
         source = request.lineup if own or request.opponent_lineup is None else request.opponent_lineup
         lineup = lineups[team] = normalize_team_lineup(source, request.season)
         if any(model not in allowed for model in lineup.values()):
-            raise ValueError("单人步兵仅可选择 305、2733，重装仅可选择六轴快换重装，哨兵仅可选择狗腿哨兵")
+            raise ValueError("单人步兵仅可选择 In_Bal_01、In_Cro_01，重装为 H_01_test、华农26双臂魔改，哨兵为 Sen_DL_01")
         requested = request.modes.get(team, {})
         if requested.keys() - lineup.keys():
             raise ValueError("控制设置包含无效机位")
@@ -195,10 +196,11 @@ def deployment(request):
         if not active:
             raise ValueError("双方至少各有一台机器人上场")
         skins = options[team + "_skins"] = dict(request.red_skins if team == "red" else request.blue_skins)
-        for model, skin, message in ((PLAYER_HEAVY, HEAVY_SKIN, "单人重装仅可使用六轴快换外观"),
-                                     (PLAYER_SENTRY, SENTRY_SKIN, "单人哨兵仅可使用狗腿哨兵")):
+        for model, skin in HEAVY_SKINS.items():
             if model in active and skins.setdefault(str(model), skin) != skin:
-                raise ValueError(message)
+                raise ValueError("单人重装须使用与机体对应的内置外观")
+        if PLAYER_SENTRY in active and skins.setdefault(str(PLAYER_SENTRY), SENTRY_SKIN) != SENTRY_SKIN:
+            raise ValueError("单人哨兵仅可使用狗腿哨兵")
         if not own and request.opponent_lineup is None and 305 in active:
             skins.setdefault("305", "balance")
     return options, {"season": request.season, "team": request.team, "slot": request.slot,
@@ -221,18 +223,22 @@ def describe(metadata, driver):
         metadata["team_lineup"] = lineups["red"]
     else:
         metadata.update(red_lineup=lineups["red"], blue_lineup=lineups["blue"])
+    names = {(p["team"], str(p["slot"])): p["name"] for p in driver.get("players", [])}
     for team, entry in metadata["teams"].items():
-        entry["display_name"] = "玩家队伍" if team == driver["team"] else "对方队伍"
+        entry["display_name"] = {"red": "ARTINX", "blue": "BRTINX"}[team]
         for index, (slot, model) in enumerate(lineups[team].items()):
             mode = driver["modes"][team][slot]
             if mode != "ai":
-                name = "本地玩家" if mode == "player" else "原地待机"
+                name = names.get((team, slot), "本地玩家") if mode == "player" else "原地待机"
                 entry["cards"][index] = {"name": name, "model": model, "version": ""}
 
 
-async def accept_local(websocket: WebSocket):
+async def accept_local(websocket: WebSocket, *, lan=False):
     origin = websocket.headers.get("origin")
-    allowed = {f"http://{websocket.headers.get('host')}", "http://127.0.0.1:5173", "http://localhost:5173"}
+    scheme = "https" if websocket.url.scheme == "wss" else "http"
+    allowed = {f"{scheme}://{websocket.headers.get('host')}"}
+    if not lan:
+        allowed.update(("http://127.0.0.1:5173", "http://localhost:5173"))
     if origin and origin not in allowed:
         await websocket.close(code=1008)
         return False
@@ -242,19 +248,27 @@ async def accept_local(websocket: WebSocket):
 
 def register(app, room):
     def check_match(message):
-        if (message.match_id != room.match_id or not room.busy or not room.seat or
+        if (message.match_id != room.match_id or not room.busy or
                 room.stopping or room.frame["status"] == "finished"):
             raise HTTPException(409, "本次驾驶已结束，请返回备战")
-        room.seat.check(message, room.frame["tick"])
-        room.seat.last_seen = time.monotonic()
+        seat = room.lobby.member(message.player_id) if room.lobby else room.seat
+        if not seat:
+            raise HTTPException(409, "当前玩家没有该机位的控制权")
+        seat.check(message, room.frame["tick"])
+        seat.last_seen = time.monotonic()
+        if room.lobby and not isinstance(message, DriveControl) and (
+                not seat.loaded or seat.suspended or seat.disconnected):
+            raise HTTPException(409, "请先返回驾驶")
+        return seat
 
     def require_running(message):
-        check_match(message)
+        seat = check_match(message)
         if (room.waiting_for_scene or room.paused or room.prematch or not room.battle
                 or room.frame["status"] != "running"):
             raise HTTPException(409, "比赛尚未开始或已暂停")
 
-    @app.post("/api/drive/start")
+        return seat
+
     def start(request: DriveStart):
         if request.slot not in seasons.roles(request.season):
             raise HTTPException(409, "请选择该赛季有效的机位")
@@ -266,11 +280,15 @@ def register(app, room):
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    if not room.lobby:
+        app.post("/api/drive/start")(start)
+
     @app.post("/api/drive/control")
     def control(request: DriveControl):
         with room.lock:
-            check_match(request)
-            room.seat.sequence = room.seat.armor_sequence = request.sequence
+            seat = check_match(request)
+            key = seat.team, str(seat.slot)
+            seat.sequence = seat.armor_sequence = request.sequence
             stage = room.prematch and room.prematch["stage"]
             if request.command in ("skip_prematch", "confirm_profile", "profile"):
                 if not room.battle or room.paused or room.battle.match.tick != 0:
@@ -280,22 +298,44 @@ def register(app, room):
                 elif room.prematch["lineup"]:
                     if request.command != "skip_prematch":
                         raise HTTPException(409, "请等阵容展示结束")
-                    room.skip_prematch = True
+                    if room.lobby:
+                        seat.skipped = True
+                        room.lobby.check_stage()
+                    else:
+                        room.skip_prematch = True
                 elif request.command == "skip_prematch":
                     raise HTTPException(409, "阵容展示已结束")
                 else:
-                    role = seasons.roles(room.driver["season"])[room.seat.slot]
+                    role = seasons.roles(room.driver["season"])[seat.slot]
                     if request.command == "confirm_profile":
-                        if role in ("infantry", "hero") and room.battle.driver_profile is None:
+                        if role in ("infantry", "hero") and key not in room.battle.driver_profiles:
                             raise HTTPException(409, "请先完成性能选择")
-                        room.skip_prematch = True
+                        if room.lobby:
+                            seat.confirmed = True
+                            room.lobby.check_stage()
+                            room.advance_revision()
+                        else:
+                            room.skip_prematch = True
                         return {"ok": True}
+                    if room.lobby and seat.confirmed:
+                        raise HTTPException(409, "性能设置已确认")
                     if role == "infantry" and isinstance(request.profile, InfantryProfile):
-                        room.battle.driver_profile = request.profile.model_dump()
+                        room.battle.driver_profiles[key] = request.profile.model_dump()
                     elif role == "hero" and isinstance(request.profile, str):
-                        room.battle.driver_profile = request.profile
+                        room.battle.driver_profiles[key] = request.profile
                     else:
                         raise HTTPException(409, "此机体不适用所选性能配置")
+            elif room.lobby:
+                if request.command == "ready":
+                    seat.loaded = True
+                    seat.suspended = False
+                    room.lobby.check_stage()
+                elif request.command == "stop":
+                    room.lobby.leave(seat)
+                else:
+                    seat.suspended = request.command == "pause"
+                    if seat.suspended and room.battle:
+                        room.battle.set_manual(seat.team, seat.slot, None)
             elif request.command == "ready":
                 room.waiting_for_scene = False
             elif request.command == "stop":
@@ -314,10 +354,11 @@ def register(app, room):
     @app.post("/api/commander")
     def order(request: DriveOrder):
         with room.lock:
-            require_running(request)
-            seat = room.seat
+            seat = require_running(request)
             if seat.team != request.team or seasons.roles(room.driver["season"])[seat.slot] != "aerial":
                 raise HTTPException(409, "仅指挥手可向己方下达指令")
+            if (seat.team, str(request.slot)) in room.battle.ground_slots:
+                raise HTTPException(409, "该机位由玩家驾驶")
             if "radar_wave" in request.action:
                 raise HTTPException(409, "该操作不属于指挥手")
             try:
@@ -331,16 +372,26 @@ def register(app, room):
     def send(request: DriveInput):
         with room.lock:
             if request.countdown is not None:
-                check_match(request)
+                seat = check_match(request)
                 if (room.paused or not room.battle or
                         not room.prematch or room.prematch["stage"] != "countdown" or
                         not 0 <= room.prematch["sample"] - request.countdown <= math.ceil(PLAYER_COAST / DT)):
                     raise HTTPException(409, "倒计时驾驶指令已过期")
             else:
-                require_running(request)
+                seat = require_running(request)
+            if room.lobby:
+                # Fields read by Python targeting code must be safe before the simulation thread sees them.
+                action = request.action
+                def coordinate(v):
+                    return type(v) in (int, float) and -2**31 <= v < 2**31
+                point = action.get("aim_point")
+                if (any(k in action and not coordinate(action[k]) for k in ("aim", "pitch")) or
+                        point is not None and (not isinstance(point, list) or len(point) != 3 or not all(map(coordinate, point)))):
+                    raise HTTPException(409, "瞄准坐标无效")
             try:
-                player = room.player_control(request.model_dump(include=set(PlayerRequest.model_fields)))
-                room.seat.sequence = request.sequence
+                player = room.player_control(request.model_dump(include=set(PlayerRequest.model_fields)),
+                                             sequence=request.sequence if request.countdown is None else None)
+                seat.sequence = request.sequence
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
             return {"ok": True, "player": player}
@@ -349,7 +400,7 @@ def register(app, room):
     async def steering(websocket: WebSocket):
         # Keep steering independent of snapshot writes. One reader applies
         # messages in wire order through exactly the same seat checks as POST.
-        if not await accept_local(websocket):
+        if not await accept_local(websocket, lan=bool(room.lobby)):
             return
         try:
             while True:
@@ -374,10 +425,9 @@ def register(app, room):
     @app.post("/api/drive/armor")
     def armor(request: DriveArmor):
         with room.lock:
-            require_running(request)
+            owner = require_running(request)
             if room.driver["season"] != "2027":
                 raise HTTPException(409, "仅 2027 单人对局可操作自适应装甲")
-            owner = room.seat
             try:
                 result = room.battle.queue_armor(owner.team, owner.slot, request.selection)
             except ValueError as exc:

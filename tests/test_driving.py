@@ -227,6 +227,9 @@ class DrivingTests(unittest.TestCase):
         self.stop(seq)
 
     def test_single_player_only_accepts_2027(self):
+        speeds = self.client.get("/api/health").json()["projectile_speed"]["2027"]
+        self.assertEqual(speeds["infantry"], 25)
+        self.assertEqual(speeds["heavy"], 15.6)
         for path in ("/api/health", "/api/models", "/api/drive/models"):
             self.assertEqual(list(self.client.get(path).json()["seasons"]), ["2027"])
         self.assertEqual(self.client.get("/api/arena-preview?map=rmuc2026").status_code, 422)
@@ -244,20 +247,24 @@ class DrivingTests(unittest.TestCase):
             infantry = [mid for mid in rules["legal_models"] if hardware["models"][str(mid)]["role"] == "infantry"]
             self.assertEqual(infantry, [305, 2733])
             heavy = [mid for mid in rules["legal_models"] if hardware["models"][str(mid)]["role"] == "heavy"]
-            self.assertEqual(heavy, [2711])
+            self.assertEqual(heavy, [2711, 2712])
             self.assertEqual([rules["default_lineup"][str(k)] for k in (3, 4)], [2733, 305])
             self.assertEqual(rules["slots"], list(seasons.slots(season)))
         self.assertIn(3, self.client.get("/api/models").json()["seasons"]["2027"]["legal_models"])
         lineup = hardware["seasons"]["2027"]["default_lineup"]
         data = dict(team="blue", slot=7, season="2027", lineup=lineup)
         self.assertEqual(hardware["models"]["2711"]["asset"], "/assets/robot-heavy-concept.glb")
-        self.assertEqual(hardware["models"]["2771"]["name"], "狗腿哨兵")
+        self.assertEqual(hardware["models"]["2712"]["asset"], "/assets/robot-heavy-dual.glb")
+        self.assertEqual({k: v["name"] for k, v in hardware["models"].items()},
+                         {"2711": "H_01_test", "2712": "华农26双臂魔改", "305": "In_Bal_01", "2733": "In_Cro_01",
+                          "2771": "Sen_DL_01", "2761": "UAV_4_01", "2762": "UAV_2_01", "2763": "UAV_3_01"})
         self.assertNotIn("2772", hardware["models"])
         for model in (3, 4, 7, 301, 302, 303, 304, 2731, 2732):
             response = self.client.post("/api/drive/start", json={**data, "lineup": {**lineup, "4": model}})
             self.assertEqual(response.status_code, 409)
         for changes in ({"lineup": {**lineup, "7": 2772}}, {"blue_skins": {"2771": "balance"}},
-                        {"lineup": {**lineup, "1": 2712}}, {"lineup": {**lineup, "1": 2713}},
+                        {"lineup": {**lineup, "1": 2712}, "blue_skins": {"2712": "heavy-concept"}},
+                        {"lineup": {**lineup, "1": 2713}},
                         {"red_skins": {"2711": ""}}, {"blue_skins": {"2711": "balance"}},
                         {"slot": 2}, {"lineup": {**lineup, "3": 2711}},
                         {"lineup": {**lineup, "6": 6}}, {"lineup": {**lineup, "radar": 1}},
@@ -267,6 +274,17 @@ class DrivingTests(unittest.TestCase):
             self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(self.client.post("/api/drive/start", json={**data, "slot": "7"}).status_code, 422)
         self.assertFalse(self.room.busy)
+
+    def test_dual_heavy_driver_and_opponent(self):
+        lineup = {**roster_rules()["2027"]["default_lineup"], "1": 2712}
+        self.start(slot=1, lineup=lineup)
+        self.control("ready", 1)
+        self.wait_tick(12)
+        for team in ("red", "blue"):
+            bot = next(r for r in self.room.frame["robots"] if r["id"] == team + "-1")
+            self.assertEqual((bot["model_slot"], bot["arm_count"]), (2712, 2))
+            self.assertEqual(self.room.metadata["skins"][team]["2712"]["id"], "heavy-dual")
+        self.assertEqual(self.room.battle.driver_slot, ("blue", "1"))
 
     def test_command_seat_drives_sentry_only_after_receipt_and_preserves_air_ai(self):
         self.start(slot=6, sentry_mode="semi_automatic", modes={"blue":{"7":"idle"}})
@@ -347,6 +365,8 @@ class DrivingTests(unittest.TestCase):
         self.assertEqual({(t, slots[0]) for t, slots, _ in battle.policies}, {("red", 3), ("blue", 3)})
         self.assertTrue(all(not policy.disabled and not policy.errors for _, _, policy in battle.policies))
         self.assertEqual(battle.metadata["roster"], {"red": [3, 6], "blue": [1, 3, 7]})
+        self.assertEqual(battle.metadata["teams"]["red"]["display_name"], "ARTINX")
+        self.assertEqual(battle.metadata["teams"]["blue"]["display_name"], "BRTINX")
         self.assertEqual(battle.metadata["teams"]["blue"]["cards"][-1]["name"], "本地玩家")
         for r in self.room.frame["robots"]:
             start = robots[r["id"]]
@@ -371,6 +391,13 @@ class DrivingTests(unittest.TestCase):
         self.stop(2)
 
     def test_paired_hangar_identical_infantry_and_ownership(self):
+        def check_controllers():
+            battle = self.room.battle
+            self.assertCountEqual([(team, slots[0]) for team, slots, _ in battle.policies],
+                                  [(team, slot) for team in ("red", "blue") for slot in (1, 3, 4, 7)
+                                   if (team, slot) != ("blue", 7)])
+            self.assertEqual(set(battle.flight_orders), {("red", "6"), ("blue", "6")})
+
         lineup = {"1": 2711, "3": 305, "4": 305, "6": 2762, "7": 2771}
         first = self.start(lineup=lineup, blue_skins={"2711": "heavy-concept"})
         self.send(1, 409)
@@ -378,7 +405,7 @@ class DrivingTests(unittest.TestCase):
         self.assertFalse(self.app.state.arena.busy)
         self.control("ready", 1)
         self.wait_tick(10)
-        self.assertEqual(len(self.room.battle.policies), 9)
+        check_controllers()
         for team in ("red", "blue"):
             actual = {str(robot["slot"]): robot["model_slot"] for robot in self.room.frame["robots"]
                       if robot["team"] == team}
@@ -415,7 +442,7 @@ class DrivingTests(unittest.TestCase):
         self.control("stop", 100, 409, match_id=first)
         self.control("ready", 1)
         self.wait_tick(2)
-        self.assertEqual(len(self.room.battle.policies), 9)
+        check_controllers()
         self.assertEqual(self.room.frame["adaptive_armor"]["pilot"], "blue")
         self.send(2)
         self.stop(3)

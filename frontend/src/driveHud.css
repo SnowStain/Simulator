@@ -60,6 +60,7 @@
 .pilot-backdrop.drive-core-shade{background:#02070c20}
 .viewport:has(.drive-core) :is(.drive-personal,.drive-quick,.pilot-readout,.pilot-status){display:none}
 .pilot-panel.drive-core{
+  max-height:93vh;overflow-y:auto;
   inset:50% 18px auto auto;transform:translateY(-50%);width:min(364px,42%);min-width:306px;zoom:clamp(.9,var(--hud-zoom,1),1.09);
   max-width:calc(100% - 30px);padding:16px;gap:10px;background:#08121ef7;border-top-color:var(--drive-gold)
 }

@@ -122,7 +122,7 @@ export function robotPlate(robot:Robot,eye:[number,number,number]){
     const side=face%2?robot.armor_side_hit_center_m:undefined;
     const reach=side?.[0]??((face%2===0?size[0]:size[1])/2-.032);
     const height=side?.[1]??(face%2?(robot.armor_side_center_z_m??robot.armor_center_z_m??.3):(robot.armor_center_z_m??.3));
-    const offset=rotateVector(q,[nx*reach,ny*reach,height]);
+    const offset=rotateVector(q,robot.armor_hit_centers_m?.[face]??[nx*reach,ny*reach,height]);
     const point:[number,number,number]=[robot.x+offset[0],robot.y+offset[1],(robot.z||0)+offset[2]];
     const normal=rotateVector(q,[nx*Math.cos(Math.PI/12),ny*Math.cos(Math.PI/12),Math.sin(Math.PI/12)]);
     const dx=eye[0]-point[0],dy=eye[1]-point[1],dz=eye[2]-point[2];

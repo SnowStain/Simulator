@@ -7,9 +7,11 @@ import type {OrbitControls as Controls} from 'three-stdlib';
 import * as THREE from 'three';
 import {Pause,Play,RotateCw,ScanLine,Wrench} from 'lucide-react';
 import {cloneForTeam,LED_COLORS} from './teamMaterials';
-import {useRobotScene} from './customModels';
+import {useRobotScene,isCustomAsset} from './customModels';
+import {DeckPreview} from './HangarDeck';
 import {applyArmorNumber,legRig,poseLegs} from './robotRig';
-import {HEAVY_CONCEPT,DEMO_STAGES} from './heavyConcept';
+import {HEAVY_CONCEPT,HEAVY_DUAL,DEMO_STAGES,robotAssetUrl} from './heavyConcept';
+import {bindDualHeavy} from './dualHeavy';
 import {HeavyPreview} from './HeavyPreview';
 import {stockClosure,stockMast} from './stockGripper';
 import type {ArmHardware,RobotHardware,TeamId} from './types';
@@ -27,9 +29,23 @@ export class PreviewBoundary extends Component<{children:ReactNode;onRetry:()=>v
 }
 
 export function PreviewModel({model,slot,team,demo}:{model:RobotHardware;slot:number;team:TeamId;demo:boolean}){
+  if(model.role==='aerial'&&model.drone_count&&model.drone&&!isCustomAsset(model.asset)){
+    return <DeckPreview model={model} team={team} demo={demo}/>;
+  }
+  return <VehiclePreview model={model} slot={slot} team={team} demo={demo}/>;
+}
+
+function VehiclePreview({model,slot,team,demo}:{model:RobotHardware;slot:number;team:TeamId;demo:boolean}){
   const scene=useRobotScene(model.asset),body=useRef<THREE.Group>(null);
   const asset=useMemo(()=>cloneForTeam(scene,team),[scene,team]);
-  const baseBounds=useMemo(()=>{const box=new THREE.Box3().setFromObject(asset);return {center:box.getCenter(new THREE.Vector3()),size:box.getSize(new THREE.Vector3()),floor:box.min.y};},[asset]);
+  const dual=useMemo(()=>model.asset===HEAVY_DUAL?bindDualHeavy(asset,true):null,[asset,model.asset]);
+  const baseBounds=useMemo(()=>{
+    const box=new THREE.Box3().setFromObject(asset);
+    // The dual rig's wheel centres are one tyre radius above local zero.
+    // Unused ore meshes parked at the origin would lower the floor.
+    if(dual)box.min.y=0;
+    return {center:box.getCenter(new THREE.Vector3()),size:box.getSize(new THREE.Vector3()),floor:box.min.y};
+  },[asset,dual]);
   const sizing=useMemo(()=>{
     const {center,size,floor}=baseBounds;
     const legTravel=demo?(model.leg_max_m??0)-(model.leg_nominal_m??0):0;
@@ -53,6 +69,7 @@ export function PreviewModel({model,slot,team,demo}:{model:RobotHardware;slot:nu
   const elapsed=useRef(0);
   useFrame((_,dt)=>{
     elapsed.current=demo?elapsed.current+Math.min(dt,.05):0;const t=elapsed.current;
+    dual?.preview(t);
     if(rig.turret)rig.turret.rotation.y=demo?Math.sin(t*.65)*.5:0;
     if(rig.pitch)rig.pitch.rotation.z=demo&&!model.transform_allowed?Math.sin(t*.8)*.13:0;
     const folded=model.transform_allowed&&demo?(1-Math.cos(t*.9))/2:0;
@@ -100,10 +117,10 @@ export function RobotPreview({model,slot,framing=1}:{model:RobotHardware;slot:nu
   const concept=model.asset===HEAVY_CONCEPT,playhead=useRef(0),[stage,setStage]=useState(0),[playing,setPlaying]=useState(true);
   return <section className="hangar-preview" aria-label={`${model.name}动态3D展示`}>
     <div className="hangar-preview-top"><span><i/> LIVE MODEL <b>{String(model.slot).padStart(3,'0')}</b></span><div className="hangar-team-switch">{(['red','blue'] as const).map(t=><button key={t} className={team===t?'active':''} aria-label={`${t==='red'?'红':'蓝'}方模型配色`} aria-pressed={team===t} onClick={()=>setTeam(t)} style={{'--team-led':LED_COLORS[t]} as React.CSSProperties}>{t==='red'?'RED':'BLUE'}</button>)}</div></div>
-    <PreviewBoundary key={model.asset+attempt} onRetry={()=>{useGLTF.clear(model.asset);setAttempt(n=>n+1);}}><Canvas shadows dpr={[1,1.5]} camera={{fov:33,near:.01,far:40}} gl={{antialias:true,alpha:true}}>
-      <ambientLight intensity={1.4}/><hemisphereLight args={['#dcefff','#192c39',1.4]}/>
-      <directionalLight position={[3,5,4]} intensity={3.5} castShadow shadow-mapSize={[1024,1024]}/><directionalLight position={[-3,2,-2]} intensity={2.7} color="#6bdcff"/>
-      <pointLight position={[0,.35,-1]} color={LED_COLORS[team]} intensity={1.8}/>
+    <PreviewBoundary key={model.asset+attempt} onRetry={()=>{useGLTF.clear(robotAssetUrl(model.asset));setAttempt(n=>n+1);}}><Canvas shadows dpr={[1,1.5]} camera={{fov:33,near:.01,far:40}} gl={{antialias:true,alpha:true}}>
+      <ambientLight intensity={.65}/><hemisphereLight args={['#f3f4ff','#aea59b',1.1]}/>
+      <directionalLight position={[3,5,4]} intensity={3.5} castShadow shadow-mapSize={[1024,1024]}/><directionalLight position={[-3,2,-2]} intensity={2.2} color="#d8e4ff"/>
+      <pointLight position={[0,.35,-1]} color={LED_COLORS[team]} intensity={.45}/>
       <mesh position={[0,-.065,0]} receiveShadow><cylinderGeometry args={[1.12,1.18,.12,64]}/><meshStandardMaterial color="#162735" metalness={.6} roughness={.42}/></mesh>
       <mesh rotation={[-Math.PI/2,0,0]} position={[0,.001,0]}><ringGeometry args={[1.01,1.018,96]}/><meshBasicMaterial color="#80dced" transparent opacity={.55}/></mesh>
       <mesh rotation={[-Math.PI/2,0,0]} position={[0,-.002,0]} receiveShadow><circleGeometry args={[1.11,64]}/><meshStandardMaterial color="#13222e" metalness={.45} roughness={.65}/></mesh>

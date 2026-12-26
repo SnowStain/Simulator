@@ -69,6 +69,9 @@ pub(super) fn grip_roll(r: &Robot, feed: [f64;3], axis: [f64;3]) -> f64 {
     y.dot(&d.cross(&lateral)).atan2(y.dot(&lateral))
 }
 
+#[path = "assembly_grip.rs"]
+pub(super) mod assembly_grip;
+
 pub(super) fn reachable_grip(r:&Robot,arm:&Value,point:[f64;3],feed:[f64;3]) -> bool {
     let local=q(r).inverse();
     let at=Point::from(local*(Vector::from(point)-vector![r.x,r.y,r.z]));
@@ -78,6 +81,9 @@ pub(super) fn reachable_grip(r:&Robot,arm:&Value,point:[f64;3],feed:[f64;3]) -> 
 
 #[path="dogleg.rs"]
 mod dogleg;
+
+#[path = "drone_dynamics.rs"]
+mod drone_dynamics;
 
 // Only lateral hull contacts get a sliding constraint. Keep the normal
 // impulse, all tyre/field contacts, support loads and rescue joints intact.
@@ -131,8 +137,8 @@ pub struct PhysicsWorld {
     jump_ready: Vec<f64>,
     jump_strength: Vec<f64>,
     // Only recorded single-player 305 commands opt into the short landing controller.
-    pub(super) jump_pilot: Option<String>,
-    landing_at: Option<f64>,
+    jump_pilots: Vec<String>,
+    landing_at: Vec<Option<f64>>,
     tuck_until: Vec<f64>,
     /// Step climb: until when the hull is carried onto the tread, when the next step may be
     /// attempted, and the rise the current climb is mounting.
@@ -156,6 +162,8 @@ pub struct PhysicsWorld {
     season: u32,
     /// 2027 aerial robots, per robot index (empty unless that robot is a hangar).
     drone_bodies: Vec<Vec<RigidBodyHandle>>,
+    lift_bodies: Vec<Vec<RigidBodyHandle>>,
+    rune_rotor: Option<(RigidBodyHandle, ColliderHandle)>,
 }
 
 /// What an engineer's arm is doing this tick; the engine derives it from rules state.
@@ -336,8 +344,8 @@ impl PhysicsWorld {
             jump_until: Vec::new(),
             jump_ready: Vec::new(),
             jump_strength: Vec::new(),
-            jump_pilot: None,
-            landing_at: None,
+            jump_pilots: Vec::new(),
+            landing_at: vec![None; robots.len()],
             tuck_until: Vec::new(),
             climb_push_until: Vec::new(),
             climb_ready: Vec::new(),
@@ -351,6 +359,8 @@ impl PhysicsWorld {
             roll_sign: Vec::new(),
             season: arena.season.parse().unwrap_or(2026),
             drone_bodies: Vec::new(),
+            lift_bodies: vec![Vec::new(); robots.len()],
+            rune_rotor: None,
         };
         for (a, b) in [(0.0, 7.5), (7.5, 15.0)] {
             world.prism(
@@ -476,21 +486,12 @@ impl PhysicsWorld {
             let com = p3(&d["com_m"]);
             let inertia = p3(&d["inertia_kgm2"]);
             if d["chassis_type"] == "hangar" {
-                // A 2027 hangar sits fixed on its platform; its aerial robots fly as their own bodies.
-                let handle = world.bodies.insert(RigidBodyBuilder::fixed().translation(vector![r.x, r.y, r.z]).rotation(vector![0.0, 0.0, r.heading]).build());
-                let size = p3(&d["chassis_size_m"]);
-                let hull = world.colliders.insert_with_parent(
-                    ColliderBuilder::cuboid(size.x / 2.0, size.y / 2.0, size.z / 2.0).translation(vector![0.0, 0.0, size.z / 2.0]).friction(0.6).build(),
-                    handle, &mut world.bodies);
+                let yaw = n(&arena.hangars[&r.team], "yaw") - std::f64::consts::FRAC_PI_2;
+                let handle = world.bodies.insert(RigidBodyBuilder::fixed().translation(vector![r.x, r.y, r.z])
+                    .rotation(Vector::z()*yaw).build());
                 let drone = &d["drone"];
-                let bodies = r.drones.iter().map(|dr| {
-                    let body = world.bodies.insert(RigidBodyBuilder::kinematic_position_based()
-                        .translation(vector![dr.x, dr.y, dr.z]).lock_rotations().ccd_enabled(true).can_sleep(false).linear_damping(0.05)
-                        .additional_mass_properties(MassProperties::new(point![0.0, 0.0, 0.0], n(drone, "mass_kg"), vector![1e-4, 1e-4, 1e-4]))
-                        .build());
-                    world.colliders.insert_with_parent(ColliderBuilder::ball(n(drone, "radius_m")).density(0.0).friction(0.4).restitution(0.35).build(), body, &mut world.bodies);
-                    body
-                }).collect();
+                let hull = world.add_lift_deck(handle, r, yaw, &d);
+                let bodies = r.drones.iter().map(|dr| world.add_drone(dr, drone)).collect();
                 world.handles.push(handle);
                 world.hulls.push(hull);
                 world.carriers.push(None);
@@ -584,6 +585,9 @@ impl PhysicsWorld {
             world.right_goal.push(None);
             world.roll_sign.push(1.0);
             world.drone_bodies.push(Vec::new());
+        }
+        if world.season == 2027 && world.drone_bodies.iter().any(|d| !d.is_empty()) {
+            world.add_rune_rotor(arena);
         }
         world.queries.update(&world.colliders);
         if arena.field_geometry["player_terrain"] == true {
@@ -713,18 +717,34 @@ impl PhysicsWorld {
         for (i,r) in robots.iter_mut().enumerate() {
             let hull=&mut self.colliders[self.hulls[i]];
             hull.set_active_hooks(hull.active_hooks() | ActiveHooks::MODIFY_SOLVER_CONTACTS);
-            if self.season==2027 && r.model_slot==Some(2771) {
+            if self.season==2027 && dogleg::geometry(r.model_slot).is_some() {
                 r.step_climb_m=dogleg::RISER;
+                if r.model_slot==Some(2711) {
+                    // 底盘2.3, front, +Y, rear, -Y. Keep the 135 x 125 mm
+                    // active area and 15 degree tilt shared with 2771.
+                    r.armor_hit_centers_m=Some([
+                        [0.305247,0.,0.267564], [0.049775,0.266972,0.227564],
+                        [-0.228697,0.,0.172564], [0.049775,-0.266972,0.227564],
+                    ]);
+                }
             }
         }
     }
 
+    pub(super) fn set_jump_pilots(&mut self, commands: &Value) {
+        // Old replays carry one identifier. LAN matches record all piloted balance robots.
+        self.jump_pilots = commands["jump_pilot"].as_str().into_iter()
+            .chain(commands["jump_pilots"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .map(str::to_owned).collect();
+    }
+
     pub(super) fn start_live_clock(&mut self, robots:&[Robot], elapsed:f64) {
-        if let Some(i) = robots.iter().position(|r| Some(&r.id)==self.jump_pilot.as_ref()) {
+        for (i, robot) in robots.iter().enumerate() {
+            if !self.jump_pilots.contains(&robot.id) { continue; }
             self.jump_ready[i] -= elapsed;
             self.jump_until[i] -= elapsed;
             self.tuck_until[i] -= elapsed;
-            if let Some(end) = &mut self.landing_at { *end -= elapsed; }
+            if let Some(end) = &mut self.landing_at[i] { *end -= elapsed; }
         }
     }
 
@@ -887,6 +907,7 @@ impl PhysicsWorld {
         actions: &[Action],
         goals: &[ArmGoal],
         now: f64,
+        sim: &Value,
     ) {
         // Engineer index, rescued robot, grasp point and gripper tip (world frame).
         let mut rescue_forces: Vec<(usize, usize, Point<f64>, Point<f64>)> = Vec::new();
@@ -895,7 +916,7 @@ impl PhysicsWorld {
         let legacy_drive = self.season == 2026;
         for i in 0..robots.len() {
             if self.designs[i]["chassis_type"] == "hangar" {
-                self.drive_drones(i, arena, &mut robots[i], &actions[i], now);
+                self.drive_drones(i, arena, &mut robots[i], &actions[i], now, sim);
                 continue;
             }
             // Save the ID only while acquiring a grip, before borrowing the engineer.
@@ -928,7 +949,7 @@ impl PhysicsWorld {
                 self.upset_since[i] = -1.0;
                 self.righting[i] = false;
                 self.roll_sign[i] = 1.0;
-                if r.model_slot==Some(2771) { self.dog_steps[i]=None; self.climb_push_until[i]=-1.; self.climb_ready[i]=0.; }
+                if dogleg::geometry(r.model_slot).is_some() { self.dog_steps[i]=None; self.climb_push_until[i]=-1.; self.climb_ready[i]=0.; }
             }
             self.last_alive[i] = r.alive;
             self.bodies[h].reset_forces(true);
@@ -1220,16 +1241,16 @@ impl PhysicsWorld {
             let legged = d["chassis_type"] == "wheel_legged";
             r.powered = powered;
             let disabled = !powered || r.deployed;
-            let dog = r.model_slot==Some(2771) && r.step_climb_m>0.;
-            let wheel_r = if dog {dogleg::RADIUS} else {n(d, "wheel_radius_m")};
+            let tracked = dogleg::geometry(r.model_slot).filter(|_|r.step_climb_m>0.);
+            let wheel_r = tracked.map_or_else(||n(d, "wheel_radius_m"),|g|g.radius);
             let (leg_min, leg_max) = (n(d, "leg_min_m"), n(d, "leg_max_m"));
             let mut leg_thrust = 0.0;
             // Serial legs have full-turn hip joints. A robot that comes to rest on its side,
             // nose or roof swings its legs round to the floor and turns itself back upright.
             let serial = legged && d["leg_type"] == "serial";
-            let pilot = serial && r.model_slot == Some(305) && self.jump_pilot.as_deref() == Some(&r.id);
-            if pilot && (!powered || self.righting[i] || self.landing_at.is_some_and(|end| now > end + 1e-9)) {
-                self.landing_at = None;
+            let pilot = serial && r.model_slot == Some(305) && self.jump_pilots.contains(&r.id);
+            if pilot && (!powered || self.righting[i] || self.landing_at[i].is_some_and(|end| now > end + 1e-9)) {
+                self.landing_at[i] = None;
             }
             let wrap_pi = |a: f64| (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
             let down = pose.rotation.inverse() * vector![0.0, 0.0, -1.0];
@@ -1347,13 +1368,13 @@ impl PhysicsWorld {
                         // one tick even if two input packets arrive together.
                         let high = a.jump == 0.5;
                         if high { self.jump_until[i] += DT; }
-                        self.landing_at = Some(now + if high { 0.80 } else { 0.55 });
+                        self.landing_at[i] = Some(now + if high { 0.80 } else { 0.55 });
                     }
                     self.jump_ready[i] = now + n(d, "jump_cooldown_s");
                     self.arm_events
                         .push(json!({"type":"jump","robot":r.id,"strength":a.jump}));
                 }
-                let preload = pilot && self.landing_at.is_some()
+                let preload = pilot && self.landing_at[i].is_some()
                     && self.jump_until[i] - now > n(d,"jump_duration_s") + 1e-9;
                 if powered && preload {
                     self.leg_cmd[i] = approach(self.leg_cmd[i], leg_min, n(d,"leg_speed_mps")*PHYSICS_DT);
@@ -1380,7 +1401,7 @@ impl PhysicsWorld {
                         && now >= self.climb_push_until[i]
                     {
                         self.tuck_until[i] = now + n(d, "jump_tuck_s");
-                        if let Some(end) = self.landing_at.filter(|_| pilot) {
+                        if let Some(end) = self.landing_at[i].filter(|_| pilot) {
                             // Leave time for extension at the real servo rate and settling
                             // under load. No change to thrust, gravity or hinge travel.
                             let stroke = (n(d,"leg_nominal_m") - leg_min - 0.01) / n(d,"leg_speed_mps");
@@ -1399,7 +1420,7 @@ impl PhysicsWorld {
                         leg_max
                     } else if now < self.tuck_until[i] {
                         leg_min + 0.01
-                    } else if let Some(end) = self.landing_at.filter(|_| pilot) {
+                    } else if let Some(end) = self.landing_at[i].filter(|_| pilot) {
                         let nominal = n(d, "leg_nominal_m");
                         (nominal + (end - now - PHYSICS_DT).max(0.0)*n(d,"leg_speed_mps")).min(leg_max)
                     } else {
@@ -1456,10 +1477,10 @@ impl PhysicsWorld {
                     self.bodies[h].add_torque(torque, true);
                 }
             }
-            if dog {
+            if let Some(geometry)=tracked {
                 if disabled || now>=self.climb_push_until[i] { self.dog_steps[i]=None; }
                 if !disabled && a.climb>0. && r.grounded && now>=self.climb_ready[i] && self.dog_steps[i].is_none() {
-                    if let Some(step)=dogleg::Step::probe(arena,&self.bodies[h]) {
+                    if let Some(step)=dogleg::Step::probe(arena,&self.bodies[h],geometry) {
                         self.climb_push_until[i]=now+CLIMB_CARRY_S;
                         self.climb_ready[i]=self.climb_push_until[i]+CLIMB_COOLDOWN_S;
                         self.dog_steps[i]=Some(step);
@@ -1478,8 +1499,8 @@ impl PhysicsWorld {
             // when the nose meets the next riser. The front mechanism holds
             // the chassis level until the rear tyres can take load or the
             // driver backs off the lip. Don't start another lift on release.
-            let braced=dog && !disabled && self.dog_steps[i].is_none()
-                && self.climb_push_until[i]>=0. && dogleg::braced(arena,&self.bodies[h]);
+            let braced=!disabled && self.dog_steps[i].is_none() && self.climb_push_until[i]>=0.
+                && tracked.is_some_and(|g|dogleg::braced(arena,&self.bodies[h],g));
             if braced {dogleg::level(&mut self.bodies[h],r.mass_kg);}
             let dog_step=self.dog_steps[i];
             let wheels: &[(f64, f64)] = if legged {
@@ -1493,7 +1514,7 @@ impl PhysicsWorld {
                 wheel_r + n(d, "suspension_rest_m")
             };
             let reach = if legged {
-                if pilot && self.landing_at.is_some() && now >= self.jump_until[i] {
+                if pilot && self.landing_at[i].is_some() && now >= self.jump_until[i] {
                     // A tucked wheel cannot support the body until the commanded
                     // extension actually meets the tread.
                     self.leg_cmd[i] + wheel_r
@@ -1508,8 +1529,8 @@ impl PhysicsWorld {
             let mut leg_power = 0.0;
             for (wheel, (x, y)) in wheels.iter().enumerate() {
                 let local = point![
-                    if dog {if wheel<2 {-dogleg::REAR} else {dogleg::FRONT}} else {x * n(d, "wheelbase_m") / 2.0},
-                    if dog {y*if wheel<2 {dogleg::HALF_REAR} else {dogleg::HALF_FRONT}} else {y * n(d, "track_m") / 2.0},
+                    if let Some(g)=tracked {if wheel<2 {-g.rear} else {g.front}} else {x * n(d, "wheelbase_m") / 2.0},
+                    if let Some(g)=tracked {y*if wheel<2 {g.half_rear} else {g.half_front}} else {y * n(d, "track_m") / 2.0},
                     hip
                 ];
                 let anchor = pose * local;
@@ -1552,7 +1573,7 @@ impl PhysicsWorld {
                             spring.clamp(0.0, r.mass_kg * 9.81 * 0.8)
                         } else {
                             let mut load = spring.max(leg_thrust).max(0.0);
-                            if let Some(end) = self.landing_at.filter(|_| pilot && powered && !righting
+                            if let Some(end) = self.landing_at[i].filter(|_| pilot && powered && !righting
                                     && now >= self.tuck_until[i] && now >= self.jump_until[i]
                                     && normal.z > 0.8) {
                                 // Cubic braking curve to loaded rest length with zero final
@@ -1584,8 +1605,11 @@ impl PhysicsWorld {
                         // spring that still rides at the design height).
                         let free = n(d, "suspension_free_length_m").max(n(d, "suspension_rest_m"));
                         let compression = (free + extension - length).max(0.0);
-                        (compression * n(d, "suspension_stiffness_npm")
-                            - point_velocity.dot(&normal) * n(d, "suspension_damping_nspm"))
+                        // When the rear pair is between treads, the two belts
+                        // carry both axles' springs and dampers through the frame.
+                        let load_share=if braced && wheel>=2 && r.model_slot==Some(2711) {2.0} else {1.0};
+                        (load_share*(compression * n(d, "suspension_stiffness_npm")
+                            - point_velocity.dot(&normal) * n(d, "suspension_damping_nspm")))
                         .clamp(0.0, r.mass_kg * 9.81 * 2.0)
                     };
                     // A leg is a strut to the tyre patch: its load acts at the ground, which
@@ -1640,7 +1664,7 @@ impl PhysicsWorld {
             // The new tread can be within 15 cm of the airborne chassis
             // while neither tyre touches it. Do not apply phantom traction.
             let straddling = contacts.is_empty()
-                && !(pilot && self.landing_at.is_some())
+                && !(pilot && self.landing_at[i].is_some())
                 && upright
                 && (r.z - underneath).abs() < 0.15
                 && r.z - underneath > -0.3;
@@ -1700,7 +1724,7 @@ impl PhysicsWorld {
             let speed = n(d, "speed_reference_mps") * if r.crouched { 0.5 } else { 1.0 };
             // A climbing chassis drives itself onto the ledge along its own heading, whether or
             // not the driver also holds a move command.
-            let climbing = powered && now < self.climb_push_until[i] && !dog;
+            let climbing = powered && now < self.climb_push_until[i] && tracked.is_none();
             let mut desired = if disabled || righting {
                 Vector::zeros()
             } else {
@@ -2289,20 +2313,7 @@ impl PhysicsWorld {
             }
             self.last[i] = [r.x, r.y, r.z];
         }
-        // 2027 aerial robots: read their bodies back.
-        for (i, r) in robots.iter_mut().enumerate() {
-            for (k, handle) in self.drone_bodies[i].iter().enumerate() {
-                let body = &self.bodies[*handle];
-                let (p, v) = (body.translation(), body.linvel());
-                let d = &mut r.drones[k];
-                d.x = p.x;
-                d.y = p.y;
-                d.z = p.z;
-                d.vx = v.x;
-                d.vy = v.y;
-                d.vz = v.z;
-            }
-        }
+        self.read_drones(robots, now, sim);
         for i in 0..robots.len() {
             let Some(j) = self.rescuing[i] else { continue };
             let body = &self.bodies[self.handles[j]];
@@ -2361,160 +2372,13 @@ impl PhysicsWorld {
     pub fn place_drone(&mut self, robot: usize, drone: usize, at: [f64; 3], v: [f64; 3]) {
         let handle = self.drone_bodies[robot][drone];
         let body = &mut self.bodies[handle];
+        let was_latched = !body.is_dynamic();
         body.set_body_type(RigidBodyType::Dynamic, true);
         body.set_translation(vector![at[0], at[1], at[2]], true);
+        if was_latched {
+            body.recompute_mass_properties_from_colliders(&self.colliders);
+        }
         body.set_linvel(vector![v[0], v[1], v[2]], true);
-    }
-    pub fn set_drone_velocity(&mut self, robot: usize, drone: usize, v: [f64; 3]) {
-        if let Some(handle) = self.drone_bodies.get(robot).and_then(|b| b.get(drone)) {
-            self.bodies[*handle].set_linvel(vector![v[0], v[1], v[2]], true);
-        }
-    }
-    /// Flight control of a hangar's aerial robots for one physics substep (S75-S80 hardware,
-    /// rules 3.2.1). Commands come from the aerial system's action: `drones` maps the robot's
-    /// index (1..4) to {"launch":true} / {"move":[x,y,z]} / {"goto":[x,y,z]} / {"dock":true} /
-    /// {"land":true}. Thrust is limited by the motors and a tilt limit, power drains the 4 Wh
-    /// battery, and a robot without battery or guard integrity falls and stays down.
-    fn drive_drones(&mut self, i: usize, arena: &Arena, r: &mut Robot, action: &Action, now: f64) {
-        let d = self.designs[i]["drone"].clone();
-        let (mass, radius, speed, climb) = (n(&d, "mass_kg"), n(&d, "radius_m"), n(&d, "speed_reference_mps"), n(&d, "climb_mps"));
-        let (thrust_max, tilt) = (n(&d, "thrust_max_n"), n(&d, "tilt_limit_rad"));
-        let disc = n(&d, "rotor_count") * std::f64::consts::PI * n(&d, "rotor_radius_m").powi(2);
-        for k in 0..r.drones.len() {
-            let handle = self.drone_bodies[i][k];
-            let dr = &r.drones[k];
-            let cmd = &action.rpc["drones"][(k + 1).to_string()];
-            let body = &mut self.bodies[handle];
-            body.reset_forces(true);
-            let p = *body.translation();
-            let v = *body.linvel();
-            let usable = dr.battery_wh > 0.0 && dr.integrity > 1e-9 && r.alive && !r.red_card;
-            match dr.state.as_str() {
-                "docked" => {
-                    body.set_body_type(RigidBodyType::KinematicPositionBased, true);
-                    body.set_next_kinematic_translation(vector![dr.dock[0], dr.dock[1], dr.dock[2]]);
-                    body.set_linvel(Vector::zeros(), true);
-                    if dr.charge_until > 0.0 && r.alive && !r.red_card {
-                        let capacity = n(&d, "battery_wh");
-                        let remaining = (dr.charge_until - now + PHYSICS_DT).max(PHYSICS_DT);
-                        if dr.charge_until <= now + 1e-8 {
-                            r.drones[k].battery_wh = capacity;
-                            r.drones[k].charge_until = 0.;
-                        } else {
-                            r.drones[k].battery_wh = dr.battery_wh + (capacity - dr.battery_wh) * PHYSICS_DT / remaining;
-                        }
-                    } else if usable && (cmd["launch"] == true || cmd.get("move").is_some() || cmd.get("goto").is_some()) {
-                        body.set_body_type(RigidBodyType::Dynamic, true);
-                        r.drones[k].state = "flying".into();
-                    }
-                    r.drones[k].power_w = 0.0;
-                    continue;
-                }
-                "disabled" => {
-                    body.set_body_type(RigidBodyType::Dynamic, true);
-                    r.drones[k].power_w = 0.0;
-                    continue;
-                }
-                "down" => {
-                    body.set_body_type(RigidBodyType::Dynamic, true);
-                    r.drones[k].power_w = 0.0;
-                    if !usable || !(cmd["launch"] == true || cmd.get("move").is_some() || cmd.get("goto").is_some()) {
-                        continue;
-                    }
-                    r.drones[k].state = "flying".into();
-                }
-                _ => {
-                    if usable && dr.approach.is_some() {
-                        let drone = &mut r.drones[k];
-                        let point = drone.guided_return(now).unwrap();
-                        body.set_body_type(RigidBodyType::KinematicPositionBased, true);
-                        body.set_next_kinematic_translation(Vector::from(point));
-                        drone.quaternion = [0.,0.,0.,1.];
-                        let hover = (mass*9.81).powf(1.5)/(2.0*1.225*disc).sqrt()/n(&d,"hover_efficiency") + n(&d,"avionics_w");
-                        drone.power_w = hover;
-                        drone.battery_wh = (drone.battery_wh - hover*PHYSICS_DT/3600.).max(0.);
-                        continue;
-                    }
-                    if body.body_type() != RigidBodyType::Dynamic {
-                        body.set_body_type(RigidBodyType::Dynamic, true);
-                    }
-                }
-            }
-            let dr = &r.drones[k];
-            if !usable {
-                r.drones[k].state = if dr.integrity <= 1e-9 { "disabled".into() } else { "down".into() };
-                r.drones[k].power_w = 0.0;
-                continue;
-            }
-            let ground = field_height(arena, p.x, p.y, true);
-            let ceiling = 2.35;
-            let mut wanted = Vector::zeros();
-            if now < dr.launch_until {
-                wanted.z = (ceiling-0.1-p.z)/(dr.launch_until-now).max(PHYSICS_DT);
-            } else if cmd["land"] == true {
-                wanted = vector![0.0, 0.0, -0.6];
-                if p.z - ground < radius + 0.04 && v.norm() < 0.3 {
-                    r.drones[k].state = "down".into();
-                    continue;
-                }
-            } else if let Some(g) = cmd["goto"].as_array().filter(|g| g.len() == 3) {
-                let target = vector![g[0].as_f64().unwrap_or(p.x), g[1].as_f64().unwrap_or(p.y), g[2].as_f64().unwrap_or(p.z)];
-                wanted = (target - p) * 2.2;
-            } else if let Some(m) = cmd["move"].as_array().filter(|m| m.len() == 3) {
-                let c = |j: usize| m[j].as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0);
-                wanted = vector![c(0) * speed, c(1) * speed, c(2) * climb];
-            }
-            // Speed limits, the field ceiling (2.4 m fence) and ground clearance.
-            let flat = vector![wanted.x, wanted.y, 0.0];
-            if flat.norm() > speed {
-                let scale = speed / flat.norm();
-                wanted.x *= scale;
-                wanted.y *= scale;
-            }
-            wanted.z = wanted.z.clamp(-climb, climb);
-            if p.z > ceiling - 0.1 {
-                wanted.z = wanted.z.min(-(p.z - ceiling + 0.1) * 3.0);
-            }
-            if p.z < ground + radius + 0.12 {
-                wanted.z = wanted.z.max((ground + radius + 0.12 - p.z) * 4.0);
-            }
-            let recovering = now < dr.recover_until;
-            let gain = if recovering { 1.2 } else { 4.0 };
-            let mut force = (wanted - v) * mass * gain + vector![0.0, 0.0, mass * 9.81];
-            // Body drag of the guarded frame.
-            let area = (2.0 * radius).powi(2) * 0.6;
-            force += v * (0.5 * 1.225 * 1.1 * area * v.norm());
-            force.z = force.z.max(0.0);
-            let horizontal = force.x.hypot(force.y);
-            let maximum = force.z * tilt.tan();
-            if horizontal > maximum && horizontal > 0.0 {
-                force.x *= maximum / horizontal;
-                force.y *= maximum / horizontal;
-            }
-            let total = force.norm();
-            if total > thrust_max {
-                force *= thrust_max / total;
-            }
-            let thrust = force.norm();
-            body.add_force(force - vector![0.0, 0.0, 0.0], true);
-            // Drag acts on the body itself.
-            body.add_force(-v * (0.5 * 1.225 * 1.1 * area * v.norm()), true);
-            let power = thrust.powf(1.5) / (2.0 * 1.225 * disc.max(1e-6)).sqrt() / n(&d, "hover_efficiency").max(0.1) + n(&d, "avionics_w");
-            let drone = &mut r.drones[k];
-            drone.power_w = power;
-            drone.battery_wh = (drone.battery_wh - power * PHYSICS_DT / 3600.0).max(0.0);
-            // Attitude for display: the frame tilts with its thrust vector.
-            let up = if thrust > 1e-6 { force / thrust } else { Vector::z() };
-            let axis = Vector::z().cross(&up);
-            let q = if axis.norm() > 1e-9 {
-                UnitQuaternion::from_axis_angle(&nalgebra::Unit::new_normalize(axis), Vector::z().dot(&up).clamp(-1.0, 1.0).acos())
-            } else {
-                UnitQuaternion::identity()
-            };
-            drone.quaternion = [q.i, q.j, q.k, q.w];
-        }
-        r.motor_power_w = r.drones.iter().map(|d| d.power_w).sum();
-        r.power_w = 0.0;
     }
     pub fn take_arm_events(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.arm_events)
@@ -2672,6 +2536,13 @@ impl PhysicsWorld {
             r.angular_velocity = [b.angvel().x, b.angvel().y, b.angvel().z];
         }
     }
+    // The rune has a dedicated scoring and visibility test. Its flight
+    // collision shape must not absorb the ray before a lamp is tested.
+    fn sight_filter(&self) -> QueryFilter<'_> {
+        let mut filter = QueryFilter::default();
+        filter.exclude_collider = self.rune_rotor.map(|(_, handle)| handle);
+        filter
+    }
     pub fn visible(&self, observer: usize, target: usize, origin: [f64; 3], end: [f64; 3]) -> bool {
         let ray = Ray::new(
             point![origin[0], origin[1], origin[2]],
@@ -2683,7 +2554,7 @@ impl PhysicsWorld {
             &ray,
             1.0,
             true,
-            QueryFilter::default().exclude_rigid_body(self.handles[observer]),
+            self.sight_filter().exclude_rigid_body(self.handles[observer]),
         ) {
             Some((h, _)) => self.colliders[h].parent() == Some(self.handles[target]),
             None => true,
@@ -2701,7 +2572,7 @@ impl PhysicsWorld {
                 &ray,
                 1.0,
                 true,
-                QueryFilter::default().exclude_rigid_body(self.handles[observer]),
+                self.sight_filter().exclude_rigid_body(self.handles[observer]),
             )
             .map(|(_, toi)| toi >= 1.0 - 1e-7)
             .unwrap_or(true)
@@ -2727,7 +2598,7 @@ impl PhysicsWorld {
             !(measured_base && self.base_columns.contains(&h))
                 && c.parent().map(|p| !self.drone_bodies.iter().any(|group| group.contains(&p))).unwrap_or(true)
         };
-        let mut filter = QueryFilter::default().predicate(&predicate);
+        let mut filter = self.sight_filter().predicate(&predicate);
         if let Some(handle) = self.handles.get(source) {
             filter = filter.exclude_rigid_body(*handle);
         }
@@ -2808,8 +2679,9 @@ fn armor_axes(r: &Robot, face: usize) -> (Vector<f64>, Vector<f64>, Vector<f64>,
     } else {
         r.armor_center_z_m
     };
-    let center = match (face % 2, r.armor_side_hit_center_m) {
-        (1, Some([reach, height])) => vector![nx * reach, ny * reach, height],
+    let center = match (r.armor_hit_centers_m, face % 2, r.armor_side_hit_center_m) {
+        (Some(centers), _, _) => Vector::from(centers[face]),
+        (_, 1, Some([reach, height])) => vector![nx * reach, ny * reach, height],
         _ => vector![nx * distance, ny * distance, z] + normal * r.armor_hit_face_offset_m,
     };
     (center, normal, vector![-ny, nx, 0.0], vector![-nx * tilt.sin(), -ny * tilt.sin(), tilt.cos()])

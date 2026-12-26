@@ -192,15 +192,8 @@
 @media(prefers-reduced-motion:reduce){.pilot-hit{background:none}}
 .viewport:fullscreen .pilot-vitals,.viewport.page-fullscreen .pilot-vitals{bottom:16px;left:22px}
 @media(max-width:680px){.pilot-vitals{left:10px;bottom:12px;width:176px}.pilot-panel{width:calc(100% - 24px);padding:11px}.pilot-store{width:calc(100% - 24px)}.pilot-qty{gap:2px}.pilot-qty button{font-size:10px;padding:6px 0}.pilot-qty output{flex-basis:54px;font-size:15px}}
-.viewport.pilot-active .pilot-vitals{width:362px;max-width:60%;zoom:calc(var(--hud-zoom,1) * .9)}
-.viewport.pilot-active .vitals-modules{grid-template-columns:repeat(6,max-content);gap:11px}
-.viewport.pilot-active .vitals-module{font-size:11px}
-.viewport.pilot-active .vitals-buffer-label,.viewport.pilot-active .vitals-disengage small,.viewport.pilot-active .vitals-posture{font-size:11px}
-.viewport.pilot-active .vitals-hp>span{font-size:17px;letter-spacing:.3px}
 @container cockpit (max-width:550px){
-  .pilot-drive,.pilot-evacuate{bottom:136px}
-  .pilot-prompts{bottom:204px}
-  .viewport.pilot-active .vitals-modules{grid-template-columns:repeat(3,max-content);gap:4px 16px}
+  .pilot-evacuate{bottom:136px}
 }
 /* The 2.5× scope's lens pass draws its aperture. Keep the ordinary reticle off this sight. */
 .pilot-scope{position:absolute;inset:0;z-index:9;pointer-events:none;display:grid;place-items:center}

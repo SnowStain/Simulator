@@ -8,6 +8,7 @@ const CLOSE: f64 = 7.0;
 const WINDOW: f64 = 40.0;
 const COOLDOWN: f64 = 15.0;
 const FLIGHT: f64 = 2.2;
+const DART_MASS_KG: f64 = 0.200;
 const RANGE: f64 = 0.28;
 const EPS: f64 = 1e-8;
 
@@ -206,15 +207,26 @@ impl Engine {
     pub(super) fn direct_fleet(&self, actions: &mut [Action]) {
         let now = self.time();
         for (r, action) in self.robots.iter().zip(actions) {
-            if r.drones.is_empty() || !r.alive || r.red_card || r.drone_mode == "attack" { continue; }
+            if r.drones.is_empty() || !r.alive || r.red_card || r.drones.iter().all(|d|d.assignment.is_none()) { continue; }
             let enemy = opponent(&r.team);
             let incoming = &self.darts[enemy];
             let ceiling = n(&self.sim["drone_flight"], "ceiling_m") - 0.1;
             let diameter = 2. * n(&self.robot_models[&r.design_slot().to_string()]["drone"], "radius_m");
-            let mut orders = json!({});
+            if !action.rpc.is_object() {action.rpc = json!({});}
+            if !action.rpc["drones"].is_object() {action.rpc["drones"] = json!({});}
+            let orders = &mut action.rpc["drones"];
             for (k, dr) in r.drones.iter().enumerate() {
-                if dr.state == "disabled" || dr.battery_wh <= 0. { continue; }
-                let dest = if r.drone_mode == "scout" {
+                let Some(mode) = dr.assignment.as_deref() else {continue};
+                let key = dr.index.to_string();
+                if mode == "dock" || dr.state == "disabled" || dr.battery_wh <= 0. {
+                    orders[key] = Value::Null;
+                    continue;
+                }
+                if mode == "attack" {
+                    orders[key] = json!({"attack":true});
+                    continue;
+                }
+                let dest = if mode == "scout" {
                     // Stagger patrols around an ellipse confined to the opposing half.
                     let angle = std::f64::consts::TAU * (now/30. + k as f64/r.drones.len() as f64);
                     let cx = if enemy=="blue" { 0.75 } else { 0.25 };
@@ -238,39 +250,72 @@ impl Engine {
                         p
                     }
                 };
-                orders[dr.index.to_string()] = json!({"goto":dest});
+                orders[key] = json!({"goto":dest});
             }
-            action.rpc["drones"] = orders;
         }
     }
     pub(crate) fn intercept_darts(&mut self) {
+        use rapier3d::na::Vector3;
         let now = self.time();
         for team in ["red","blue"] {
             if self.darts[team].flights.is_empty() { continue; }
-            let Some(i) = self.robots.iter().position(|r| r.team != team && r.drone_mode == "intercept" && !r.red_card && r.alive) else {continue};
+            // Orders only affect where the fleet flies. An actual collision
+            // counts even in transit, during recovery or on the way home.
+            let Some(i) = self.robots.iter().position(|r| r.team != team && !r.drones.is_empty()) else { continue };
             let design = &self.robot_models[&self.robots[i].design_slot().to_string()]["drone"];
             let radius = n(design,"radius_m");
+            let mass = n(design, "mass_kg");
             for j in (0..self.darts[team].flights.len()).rev() {
                 let f = &self.darts[team].flights[j];
                 let arc = self.dart_arc(team, f.target == Target::Outpost);
                 let d = &self.darts[team];
-                let a = arc.sample(f, now-self.micro_dt, d.detector(now-self.micro_dt).0);
-                let b = arc.sample(f, now, d.detector(now).0);
-                let v = [b[0]-a[0], b[1]-a[1], b[2]-a[2]];
-                let vv = v.iter().map(|d|d*d).sum::<f64>().max(EPS);
-                let Some(k) = self.robots[i].drones.iter().position(|d| {
-                    if !d.can_intercept(now) { return false; }
-                    let p = [d.x-a[0], d.y-a[1], d.z-a[2]];
-                    let t = ((p[0]*v[0]+p[1]*v[1]+p[2]*v[2])/vv).clamp(0.,1.);
-                    (0..3).map(|s|(p[s]-v[s]*t).powi(2)).sum::<f64>() <= radius*radius
-                }) else {continue};
+                let a = Vector3::from(arc.sample(f, now-self.micro_dt, d.detector(now-self.micro_dt).0));
+                let b = Vector3::from(arc.sample(f, now, d.detector(now).0));
+                // Sweep in the moving drone's frame. Pick the first surface
+                // crossed, independent of the hangar's array order.
+                let contact = self.robots[i].drones.iter().enumerate().filter_map(|(k,dr)| {
+                    if dr.state != "flying" { return None; }
+                    let prev = Vector3::from(dr.previous);
+                    let offset = a - prev;
+                    let motion = (b - a) - (Vector3::new(dr.x,dr.y,dr.z) - prev);
+                    let c = offset.norm_squared() - radius * radius;
+                    let dot = offset.dot(&motion);
+                    let vv = motion.norm_squared();
+                    let disc = dot * dot - vv * c;
+                    let t = if c <= 0. { 0. } else if dot >= 0. || disc < 0. { return None; }
+                        else { c / (-dot + disc.sqrt()) };
+                    if t > 1. { return None; }
+                    Some((k, t, offset + motion*t, motion / self.micro_dt))
+                }).min_by(|a,b| a.1.total_cmp(&b.1));
+                let Some((k,t,arm,relative)) = contact else {continue};
                 let f = self.darts.get_mut(team).unwrap().flights.remove(j);
+                // Exactly one seeded draw per consumed dart. No second
+                // integrity roll for a surviving airframe.
+                let lost = self.random() < 0.5;
+                let cfg = &self.sim["drone_impact"];
                 let drone = &mut self.robots[i].drones[k];
-                drone.integrity -= n(&self.sim["drone_impact"],"player_guard_wear");
-                drone.recover_until = now + n(&self.sim["drone_impact"],"recovery_s");
-                if drone.integrity <= EPS {drone.state = "disabled".into();}
+                let normal = (-arm).try_normalize(EPS).unwrap_or_else(Vector3::z);
+                // Restitution along the contact normal. For tangential slip
+                // include the rotational compliance of the guard (disc about Z)
+                // and cap friction by the normal impulse.
+                let closing = relative.dot(&normal).max(0.);
+                let inv_mass = 1. / mass + 1. / DART_MASS_KG;
+                let impulse = (1. + n(cfg, "restitution")) * closing / inv_mass;
+                let slip = relative - normal * relative.dot(&normal);
+                let tangent = slip / slip.norm().max(EPS);
+                let friction = (slip.norm() / (inv_mass + 2. / mass)).min(0.65 * impulse);
+                let delta = (normal * impulse + tangent * friction) / mass;
+                drone.vx += delta.x;
+                drone.vy += delta.y;
+                drone.vz += delta.z;
+                if lost { drone.disable(); } else { drone.recover(now, cfg, normal.into()); }
+                if let Some(world) = self.physics.as_mut() {
+                    world.drone_impulse(i, k, delta.into(), arm.into());
+                }
                 let id = drone.id.clone();
-                self.event("dart_miss",json!({"team":team,"target":f.target,"reason":"无人机拦截","drone":id,"position":b,"fired":f.fired,"x":b[0],"y":b[1],"z":b[2]}));
+                let hit: [f64; 3] = (a + (b-a) * t).into();
+                self.event("dart_miss",json!({"team":team,"target":f.target,"reason":"无人机拦截","drone":id,
+                    "disabled":lost,"impulse_n_s":delta.norm() * mass,"position":hit,"fired":f.fired,"x":hit[0],"y":hit[1],"z":hit[2]}));
             }
         }
     }
@@ -659,6 +704,76 @@ mod tests {
                 assert!((hit[key].as_f64().unwrap() - value).abs() < EPS);
             }
         }
+    }
+    #[test]
+    fn dart_mass_contact_draw_and_disabled_body() {
+        use rapier3d::na::Vector3;
+        let mut outcomes = [false; 2];
+        for seed in 0..32 {
+            let mut m = Engine::new(seed, 420., "rmuc2027").unwrap();
+            open(&mut m, "fixed");
+            launch(&mut m, 37.);
+            at(&mut m, 39.1);
+            m.micro_dt = physics::PHYSICS_DT;
+            let i = m.robots.iter().position(|r| r.id == "blue-6").unwrap();
+            let arc = m.dart_arc("red",false);
+            let f = &m.darts["red"].flights[0];
+            let b = Vector3::from(arc.sample(f, m.time(), 0.));
+            let a = Vector3::from(arc.sample(f, m.time()-m.micro_dt, 0.));
+            let velocity = (b-a)/m.micro_dt;
+            let radius = n(&m.robot_models["2761"]["drone"],"radius_m");
+            let mass = n(&m.robot_models["2761"]["drone"],"mass_kg");
+            let dir = velocity.normalize();
+            let offset = dir.cross(&Vector3::z()).normalize() * (0.3 * radius);
+            let center = (a+b)*0.5 + dir * (radius*radius-offset.norm_squared()).sqrt() + offset;
+            let d = &mut m.robots[i].drones[0];
+            d.state = "flying".into();
+            [d.x,d.y,d.z] = center.into();
+            d.previous = center.into();
+            d.land_at = 39.1 + n(&m.sim["drone_flight"], "sortie_s");
+            d.power_w = 10.;
+            m.physics.as_mut().unwrap().place_drone(i,0,center.into(),[0.;3]);
+            let start = m.rng;
+            let lost = m.random() < 0.5;
+            let after = m.rng;
+            m.rng = start;
+            m.intercept_darts();
+            m.intercept_darts();
+            assert_eq!(m.rng, after);
+            assert!(m.darts["red"].flights.is_empty());
+            let event = m.events.iter().find(|e|e["type"]=="dart_miss").unwrap();
+            assert_eq!(event["disabled"],lost);
+            let hit = Vector3::new(n(event,"x"),n(event,"y"),n(event,"z"));
+            assert!(((center-hit).norm()-radius).abs() < 1e-7);
+            let normal = (center-hit).normalize();
+            let expected = (1.+n(&m.sim["drone_impact"],"restitution")) * velocity.dot(&normal)
+                * 0.200 / (mass+0.200);
+            let d = &m.robots[i].drones[0];
+            assert!((Vector3::new(d.vx,d.vy,d.vz).dot(&normal)-expected).abs()<1e-7);
+            assert_eq!(d.state=="disabled",lost);
+            outcomes[lost as usize] = true;
+            if lost {
+                assert_eq!((d.power_w,d.integrity,d.land_at),(0.,0.,0.));
+                let commands = json!({"blue":{"6":{"drones":{"1":{"launch":true}}}}});
+                m.advance(&commands);
+                let d = &m.robots[i].drones[0];
+                assert!(d.z<center.z && d.vz<0.);
+                assert!(Vector3::from(d.angular_velocity).norm()>0.1, "{}", json!(d));
+                for _ in 0..100 { m.advance(&commands); }
+                let d = &m.robots[i].drones[0];
+                assert_eq!(d.state,"disabled");
+                assert!(d.grounded && d.z<center.z-0.5, "z={} grounded={}",d.z,d.grounded);
+                assert!(d.vx.hypot(d.vy).hypot(d.vz)<0.1);
+            } else {
+                assert_eq!(d.recover_until, m.time()+n(&m.sim["drone_impact"],"recovery_s"));
+                for _ in 0..90 { m.advance(&json!({})); }
+                let d = &m.robots[i].drones[0];
+                assert!(d.power_w>0. && d.state=="flying" && !d.grounded);
+                assert!(d.quaternion[0].hypot(d.quaternion[1])<0.05, "{}",json!(d));
+            }
+            if outcomes==[true,true] { break; }
+        }
+        assert_eq!(outcomes,[true,true]);
     }
     #[test]
     fn dart_patrol_and_physical_interception() {

@@ -1,19 +1,30 @@
-import {ArrowRight,Bot,Check,Pause,Crosshair,Gamepad2,GraduationCap,Hammer,Lock,Rocket,RotateCw,Shield,ShieldCheck,Wrench} from 'lucide-react';
+import {useEffect,useState} from 'react';
+import {ArrowRight,Bot,Check,Pause,Gamepad2,Lock,RotateCw} from 'lucide-react';
+import {robotImage} from '../thumbnails';
 import {clock,playerSeat,modelsFor,modes,sides,roleTitle,shortName,teamTitle,type Catalog,type Plan,type Squad} from './formation';
-import type {RobotHardware,Season,TeamId} from '../types';
+import {PLAYER_TEAM_NAMES,type RobotHardware,type Season,type TeamId} from '../types';
 
 const labels={ai:'AI 接管',idle:'原地待机',off:'不上场'};
-const icons={hero:Crosshair,engineer:Wrench,infantry:Shield,heavy:Hammer,sentry:ShieldCheck,aerial:Rocket,scout:GraduationCap};
+
+function UnitArt({asset,team,slot}:{asset:string;team:TeamId;slot:number}){
+  const [src,setSrc]=useState<string>();
+  useEffect(()=>{
+    let current=true;
+    void robotImage(asset,team,'card',slot).then(url=>{if(current)setSrc(url);}).catch(()=>{});
+    return()=>{current=false;};
+  },[asset,team,slot]);
+  return <div className="bay-art" aria-hidden>{src&&<img src={src} alt=""/>}</div>;
+}
 
 function Controls({model,season}:{model:RobotHardware;season:Season}){
   if(model.role==='aerial')return <div className="bay-guide">
-    <div className="bay-caption">指挥手操作 · 无人机自动飞行</div>
-    <div><kbd>M / N</kbd>战术地图 / 四机图传</div>
-    <div><kbd>鼠标</kbd>点击锁定 · 移动转动云台</div>
-    <div><kbd>J</kbd>哨兵选点、购弹、回血与姿态</div>
-    <div><kbd>I</kbd>选择飞镖目标</div>
-    <div><kbd>L</kbd>开舱 · 全开后点击发射</div>
-    <div><kbd>P / Esc</kbd>暂停菜单</div>
+    <div className="bay-caption">指挥手操作 · 开局在库待命</div>
+    <div><kbd>Tab / 右键</kbd>呼出指挥菜单 · ← → 选机</div>
+    <div><kbd>1 至 4</kbd>进攻 / 侦察 / 反导 / 召回</div>
+    <div><kbd>Q / E</kbd>轮切三路云台与四分屏</div>
+    <div><kbd>H / M</kbd>甲板近景 / 战术地图</div>
+    <div><kbd>J / I</kbd>哨兵指挥 / 飞镖选靶</div>
+    <div><kbd>L</kbd>开舱 · 全开后再按一次发射</div>
   </div>;
   const heavy=model.role==='heavy',engineer=model.role==='engineer';
   const ammo=model.initial_stats_by_season?.[season]?.ammo;
@@ -27,7 +38,8 @@ function Controls({model,season}:{model:RobotHardware;season:Season}){
     {season==='2027'&&<div><kbd>雷达</kbd>自动加固装甲</div>}
     {model.role==='infantry'&&<div><kbd>Q</kbd>装甲板 / 能量机关自瞄</div>}
     {(model.role==='infantry'||model.role==='sentry')&&<div><kbd>F</kbd>长按 2 秒启动能量机关</div>}
-    {((model.step_climb_m??0)>0||model.slot===2771)&&<div><kbd>X</kbd>按住登阶</div>}
+    {((model.step_climb_m??0)>0||model.slot===2771||model.slot===2711)&&<div><kbd>X</kbd>按住登阶</div>}
+    {model.slot===305&&<div><kbd>空格 / Z</kbd>普通跳 / 大跳</div>}
     {model.slot===2733&&model.transform_allowed&&<div><kbd>E</kbd>折叠 / 展开云台</div>}
     <div><kbd>P / Esc</kbd>暂停与操作说明</div>
   </div>;
@@ -53,34 +65,34 @@ export function Assembly({catalog,plan,setPlan,seatStep,focus,next,team,setEditi
     if(seat!==undefined)setPlan({...plan,team:side,squads:{...squads,[season]:{...teams,[side]:{...teams[side],seat}}}});
   }
   const command=seatStep&&model.role==='aerial';
-  const title=command?'指挥手':roleTitle(model);
+  const title=roleTitle(model);
   return <>
     <div className="bay-rail bay-left">
-      <div className="bay-caption">PLAYER　/　{seatStep?'PILOT':'LINEUP'}</div>
-      <h2>{seatStep?'单人备战':'整队编成'}</h2>
+      <div className="bay-caption"><i/>{seatStep?'SELECT PILOT':'FORMATION'}</div>
+      <h2>{seatStep?'选择机位':'阵容与外观'}</h2>
       <div className="bay-switches">
-        <strong className="soul-season">RMUC 2027</strong>
         <div aria-label={seatStep?'驾驶阵营':'编辑阵营'}>{sides.map(side=><button className={'side-'+side} key={side}
           disabled={seatStep&&playerSeat(rules,teams[side])===undefined} aria-pressed={team===side}
           onClick={()=>switchSide(side)}>{teamTitle(side)}{!seatStep&&(side===plan.team?' · 我方':' · 对手')}</button>)}</div>
       </div>
       <div className="bay-members" aria-label={teamTitle(team)+"机位"}>
         {rules.slots.map(slot=>{
-          const item=catalog.models[lineup[slot]],selected=focus===slot,Icon=icons[item.role];
+          const item=catalog.models[lineup[slot]],selected=focus===slot;
+          const asset=catalog.skins.find(s=>s.base_model===item.slot&&s.id===skins[item.slot])?.asset??item.asset;
           const air=item.role==='aerial',mode=squad.modes[slot];
           return <button key={slot} data-slot={slot} aria-pressed={selected} disabled={seatStep&&mode==='off'} data-control={driver(slot)?'player':mode}
             onClick={()=>update(seatStep?{seat:slot}:{focus:slot})}>
-            <b>{slot}</b>
-            <div><strong><Icon size={15}/>{seatStep&&air?'指挥手':roleTitle(item)}{item.drone_count?(seatStep?' · '+item.drone_count+' 架':' × '+item.drone_count):''}</strong><small>{item.name}</small></div>
+            <b>{slot}</b><UnitArt key={asset+team} asset={asset} team={team} slot={slot}/>
+            <div><strong>{roleTitle(item)}</strong><small>{item.name}</small></div>
             <span>{driver(slot)?<><Gamepad2 size={15}/>{air?'指挥':'驾驶'}</>:mode==='ai'?<><Bot size={15}/>AI</>:mode==='idle'?<><Pause size={13}/>待机</>:'不上场'}</span>
           </button>;
         })}
       </div>
       <div className="bay-team-counts">{sides.map(side=><span className={'side-'+side} key={side}>
-        <b>{teamTitle(side)}</b>{active(side)} 台上场 · {aiCount(side)} AI</span>)}</div>
+        <b>{PLAYER_TEAM_NAMES[side]}</b>{active(side)} 台上场 · {aiCount(side)} AI</span>)}</div>
     </div>
     <div key={team+":"+focus+":"+model.slot} className="bay-console">
-      <div className="bay-caption"><i/>{teamTitle(team)}　/　{focus} 号{title}</div>
+      <div className="bay-caption"><i/>{teamTitle(team)} {PLAYER_TEAM_NAMES[team]}　/　{focus} 号{title}</div>
       <h2>{shortName(model)}</h2>
       <p>{model.focus}</p>
       {command&&<label className="bay-skin">无人机库
@@ -95,7 +107,7 @@ export function Assembly({catalog,plan,setPlan,seatStep,focus,next,team,setEditi
         </select>
       </label>}
       {!seatStep?<><div className="bay-options">
-        {driver(focus)?<div className="bay-seat-lock"><Lock size={14}/>{model.role==='aerial'?'指挥手 · 无人机自动飞行':'玩家驾驶'} · 可在单人备战更换机位</div>:
+        {driver(focus)?<div className="bay-seat-lock"><Lock size={14}/>{model.role==='aerial'?'指挥手 · 逐机调度':'玩家驾驶'} · 可在单人备战更换机位</div>:
           <div className="bay-control" role="group" aria-label="机位控制">
             {modes.map(mode=><button key={mode} data-mode={mode} aria-pressed={squad.modes[focus]===mode}
               disabled={mode==='off'&&active(team)===1&&squad.modes[focus]!=='off'}
@@ -121,10 +133,12 @@ export function Assembly({catalog,plan,setPlan,seatStep,focus,next,team,setEditi
         <span>电池容量<b>{model.battery_wh} <small>Wh</small></b></span>
       </div></>:<Controls model={model} season={season}/>}
     </div>
-    <div className="bay-readout"><RotateCw size={15}/>拖动旋转　/　{model.slot}</div>
+    <div className="bay-readout"><RotateCw size={15}/>拖动旋转</div>
     <div className="bay-deploy">
-      <div><strong>{rules.label}</strong><span>{teamTitle(team)}</span><span>{clock(catalog.duration)}</span><span>{seatStep?'本地单人 · '+focus+' 号'+title:'玩家驾驶 · '+teamTitle(plan.team)+' '+teams[plan.team].seat+' 号'}</span></div>
-      <button className="bay-action" onClick={next}>{seatStep?'开始比赛':'完成编成'}<ArrowRight size={21}/></button>
+      <div><strong>{rules.label}</strong><span>{clock(catalog.duration)}</span>
+        <span className={'side-'+plan.team}>{teamTitle(plan.team)} {teams[plan.team].seat} 号</span>
+        <span>{seatStep?title:'玩家机位'}</span></div>
+      <button className="bay-action" onClick={next}>{seatStep?'开始比赛':'完成编成'}<kbd>ENTER</kbd><ArrowRight size={21}/></button>
     </div>
   </>;
 }

@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=r
 
 // Exercise the same private cockpit functions without a renderer or room.
 const source=fs.readFileSync(path.join(__dirname,'../frontend/src/pilot.tsx'),'utf8');
-const code=ts.transpileModule(source+'\nexport {command,steeringCadence,SEND_MS,REFRESH_MS,serialJumpKey};',{
+const code=ts.transpileModule(source+'\nexport {command,steeringCadence,SEND_MS,REFRESH_MS,serialJumpKey,applyMouseMotion};',{
   fileName:'pilot.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText;
 const scope={exports:{},require:id=>id.startsWith('.')?{}:require(id)};
@@ -21,6 +21,47 @@ test('305 jumps on a single Z edge or Space, never from repeats or browser short
   assert.equal(serialJumpKey(2733,{code:'KeyZ'}),undefined);
 });
 const input=(codes=[],spin=0,fire=false,yaw=0)=>command(yaw,0,new Set(codes),spin,{fire,boost:false,limit:65});
+
+const {applyMouseMotion,YAW_SENSITIVITY,PITCH_SENSITIVITY}=scope.exports;
+const motion=(movementX,movementY=0)=>({movementX,movementY});
+test('a locked pointer spike cannot turn the sight, steering or movement, and the next sample still works',()=>{
+  const aim={yaw:-.01,pitch:.1};
+  const drive=()=>command(aim.yaw,aim.pitch,new Set(['KeyW']),0,{fire:false,boost:false,limit:65});
+  const before=drive();
+  for(const event of [motion(765),motion(-880,30),motion(748,26),motion(-356,-52),
+    motion(1,765),motion(NaN),motion(0,Infinity)]){
+    assert.equal(applyMouseMotion(aim,event,1),false);
+    assert.deepEqual(drive(),before);
+  }
+  assert.ok(applyMouseMotion(aim,motion(7,-3),1));
+  const after=drive();
+  assert.ok(Math.abs(after.aim-(-.01+7*YAW_SENSITIVITY))<1e-12);
+  assert.equal(after.heading,after.aim);
+  assert.equal(after.pitch,.1+3*PITCH_SENSITIVITY);
+});
+
+test('a fast flick survives coalescing and a bad sample inside it is discarded exactly once',()=>{
+  const flick=Array.from({length:15},()=>motion(-51,1));
+  const batch={...motion(-765,15),getCoalescedEvents:()=>flick};
+  for(const zoom of [1,1/2.5]){
+    const aim={yaw:0,pitch:0};
+    assert.ok(applyMouseMotion(aim,batch,zoom));
+    assert.ok(Math.abs(aim.yaw+765*YAW_SENSITIVITY*zoom)<1e-12);
+    assert.ok(Math.abs(aim.pitch+15*PITCH_SENSITIVITY*zoom)<1e-12);
+    const withSpike={...motion(-17,41),getCoalescedEvents:()=>[...flick,motion(748,26)]};
+    const repeated={yaw:0,pitch:0};
+    assert.ok(applyMouseMotion(repeated,withSpike,zoom));
+    assert.deepEqual(repeated,aim);
+  }
+});
+
+test('empty coalesced input falls back to the event, pitch stops are applied in sample order',()=>{
+  const aim={yaw:0,pitch:.78};
+  assert.ok(applyMouseMotion(aim,{...motion(23),getCoalescedEvents:()=>[]},1));
+  assert.equal(aim.yaw,23*YAW_SENSITIVITY);
+  assert.ok(applyMouseMotion(aim,{...motion(0),getCoalescedEvents:()=>[motion(0,-10),motion(0,10)]},1));
+  assert.equal(aim.pitch,.78-10*PITCH_SENSITIVITY);
+});
 
 test('follow the gimbal at rest, turning, strafing and in reverse; spin and coast remain independent',()=>{
   for(const yaw of [0,Math.PI/2,-Math.PI/2,Math.PI*2+0.01,Math.PI*2-0.01]){

@@ -242,14 +242,40 @@ export function pairDeadlines(s:AssemblySnapshot,index:number,time:number){
   });
 }
 
-export type CoreJob={core:number;attempt:number;step:2|3|4|5|6};
+export type CoreJob={core:number;attempt:number;step:2|3|4|5|6;paired?:boolean};
 export type CoreInput={assembly_core?:number;assembly_insert?:boolean;assembly_lift?:boolean;
   assembly_flip?:boolean;assembly_rotate?:number;assembly_rotate2?:number;assembly_confirm?:boolean};
 
-// arm_goals also reads assembly_core while the arm is approaching the selected
-// socket. Never issue a step to both sockets, even on the dual-arm heavy.
+// A paired command starts on the same step. Once one side finishes, keep
+// driving the other without sending the next operation or an early confirm.
+export function pairedStep(s:AssemblySnapshot,r:Robot){
+  if(s.difficulty!==4||r.arm_count!==2||!s.second||s.cores.length!==2)return null;
+  const a=nextCoreStep(s,s.cores[0]),b=nextCoreStep(s,s.cores[1]);
+  return a&&a===b?a:null;
+}
+export function jobActive(s:AssemblySnapshot,selected:number,job:CoreJob){
+  if(job.attempt!==s.attempt||job.core!==selected)return false;
+  return s.cores.some(c=>(job.paired||c.core===selected)&&nextCoreStep(s,c)===job.step);
+}
+
 export function coreInput(s:AssemblySnapshot,r:Robot,time:number,selected:number,job:CoreJob|null):CoreInput{
   if(!r.alive||r.weak||r.red_card||!onAssemblyCard(r)||s.stage!=='inserting'||time<s.ready_at)return {};
+  if(job?.paired){
+    if(r.arm_count!==2||s.difficulty!==4||!s.second||!jobActive(s,selected,job))return {};
+    const pending=s.cores.filter(c=>nextCoreStep(s,c)===job.step);
+    if(pending.length===1){
+      const core=pending[0].core;
+      return coreInput(s,r,time,core,{...job,core,paired:false});
+    }
+    if(pending.length!==2||!pairedStep(s,r))return {};
+    const each=(core:number)=>coreInput(s,r,time,core,{...job,core,paired:false});
+    const both={...each(0),...each(1),assembly_core:2};
+    if(job.step===5){
+      both.assembly_rotate=pending.find(c=>c.core===0)!.target_rotation;
+      both.assembly_rotate2=pending.find(c=>c.core===1)!.target_rotation;
+    }
+    return both;
+  }
   const c=s.cores.find(item=>item.core===selected);
   if(!c||c.confirmed||!coreTravel(s,selected))return {};
   const command:CoreInput=s.difficulty===4?{assembly_core:selected}:{};

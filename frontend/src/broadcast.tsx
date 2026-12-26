@@ -4,7 +4,7 @@ import {runeWindow} from './pilotRune';
 import {strategyDisplayName,strategyName} from './strategyIdentity';
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import type {Frame,MatchEvent,Metadata,Robot,TeamId} from './types';
-import {MODE_LABELS,baseProtected,frameSeason,outpostHolder} from './types';
+import {MODE_LABELS,PLAYER_TEAM_NAMES,baseProtected,frameSeason,outpostHolder} from './types';
 import {TEAM_LABEL,TEAMS,other,robotName,type MatchStats} from './matchStats';
 import {clock} from './media';
 import {KillAnnouncer,type KillAnnouncement,type KillHighlight} from './killAnnouncements';
@@ -109,7 +109,7 @@ function FortressRing({capture,team}:{capture:FortressCapture;team:TeamId}){
     <b>{capture.remaining.toFixed(1)}<small>s</small></b>
   </span>;
 }
-export const teamName=(m:Metadata|null,team:TeamId)=>strategyDisplayName(m?.teams[team])||(team==='red'?'红方':'蓝方');
+export const teamName=(m:Metadata|null,team:TeamId)=>m?.driver?PLAYER_TEAM_NAMES[team]:strategyDisplayName(m?.teams[team])||(team==='red'?'红方':'蓝方');
 export function Emblem({team,name,size=64}:{team:TeamId;name:string;size?:number}){
   const letter=(strategyName(name).match(/[A-Za-z一-龥]/)?.[0]||'R').toUpperCase();
   return <svg className={`bc-emblem ${team}`} width={size} height={size} viewBox="-50 -50 100 100" aria-hidden><defs><linearGradient id={`em-${team}`} x1="0" y1="-1" x2="0" y2="1"><stop offset="0" stopColor={team==='red'?'#ff6b5f':'#5fb2ff'}/><stop offset="1" stopColor={team==='red'?'#8c0d14':'#0b3f8c'}/></linearGradient></defs>
@@ -117,7 +117,7 @@ export function Emblem({team,name,size=64}:{team:TeamId;name:string;size?:number
 }
 // The team emblem: the one LLM maker behind the team, the mixed emblem for several, or the classic letter crest.
 export function TeamCrest({metadata,team,size}:{metadata:Metadata|null;team:TeamId;size:number}){
-  if(metadata?.driver)return <Emblem team={team} name={team==='red'?'RED':'BLUE'} size={size}/>;
+  if(metadata?.driver)return <Emblem team={team} name={PLAYER_TEAM_NAMES[team]} size={size}/>;
   const emblem=teamEmblem(metadata,team);
   return emblem?<AgentBadge provider={emblem} size={size} ring={team==='red'?'#ff4b4b':'#3aa0ff'} title={emblem==='mixed'?`混合 · ${teamAgents(metadata,team).map(agentLabel).join(' / ')}`:teamAgents(metadata,team).map(agentLabel).join(' / ')||PROVIDERS[emblem].name}/>:<Emblem team={team} name={teamName(metadata,team)} size={size}/>;
 }
@@ -133,7 +133,7 @@ function RobotCard({r,droneHP,image,selected,onSelect,assemblies,metadata,hidden
         steering it: the badge above the card reads P1 rather than an agent logo. */}
     {player?<span className="bc-card-agent pilot" title="玩家操控 P1">P1</span>:agent&&<span className="bc-card-agent" title={`${agentLabel(agent)}${agent.strategy?` · ${strategyName(agent.strategy)}`:''}`}><AgentLogo provider={providerOf(agent)} size={20}/></span>}
     <span className="bc-card-art">{image?<img src={image} alt=""/>:<span className="bc-card-ph"/>}{r.role==='hero'&&<i className="bc-mode">{(r as Robot&{profile?:string}).profile==='melee'?'近':'远'}</i>}{dead&&!hidden&&<b className="bc-respawn">{respawn}%</b>}</span>
-    <span className="bc-card-id"><em>{r.slot}</em><span>{player&&air?'指挥手':robotName(r)}</span>{!hidden&&<Chevrons level={r.level||1}/>}</span>
+    <span className="bc-card-id"><em>{r.slot}</em><span>{air&&player?'指挥手':air&&metadata?.driver?'空中':robotName(r)}</span>{!hidden&&<Chevrons level={r.level||1}/>}</span>
     {/* A pilot sees the normal card, but an enemy's health is a flat grey bar: the bar keeps the
         row's shape without publishing the value, and ammunition/level are not shown. */}
     <span className={`bc-card-hp${hidden?' muted':''}`} title={hidden?'对方血量不公开':undefined}><i style={{width:hidden?'100%':`${hp}%`}}/>{Array.from({length:4},(_,k)=><s key={k} style={{left:`${(k+1)*20}%`}}/>)}</span>
@@ -175,7 +175,7 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
     <span className="bc-toast-icon"><ToastIcon kind={toast.icon}/></span>
     <div><strong>{toast.title}</strong><div className="bc-chips">{toast.chips?.map(c=><span key={c}>{c}</span>)}</div></div>
   </div>);
-  const image=(r?:Robot)=>r?images[`${r.model_asset}|${r.team}`]:undefined,find=(id?:string)=>frame.robots.find(r=>r.id===id);
+  const image=(r?:Robot)=>r?images[r.id]??images[`${r.model_asset}|${r.team}`]:undefined,find=(id?:string)=>frame.robots.find(r=>r.id===id);
   // RMUC 2027: control positions decide base invulnerability; control degree decides timeouts.
   const season=frameSeason(frame),position=(team:TeamId,kind:'outpost'|'base')=>frame.positions?.[`${team}_${kind}`];
   const control=(t:TeamId)=>Math.floor(frame.teams[t].control??0);
@@ -184,24 +184,26 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
   const armor=pilot?frame.adaptive_armor?.teams[pilot]:undefined;
   const notice=armor?.center_mm&&armor.selected_at!=null&&armor.fraction!=null&&frame.status==='running'&&
     <ArmorNotice key={armor.selected_at} x={armor.center_mm[0]} y={armor.center_mm[1]} fraction={armor.fraction} age={frame.time-armor.selected_at} level={pilot?frame.radar?.[pilot].level:undefined}/>;
-  return <Stage compactable minHeight={840}>
+  return <Stage className={pilot?'operator-board':''} compactable={!pilot} minHeight={pilot?1020:840}>
     <div className="bc-top">
       {TEAMS.map(team=>{const base=frame.bases[team],op=frame.outposts?.[team],t=frame.teams[team] as {rebuild_credits?:number};return <div key={team} className={`bc-side ${team}`}>
         <div className="bc-outpost"><span>前哨站 <i className="bc-tower"/></span><b className={op&&op.hp<=0?'down':`held-${outpostHolder(frame,team)}`} title={outpostHolder(frame,team)===team?undefined:`已被${TEAM_LABEL[outpostHolder(frame,team)]}重建占领`}>{op?Math.ceil(Math.max(0,op.hp)):'—'}</b>{season==='2027'?positionLabel(team):<small title="可用重建次数">⚒ {t.rebuild_credits??0}</small>}</div>
         <div className="bc-team-main">
-          <div className="bc-team-name"><span>{teamName(metadata,team)}</span><small>{teamEmblem(metadata,team)==='mixed'?`${teamAgents(metadata,team).length} 个 Agent 混合`:teamAgents(metadata,team).length?agentLabel(teamAgents(metadata,team)[0]):metadata?MODE_LABELS[metadata.teams[team].mode]:''}</small></div>
+          <div className="bc-team-name"><span>{pilot?PLAYER_TEAM_NAMES[team]:teamName(metadata,team)}</span><small>{teamEmblem(metadata,team)==='mixed'?`${teamAgents(metadata,team).length} 个 Agent 混合`:teamAgents(metadata,team).length?agentLabel(teamAgents(metadata,team)[0]):metadata?MODE_LABELS[metadata.teams[team].mode]:''}</small></div>
           <div className="bc-basebar"><i className="fill" style={{width:`${pct(base.hp,base.max_hp)}%`}}/><span className="bc-basebar-hex"/><b>{Math.ceil(Math.max(0,base.hp))}</b><i className="bc-base-icon"/></div>
           <div className="bc-team-sub">{(()=>{const capture=fortressCapture(frame,team);return capture?<FortressRing capture={capture} team={team}/>:null;})()}<span title="基地护盾">⛨ {Math.ceil(base.shield_hp||0)}</span>{invulnerable(team)&&base.hp>0&&<span className="bc-invuln">基地无敌</span>}{base.armor_open&&<span className="bc-armor">护甲展开</span>}</div>
         </div>
-        <TeamCrest metadata={metadata} team={team} size={70}/>
+        {pilot?<Emblem team={team} name={PLAYER_TEAM_NAMES[team]} size={74}/>:<TeamCrest metadata={metadata} team={team} size={70}/>}
       </div>;})}
       <div className="bc-clock">
         <small>{round}</small>
         <div className="bc-clock-row"><span className="bc-wins red">{wins('red')}</span><strong>{clock(frame.remaining).replace(/^0/,'')}</strong><span className="bc-wins blue">{wins('blue')}</span></div>
+        {pilot?<div className="bc-coins"><span>{Math.floor(frame.teams[pilot].resources)}</span><b aria-hidden>R</b><span>金币</span></div>:<>
         <div className="bc-adv"><i style={{width:`${share}%`}}/><em style={{left:`${share}%`}}/></div>
         <div className="bc-coins"><span className="red">{Math.floor(frame.teams.red.resources)}<small>/{Math.floor(stats.teams.red.economy)}</small></span><b title="金币" aria-label="金币">¤</b><span className="blue">{Math.floor(frame.teams.blue.resources)}<small>/{Math.floor(stats.teams.blue.economy)}</small></span></div>
         {season==='2027'&&<div className="bc-dmg bc-control"><span>{control('red')}</span><small>CONTROL</small><span>{control('blue')}</span></div>}
         <div className="bc-dmg"><span>{damage('red')}</span><small>DAMAGE</small><span>{damage('blue')}</span></div>
+        </>}
       </div>
     </div>
     {TEAMS.map(team=>{const list=[...frame.robots.filter(r=>r.team===team)].sort((a,b)=>team==='red'?b.slot-a.slot:a.slot-b.slot);return <div key={team} className={`bc-cards ${team}`}>

@@ -15,6 +15,12 @@ mod drone2027;
 #[path = "combat_2027_regression_tests.rs"]
 mod combat_2027_regression_tests;
 
+// Figure 5-7, in the moving head frame. The unit grip is at half length.
+const PIN_X: f64 = 0.169;
+const PIN_Y: f64 = -0.208;
+const Q_Y: f64 = 0.015;
+const GRIP_X: f64 = 0.075;
+
 fn n(v: &Value, k: &str) -> f64 {
     v[k].as_f64().unwrap_or(0.0)
 }
@@ -35,6 +41,13 @@ const POSTURES: [&str; 3] = ["attack", "defense", "move"];
 pub struct Drone {
     pub id: String,
     pub index: u32,
+    #[serde(default)]
+    pub assignment: Option<String>,
+    /// Physical distance from the deck to this lift, independent of flight altitude.
+    #[serde(default)]
+    pub lift_drop_m: f64,
+    #[serde(skip)]
+    lift_progress: f64,
     /// docked (in the hangar), flying, down (resting outside, can relaunch) or disabled.
     pub state: String,
     pub x: f64,
@@ -44,6 +57,22 @@ pub struct Drone {
     pub vy: f64,
     pub vz: f64,
     pub quaternion: [f64; 4],
+    #[serde(default)]
+    pub angular_velocity: [f64; 3],
+    #[serde(default)]
+    pub grounded: bool,
+    #[serde(skip)]
+    pub(crate) motor_thrust: f64,
+    #[serde(skip)]
+    pub(crate) commanded_accel: [f64; 3],
+    #[serde(skip)]
+    pub(crate) previous: [f64; 3],
+    #[serde(skip)]
+    pub(crate) escape: Option<[f64; 3]>,
+    #[serde(skip)]
+    pub(crate) departure: Option<[f64; 3]>,
+    #[serde(skip)]
+    run: Option<([f64; 3], f64)>,
     pub battery_wh: f64,
     pub integrity: f64,
     pub strikes: u32,
@@ -69,27 +98,44 @@ pub struct Drone {
     mission: drone2027::Mission,
 }
 
+pub(crate) const LIFT_STROKE: f64 = 0.108;
+
 pub fn make_drones(team: &str, slot: u32, design: &Value, arena: &Arena) -> Vec<Drone> {
     let h = &arena.hangars[team];
     let (hx, hy, hz) = (n(h, "x"), n(h, "y"), n(h, "z"));
     let drone = &design["drone"];
     let count = design["drone_count"].as_u64().unwrap_or(0) as usize;
+    let (sin, cos) = n(h, "yaw").sin_cos();
+    let half_yaw = (n(h,"yaw") - std::f64::consts::FRAC_PI_2) * 0.5;
     let offsets = [[-0.075, -0.075], [0.075, -0.075], [-0.075, 0.075], [0.075, 0.075]];
     (0..count.min(4))
         .map(|k| {
-            // Docking cradles on the hangar roof, above its 200 mm body.
-            let dock = [hx + offsets[k][0], hy + offsets[k][1], hz + 0.21 + n(drone, "radius_m")];
+            // Local +Y faces away from the shaft, local +X follows the row of pads.
+            let [x, y] = offsets[k];
+            let dock = [hx + x*sin + y*cos, hy - x*cos + y*sin,
+                hz + design["chassis_size_m"][2].as_f64().unwrap() + 0.4*n(drone, "radius_m")];
             Drone {
                 id: format!("{team}-{slot}-d{}", k + 1),
                 index: k as u32 + 1,
+                assignment: None,
+                lift_progress: 0.,
+                lift_drop_m: LIFT_STROKE,
                 state: "docked".into(),
                 x: dock[0],
                 y: dock[1],
-                z: dock[2],
+                z: dock[2] - LIFT_STROKE,
                 vx: 0.0,
                 vy: 0.0,
                 vz: 0.0,
-                quaternion: [0.0, 0.0, 0.0, 1.0],
+                quaternion: [0.,0.,half_yaw.sin(),half_yaw.cos()],
+                angular_velocity: [0.; 3],
+                grounded: true,
+                motor_thrust: 0.,
+                commanded_accel: [0.; 3],
+                previous: dock,
+                escape: None,
+                departure: None,
+                run: None,
                 battery_wh: n(drone, "battery_wh"),
                 integrity: n(drone, "impact_integrity"),
                 strikes: 0,
@@ -503,8 +549,11 @@ impl Engine {
             if self.robots[i].red_card {
                 continue;
             }
-            self.select_profile_2027(i, &actions[i].rpc);
             if self.tick == 0 {
+                // advance() already selected and locked profiles before first-tick rulings.
+                if !self.robots[i].profile_locked {
+                    self.select_profile_2027(i, &actions[i].rpc);
+                }
                 self.robots[i].profile_locked = true;
             }
             let team = self.robots[i].team.clone();
@@ -769,7 +818,8 @@ impl Engine {
         let r = &mut self.robots[i];
         r.alive = true;
         r.assembly_clear_until = None;
-        r.hp = (r.max_hp * n(&b, if instant { "instant_hp_ratio" } else { "normal_hp_ratio" })).round();
+        // Local training can set a ground robot's maximum as low as 1 HP.
+        r.hp = (r.max_hp * n(&b, if instant { "instant_hp_ratio" } else { "normal_hp_ratio" })).round().max(1.0);
         r.weak = true;
         r.weak_until = instant.then_some(now + n(&b, "instant_invulnerability_s"));
         r.invulnerable_until = now + if instant { n(&b, "instant_invulnerability_s") } else { n(&b, "normal_invulnerability_s") };
@@ -1597,7 +1647,7 @@ impl Engine {
             self.event("destroy", json!({"robot":self.robots[index].id,"killer":p.source,"team":p.team,"x":x,"y":y,"z":z}));
         }
     }
-    fn ground_death_2027(&mut self, index: usize) {
+    pub(super) fn ground_death_2027(&mut self, index: usize) {
         let now = self.time();
         let capacity = self.buffer_capacity_2027();
         // Rulebook p.74: the bar is 10 + (420 − remaining)/10 + 20 × paid revives, rounded.
@@ -1744,10 +1794,8 @@ impl Engine {
         let now = self.time();
         let cfg = &self.sim["drone_impact"];
         let wear = if self.player_field { n(cfg, "player_guard_wear") } else { 1.0 };
-        let (min_speed, min_impulse, interval, restitution, recovery) = (
-            n(cfg, "min_normal_speed_mps"), n(cfg, "min_impulse_n_s"), n(cfg, "plate_interval_s"), n(cfg, "restitution"), n(cfg, "recovery_s"));
-        let wait = n(cfg, "wait_s");
-        let recognition = n(cfg, "recognition_s");
+        let (min_speed, min_impulse, interval, restitution) = (
+            n(cfg, "min_normal_speed_mps"), n(cfg, "min_impulse_n_s"), n(cfg, "plate_interval_s"), n(cfg, "restitution"));
         for i in 0..self.robots.len() {
             if self.robots[i].role != "aerial" || !self.robots[i].drones.iter().any(|dr| dr.state == "flying") {
                 continue;
@@ -1787,23 +1835,25 @@ impl Engine {
                     let damage = (n(&self.rules["damage"], "aerial_impact") * attack * (1.0 - self.structure_defense(owner, outpost))).round();
                     let actual = if fresh { self.damage_structure_2027(owner, outpost, plate.face, damage, &team) } else { 0.0 };
                     let d = &mut self.robots[i].drones[k];
-                    // Bounce off the plate and wear the guard.
-                    let vn = rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2];
-                    d.vx -= (1.0 + restitution) * vn * plate.normal[0];
-                    d.vy -= (1.0 + restitution) * vn * plate.normal[1];
-                    d.vz -= (1.0 + restitution) * vn * plate.normal[2];
-                    d.recover_until = now + recovery;
+                    let delta = plate.normal.map(|x| x * (1. + restitution) * approach);
+                    d.vx += delta[0];
+                    d.vy += delta[1];
+                    d.vz += delta[2];
+                    d.recover(now, &self.sim["drone_impact"], plate.normal);
                     d.last_strike = now;
-                    d.mission.repeat(d.recover_until, wait, recognition);
                     if fresh {
                         d.strikes += 1;
                         d.integrity -= wear;
                         if d.integrity <= 1e-9 {
-                            d.state = "disabled".into();
+                            d.disable();
                         }
                     }
                     if let Some(world) = self.physics.as_mut() {
-                        world.set_drone_velocity(i, k, [d.vx, d.vy, d.vz]);
+                        // Resolve the offset between the guard contact and the plate centre.
+                        let arm = [(plate.center[0]-dr.x).clamp(-radius,radius),
+                                   (plate.center[1]-dr.y).clamp(-radius,radius),
+                                   (plate.center[2]-dr.z).clamp(-0.4*radius,0.4*radius)];
+                        world.drone_impulse(i, k, delta, arm);
                     }
                     let id = d.id.clone();
                     if actual > 0.0 {
@@ -1823,30 +1873,30 @@ impl Engine {
         }
     }
     /// A projectile striking a flying drone: momentum transfer and guard wear.
-    pub(super) fn drone_hit(&mut self, robot: usize, drone: usize, p: &Projectile) {
+    pub(super) fn drone_hit(&mut self, robot: usize, drone: usize, p: &Projectile, hit: [f64; 3]) {
+        let now = self.time();
         let heavy = is_42(&p.role);
         let mass = if heavy { 0.0445 } else { 0.0032 };
+        let design = &self.robot_models[&self.robots[robot].design_slot().to_string()]["drone"];
         let d = &mut self.robots[robot].drones[drone];
-        if d.state != "flying" && d.state != "down" {
-            return;
-        }
-        let design_mass = self.robot_models[&self.robots[robot].design_slot().to_string()]["drone"]["mass_kg"].as_f64().unwrap_or(0.15);
-        let d = &mut self.robots[robot].drones[drone];
-        d.vx += p.vx * mass / design_mass;
-        d.vy += p.vy * mass / design_mass;
-        d.vz += p.vz * mass / design_mass;
-        if heavy && self.sim["drone_projectile_hits"]["42mm_knocks_down"] == true {
-            d.state = "disabled".into();
-            d.integrity = 0.0;
+        if d.state != "flying" && d.state != "down" { return; }
+        let delta = [p.vx, p.vy, p.vz].map(|v| v * mass / n(design,"mass_kg"));
+        let arm = [hit[0]-d.x, hit[1]-d.y, hit[2]-d.z];
+        d.vx += delta[0];
+        d.vy += delta[1];
+        d.vz += delta[2];
+        d.integrity -= n(&self.sim["drone_projectile_hits"], "17mm_integrity_wear");
+        if d.integrity <= 1e-9 || (heavy && self.sim["drone_projectile_hits"]["42mm_knocks_down"] == true) {
+            d.disable();
         } else {
-            d.integrity -= n(&self.sim["drone_projectile_hits"], "17mm_integrity_wear");
-            if d.integrity <= 1e-9 {
-                d.state = "disabled".into();
+            let speed = delta[0].hypot(delta[1]).hypot(delta[2]);
+            if speed >= n(&self.sim["drone_impact"], "min_normal_speed_mps") {
+                d.recover(now, &self.sim["drone_impact"], delta.map(|x| x/speed));
             }
         }
-        let (v, id, state) = ([d.vx, d.vy, d.vz], d.id.clone(), d.state.clone());
+        let (id, state) = (d.id.clone(), d.state.clone());
         if let Some(world) = self.physics.as_mut() {
-            world.set_drone_velocity(robot, drone, v);
+            world.drone_impulse(robot, drone, delta, arm);
         }
         self.event("drone_hit", json!({"drone":id,"team":p.team,"by":p.source,"state":state}));
     }
@@ -1953,6 +2003,30 @@ impl Engine {
                 let target = if d >= 3 { sample(-range, range) } else { 0.0 };
                 let target = (target / 5.0).round() * 5.0;
                 let second_target = (sample(-range, range) / 5.0).round() * 5.0;
+                // Table 5-10 defines an envelope, not a probability distribution.
+                // On the player field keep oblique travel within one tip tolerance
+                // over the whole grip travel. Standard matches keep the full envelope.
+                // This changes only the head frame, never E, Q, or contact tests.
+                if self.player_field && d >= 2 {
+                    let rules = &self.rules["assembly"];
+                    let insert = n(rules, "insert_depth_m");
+                    // At P=90 and Q=0 the grip is 352 mm above E. Computing
+                    // the budget from only the 100 mm lift misses the long lever.
+                    let stroke = if d >= 3 { PIN_X - insert + GRIP_X - PIN_Y }
+                        else { insert.max(n(rules, "lift_m")) };
+                    let tolerance = n(self.assembly_difficulty(d), "tip_tolerance_m");
+                    let cap = tolerance.atan2(stroke).to_degrees();
+                    let neutral = &rules["initial_core_pose"];
+                    for (k, key) in [(3, "theta"), (4, "phi"), (5, "alpha")] {
+                        let zero = neutral[k].as_f64().unwrap();
+                        let span = (ranges[key][0].as_f64().unwrap() - zero).abs()
+                            .max((ranges[key][1].as_f64().unwrap() - zero).abs());
+                        // Split the pin's angular budget between yaw and elevation.
+                        // Roll is about the pin and changes only the lift direction.
+                        let limit = if k == 5 { cap } else { cap * std::f64::consts::FRAC_1_SQRT_2 };
+                        pose[k] = zero + (pose[k] - zero) * (limit / span).min(1.0);
+                    }
+                }
                 let state = self.assemblies.get_mut(&team).unwrap();
                 state.difficulty = d;
                 state.assembly_core = 0;
@@ -2029,6 +2103,10 @@ impl Engine {
             }
             return;
         }
+        if state.difficulty == 4 && now - state.started >= n(&self.rules["assembly"], "difficulty_4_time_limit_s") {
+            self.fail_assembly_2027(&team, "timeout");
+            return;
+        }
         if self.assembly_pair_expired_2027(&state, now) {
             self.fail_assembly_2027(&team, "pair_window");
             return;
@@ -2077,19 +2155,23 @@ impl Engine {
         let steps = self.rules["assembly"]["steps"][state.difficulty.to_string()].clone();
         let needs = |k: u64| steps.as_array().map(|v| v.iter().any(|x| x.as_u64() == Some(k))).unwrap_or(false);
         let mut c = state.core(core);
+        // §5.4.3: ignore retries during the one-second lock. A premature
+        // confirmation is invalid even when the tool itself is aligned.
+        let confirm = !c.confirmed && now + 1e-8 >= state.retry_at
+            && rpc.get("assembly_confirm").and_then(Value::as_bool) == Some(true);
+        let retry_at = now + n(&self.rules["assembly"], "confirm_retry_lock_s");
         // Each command must be backed by the actual tool at the current unit pose.
         // The IK controller follows progress; commands cannot move a virtual unit ahead of it.
         if self.assembly_alignment_error_2027(i, core).is_some() {
             c.confirm = 0.0;
             self.assemblies.get_mut(&team).unwrap().set_core(core, c);
-            if rpc.get("assembly_confirm").and_then(Value::as_bool) == Some(true) {
-                self.assemblies.get_mut(&team).unwrap().retry_at = now + n(&self.rules["assembly"], "confirm_retry_lock_s");
-            }
+            if confirm { self.assemblies.get_mut(&team).unwrap().retry_at = retry_at; }
             return true;
         }
         let mut done_step: Option<usize> = None;
         if c.inserted < depth - 1e-8 {
             if r.units_on_board() == 0 && c.inserted <= 1e-9 {
+                if confirm { self.assemblies.get_mut(&team).unwrap().retry_at = retry_at; }
                 return true;
             }
             if rpc.get("assembly_insert").and_then(Value::as_bool) == Some(true) {
@@ -2136,25 +2218,17 @@ impl Engine {
                 c.rotation = approach(c.rotation, angle.clamp(-range, range), n(&self.sim, "arm_rotate_speed_deg_s") * 0.1);
             }
         } else if !c.confirmed {
-            let aligned = self.assembly_alignment_error_2027(i, core).is_none();
-            if aligned {
-                c.confirm += 0.1;
-                let hold = if needs(5) { n(&profile, "confirm_hold_s") } else { 0.0 };
-                if needs(5) && c.confirm >= hold - 1e-8 && c.step_times[3].is_none() {
-                    c.step_times[3] = Some(now);
-                }
-                if rpc.get("assembly_confirm").and_then(Value::as_bool) == Some(true) && now + 1e-8 >= state.retry_at {
-                    if c.confirm >= hold - 1e-8 {
+            c.confirm += 0.1;
+            let hold = if needs(5) { n(&profile, "confirm_hold_s") } else { 0.0 };
+            if c.confirm >= hold - 1e-8 {
+                if needs(5) && c.step_times[3].is_none() { c.step_times[3] = Some(now); }
+                if confirm {
                     c.confirmed = true;
                     done_step = Some(4);
-                    } else {
-                        self.assemblies.get_mut(&team).unwrap().retry_at = now + n(&self.rules["assembly"], "confirm_retry_lock_s");
-                    }
                 }
-            } else {
-                c.confirm = 0.0;
             }
         }
+        if confirm && !c.confirmed { self.assemblies.get_mut(&team).unwrap().retry_at = retry_at; }
         if let Some(step) = done_step {
             c.step_times[step] = Some(now);
         }
@@ -2328,10 +2402,6 @@ impl Engine {
         // hierarchy. E is the free end of the pin. The tool grips the side
         // rails halfway along the 150 mm unit (FIG 4-39), not the hole at E.
         // Coordinates within the head are outward, up, lateral in that order.
-        const PIN_X: f64 = 0.169;
-        const PIN_Y: f64 = -0.208;
-        const Q_Y: f64 = 0.015;
-        const GRIP_X: f64 = 0.075;
         let (sp, cp) = c.flipped.to_radians().sin_cos();
         let (sq, cq) = c.rotation.to_radians().sin_cos();
         let x = PIN_X - depth + GRIP_X;
@@ -2359,12 +2429,24 @@ impl Engine {
         let offset = rotate(relative);
         let point = std::array::from_fn(|i| entry[i] + offset[i]);
         if self.player_field {
-            // Grasp across the waist. P rotates around the feed line, so it
-            // changes the roll of the tool instead of swinging its offset
-            // through the socket. Q rotates the whole carriage about +X.
-            let feed = rotate([0.0,-sq,cq]);
+            // All three keyed grasps share the same waist point and bore.
+            // Drive and alignment both use the selected feed and its roll.
+            let nominal = rotate([0.0,-sq,cq]);
             let axis = rotate([cp,cq*sp,sq*sp]);
             let heavy = self.robots.iter().find(|r| r.team==team && r.role=="heavy")?;
+            // Grades 3 and 4 pivot about the feed line. Keep that grip
+            // throughout the operation so P remains a pure wrist roll.
+            if !matches!(s.difficulty, 1 | 2) {
+                return Some((point, nominal, physics::grip_roll(heavy, nominal, axis)));
+            }
+            let arm = &self.robot_models[&heavy.model_slot.unwrap_or(heavy.slot).to_string()]["arm"];
+            // Choose for contact, not for the temporary 60 mm approach offset.
+            // Otherwise the wrist can have to re-index when insertion unlocks.
+            let contact = if depth < 0.0 {
+                std::array::from_fn(|k| point[k] + depth * normal[k])
+            } else { point };
+            let tolerance = n(self.assembly_difficulty(s.difficulty), "tip_tolerance_m");
+            let feed = physics::assembly_grip::feed(heavy, arm, contact, nominal, axis, tolerance);
             return Some((point,feed,physics::grip_roll(heavy,feed,axis)));
         }
         let dir = rotate([-cp, -cq * sp, -sq * sp]);

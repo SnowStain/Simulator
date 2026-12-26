@@ -32,20 +32,22 @@ export function MenuDialog({kind,model,close,onSound,sound,hud,setHud}:{
   return <dialog className="bay-dialog" ref={ref} aria-labelledby="bay-dialog-title"
     onCancel={event=>{event.preventDefault();close();}} onClick={e=>{if(e.target===ref.current)close();}}>
     <div>
-      <div className="bay-dialog-head"><h2 id="bay-dialog-title">{help?(model.role==='aerial'?'指挥手操作':'驾驶操作'):'游戏设置'}</h2><button aria-label="关闭" onClick={close}><X size={19}/></button></div>
+      <div className="bay-dialog-head"><div><div className="bay-overline"><i/>{help?'CONTROLS':'SETTINGS'}</div>
+        <h2 id="bay-dialog-title">{help?(model.role==='aerial'?'指挥手操作':'驾驶操作'):'游戏设置'}</h2></div><button aria-label="关闭" onClick={close}><X size={19}/></button></div>
       {help?<><div className="bay-caption">{model.name}　/　{roleTitle(model)}</div>
         {model.role==='aerial'?<>
           <div className="bay-bindings">
-            <span><kbd>M / N</kbd>战术地图 / 四机图传</span><span><kbd>J</kbd>哨兵指挥</span>
-            <span><kbd>I</kbd>选择飞镖目标</span><span><kbd>L</kbd>消耗机会开舱</span>
-            <span><kbd>P / Esc</kbd>暂停与菜单</span>
+            <span><kbd>Tab / 右键</kbd>指挥菜单</span><span><kbd>Q / E</kbd>三侧云台与四分屏轮切</span>
+            <span><kbd>H</kbd>甲板近景</span><span><kbd>M / N</kbd>战术地图 / 四机图传</span>
+            <span><kbd>J</kbd>哨兵指挥</span><span><kbd>I</kbd>飞镖选靶</span>
+            <span><kbd>L</kbd>开舱 / 发射</span><span><kbd>P / Esc</kbd>暂停与菜单</span>
           </div>
-          <p>选择 AS-4 可看满四路图传。可切换进攻、侦察、反导。点击机库画面锁定鼠标，移动鼠标或按方向键转动云台。按 M、N、J、I 自动释放，回到云台后恢复锁定。在战术地图上点击目标点，核对费用后下达指令。飞镖舱门全开后点击发射。</p>
+          <p>开局在库待命。呼出菜单，用 ← → 选机号或全队，按 1 进攻、2 侦察、3 反导、4 召回。全队出击时按机号逐架升台起飞，返航时逐架下降。左键接管云台，滚轮换侧，打开菜单时滚轮选择、左键确认。按 I 后用 1 至 5 选靶，按 L 开舱，全开后再按 L 发射。可全程保持云台锁定。</p>
         </>:<>
         <div className="bay-bindings">
           <span><kbd>W A S D</kbd>移动底盘</span><span><kbd>鼠标</kbd>转动云台</span>
           <span><kbd>Shift</kbd>底盘自旋</span>
-          {((model.step_climb_m??0)>0||model.slot===2771)&&<span><kbd>按住 X</kbd>抵住台阶登阶</span>}
+          {((model.step_climb_m??0)>0||model.slot===2771||model.slot===2711)&&<span><kbd>按住 X</kbd>抵住台阶登阶</span>}
           {(model.role==='infantry'||model.role==='sentry')&&<span><kbd>长按 F 2 秒</kbd>启动能量机关</span>}
           {model.role==='infantry'&&<span><kbd>Q</kbd>装甲板 / 能量机关自瞄</span>}
           {model.role!=='engineer'&&<>
@@ -56,6 +58,7 @@ export function MenuDialog({kind,model,close,onSound,sound,hud,setHud}:{
           {model.slot===2733&&model.transform_allowed&&<span><kbd>E</kbd>折叠 / 展开云台</span>}
           {model.leg_type&&<span><kbd>空格</kbd>跳跃</span>}
           {model.slot===305&&<span><kbd>Z</kbd>大跳 · 松开可再跳</span>}
+          {model.slot===305&&<span><kbd>U</kbd>显示 / 隐藏起跳线</span>}
           {model.role==='sentry'&&<span><kbd>Y</kbd>姿态选择与强化</span>}
           {model.role==='heavy'&&<>
             <span><kbd>按住 I</kbd>在矿区取矿</span><span><kbd>I</kbd>装配区选级</span>

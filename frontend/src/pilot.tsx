@@ -3,8 +3,7 @@ import {Coins,Layers,Sword,ShieldCheck,Swords,Shield,Move} from 'lucide-react';
 import {frameSeason,ROLE_NAMES,is42,type RenderFeed,type Arena,type Frame,type MatchEvent,type PilotView,type Robot,type TeamId} from './types';
 import {CoreConsole,DriveMenu,DriveStart,FoldStatus,RuneProgress} from './DriveHud';
 import {RunePress,runeAvailability} from './pilotRune';
-import {assemblyActive,canExtractCore,coreInput,nextCoreStep,onAssemblyCard,pairDeadlines,coreName,type AssemblySnapshot,type CoreJob} from './pilotHud';
-import {JumpApproach} from './jumpApproach';
+import {assemblyActive,canExtractCore,coreInput,jobActive,onAssemblyCard,pairDeadlines,coreName,type AssemblySnapshot,type CoreJob} from './pilotHud';
 import {directFold,fortressHint,fortressReserve,nextFold} from './pilotHud';
 import {RespawnPanel} from './RespawnPanel';
 import {FPV_EYE_LIFT,liveAlpha} from './world';
@@ -15,6 +14,7 @@ import {robotBuffs,type BuffChip} from './buffs';
 import {BuffChips} from './BuffChips';
 import {assemblyFailText,assemblyRefusedText} from './assemblyNotes';
 import {lobPoint as lobPointAt,lockTarget as lockTargetAt,lockRune,type RuneLock,shortest} from './aiming';
+import {GroundSight,RoleInstruments} from './OperatorHud';
 import './pilot.css';
 
 // Check orders and heat at the simulation's 20 Hz cadence. The runner holds a
@@ -30,9 +30,26 @@ const LOB_SCALE=2.5;
 // The 42 mm shell on its flat arc carries about 21 m; past that the crosshair cannot be the impact
 // point any more, so the cockpit says so instead of firing a round that falls short.
 const LOB_MAX_RANGE=20.5;
-const FOV_SCALE=64/80;
+const FPV_DEGREES=64,FOV_SCALE=FPV_DEGREES/80;
 export const YAW_SENSITIVITY=.0042*FOV_SCALE,PITCH_SENSITIVITY=.0032*FOV_SCALE;
 const PITCH_MIN=-.26,PITCH_MAX=.78;
+// A single locked-pointer discontinuity can turn both the camera and the
+// chassis by nearly 180°. Reject a sample that crosses half the plain lens.
+// Apply the limit before zoom and per sample so a whole flick in one draw
+// still turns through its full angle, even if one sample was a cursor warp.
+const MAX_SAMPLE_TURN=FPV_DEGREES*Math.PI/360;
+function applyMouseMotion(aim:PilotView,event:MouseEvent,zoom:number){
+  const samples=(event as PointerEvent).getCoalescedEvents?.();
+  const {yaw,pitch}=aim;
+  for(let i=0;i<(samples?.length||1);i++){
+    const sample=samples?.[i]??event;
+    const dx=sample.movementX*YAW_SENSITIVITY,dy=sample.movementY*PITCH_SENSITIVITY;
+    if(!Number.isFinite(dx)||!Number.isFinite(dy)||Math.max(Math.abs(dx),Math.abs(dy))>MAX_SAMPLE_TURN)continue;
+    aim.yaw+=dx*zoom;
+    aim.pitch=Math.min(PITCH_MAX,Math.max(PITCH_MIN,aim.pitch-dy*zoom));
+  }
+  return aim.yaw!==yaw||aim.pitch!==pitch;
+}
 // Key aim follows at the same +20 % cadence as the mouse (was 3.4 / 1.9 rad/s).
 const KEY_YAW_RATE=4.1,KEY_PITCH_RATE=2.3;
 // Holding a turn key for this long ramps the keyboard rate up to double, so tap-aim stays precise
@@ -302,13 +319,9 @@ export function VideoInterruption({title,seconds}:{title:string;seconds?:number}
   </>;
 }
 
-// The central sight carries aiming information only. Rotate the chassis marker in
-// the same animation frame as the view, even when React telemetry updates less often.
-export function AimRing({robot,heatBlocked,headingRef,lob,launcherUnlocked,time,reserve,children,gate}:{
-  gate?:number;
-  children?:ReactNode;
-  time:number;reserve:number;
-  robot:Robot;heatBlocked:boolean;headingRef:MutableRefObject<SVGGElement|null>;lob:boolean;launcherUnlocked:boolean;
+function AimRing({robot,heatBlocked,lob,launcherUnlocked,time,reserve,children,speed}:{
+  speed?:number;children?:ReactNode;time:number;reserve:number;
+  robot:Robot;heatBlocked:boolean;lob:boolean;launcherUnlocked:boolean;
 }){
   const heat=robot.max_heat>0?Math.max(0,Math.min(1,robot.heat/robot.max_heat)):0;
   const shot=robot.last_shot_time;
@@ -321,37 +334,33 @@ export function AimRing({robot,heatBlocked,headingRef,lob,launcherUnlocked,time,
     :robot.ammo<=0&&!reserve?'弹量耗尽':'';
   const tone=robot.overheated||robot.heat_permanent_lock?'#ff7161':heatBlocked?'#ffbc52':'#f9e195';
   return <>
-    {!lob&&<div className="pilot-reticle">
-      <svg className="pilot-heatring" viewBox="0 0 96 96" fill="none" aria-label={gate===undefined?'车头方向和枪管热量':'机库方向和飞镖舱门开度'}>
-        <g transform="rotate(120 48 48)" strokeDasharray="83.33 100">
-          <circle cx="48" cy="48" r="31" pathLength="100" stroke="#07131c" strokeOpacity=".74" strokeWidth="3.5"/>
-          <circle cx="48" cy="48" r="31" pathLength="100" stroke="#e6f8ff" strokeOpacity=".55" strokeWidth="1"/>
-          <circle cx="48" cy="48" r="31" pathLength="100" stroke={tone} strokeWidth="3" strokeDasharray={`${83.33*(gate??heat)} 100`}/>
-        </g>
-        <g ref={headingRef}>
-          <path d="M40 12 48 4 56 12 48 9Z" fill="#94efff" stroke="#092533" strokeWidth="1.35"/>
-        </g>
-      </svg>
-      <svg className="pilot-cross" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M16 4v6M16 22v6M2 16h8M22 16h8" stroke="#020a11" strokeWidth="3.2"/>
-        <path d="M16 4v6M16 22v6M2 16h8M22 16h8" stroke="#effaff" strokeWidth="1.5"/>
-        <circle cx="16" cy="16" r="2" fill="#ffec8c" stroke="#111820" strokeWidth="1"/>
-      </svg>
-    </div>}
-    {gate===undefined&&kind&&<div className={`pilot-readout ${lob?'scoped':''}`} aria-label="弹量与热量">
-      <div className={firing?'pilot-ammo firing':'pilot-ammo'}><b className={robot.ammo<=0&&!reserve?'empty':''}>{reserve||robot.ammo}</b><i>发</i><em>{reserve?'堡垒 · ':''}{kind}</em></div>
+    {!lob&&<GroundSight heat={heat} armed={!!kind&&(robot.role!=='heavy'||robot.launcher==='installed'||robot.launcher==='fitted'&&launcherUnlocked)} guides={robot.role==='infantry'}/>}
+    {children}
+    {kind&&<div className={`pilot-readout ${lob?'scoped':''}`} aria-label="弹量与热量">
+      <span>射击初速度</span><b>{shot==null||shot<0?'0.0':speed?.toFixed(1)??'—'}</b>
+      <span>允许发弹量</span>
+      <div className={'pilot-ammo'+(firing?' firing':'')+(reserve?' reserve':'')}><b className={robot.ammo<=0&&!reserve?'empty':''}>{reserve||robot.ammo}</b><i>发</i><em>{reserve?'堡垒 · ':''}{kind}</em></div>
       {reserve>0&&<small>机载弹量 {robot.ammo} 发</small>}
-      {robot.max_heat>0&&<small style={{color:tone}}>热量 {Math.round(robot.heat)} / {Math.round(robot.max_heat)}</small>}
+      {robot.max_heat>0&&<small className="barrel-reading" style={{color:tone}}>热量 {Math.round(robot.heat)} / {Math.round(robot.max_heat)}</small>}
       {lock&&<strong>{lock}</strong>}
-      {children}
     </div>}
   </>;
 }
 
-function DriveStrip({robot,capNominal,boost}:{robot:Robot;capNominal:number;boost:boolean}){
+function DriveStrip({robot,capNominal,boost,headingRef,disengage}:{
+  robot:Robot;capNominal:number;boost:boolean;headingRef:MutableRefObject<SVGGElement|null>;disengage:number;
+}){
   const power=robot.power_w,limit=robot.power_limit;
   const cap=robot.supercap_energy_j;
-  return <div className="pilot-drive" aria-label="底盘遥测">
+  return <>
+    <div className="pilot-drive" aria-label="底盘遥测">
+    <svg viewBox="0 0 96 96" aria-label="车头方向">
+      <g ref={headingRef}>
+        <path d="M15 16V81H81V16" fill="none" stroke="#44ffeb" strokeWidth="4"/>
+        <path d="M48 2L42 18H46V55H50V18H54Z" fill="#ff587c"/>
+      </g>
+    </svg>
+    <kbd>H</kbd><span className="operator-supply">{disengage>0?`脱战还需 ${Math.ceil(disengage)} s，暂不可远程补给`:'按 H 打开远程补给面板'}</span>
     <div className="pilot-speed">
       <span>{robot.powered===false?'底盘断电':'底盘速度'}</span>
       <div><b>{Math.hypot(robot.vx,robot.vy).toFixed(1)}</b> m/s</div>
@@ -361,12 +370,13 @@ function DriveStrip({robot,capNominal,boost}:{robot:Robot;capNominal:number;boos
       <div><b>{Math.round(power)}</b> / {Math.round(limit)} W</div>
       <i><em style={{width:pct(power,limit)}}/></i>
     </div>
-    {cap!==undefined&&<div className="pilot-cap">
+    </div>
+    {cap!==undefined&&<div className="pilot-cap" data-level={cap<=.25*capNominal?'low':cap<=.6*capNominal?'mid':'high'}>
       <span>{boost?'超电输出':'超级电容'}</span>
       <div><b>{Math.round(cap)}</b> J</div>
       <i><em style={{width:pct(cap,capNominal)}}/></i>
     </div>}
-  </div>;
+  </>;
 }
 
 function Vitals({robot,thresholds,portrait,launcherUnlocked,disengage,chips,clearing=false,time,reserve=false}:{robot:Robot;clearing?:boolean;time:number;thresholds:number[];portrait?:string;launcherUnlocked:boolean;disengage:number;chips?:BuffChip[];reserve?:boolean}){
@@ -400,7 +410,7 @@ function Vitals({robot,thresholds,portrait,launcherUnlocked,disengage,chips,clea
     <div className="vitals-top">
       <div className="vitals-badge">
         <b className="vitals-level" aria-label={`等级 ${level}`}>LV {level}</b>
-        <i className="vitals-exp" aria-label={`经验 ${Math.round(Number.parseFloat(xp))}%`}><em style={{height:xp}}/></i>
+        <i className="vitals-exp" aria-label={`经验 ${Math.round(Number.parseFloat(xp))}%`} style={{'--xp':xp} as React.CSSProperties}><em style={{height:xp}}/></i>
         <span className="vitals-face">
           <span className="vitals-face-art">{portrait?<img src={portrait} alt="" draggable={false}/>:<em>{robot.role==='heavy'?'重装':ROLE_NAMES[robot.role]}</em>}</span>
           <b className="vitals-slot" aria-label={`${robot.slot} 号机器人`}>{robot.slot}</b>
@@ -423,6 +433,7 @@ function Vitals({robot,thresholds,portrait,launcherUnlocked,disengage,chips,clea
           <div className="vitals-buffer" aria-label={`缓冲能量 ${buffer} 焦耳`}>
             <i style={{width:pct(robot.buffer_energy_j??0,60)}}/>
           </div>
+          {robot.max_heat>0&&<span className="operator-heat"><i style={{width:pct(robot.heat,robot.max_heat)}}/><span>热量 {Math.round(robot.heat)} / {Math.round(robot.max_heat)}</span></span>}
           {chassisOverload&&<span className="vitals-overload" role="status" title="底盘缓冲能量耗尽，超功率保护断电 5 秒">底盘超限</span>}
         </div>
       </div>
@@ -468,9 +479,10 @@ export function SpectatorVitals({frame,robot,portrait}:{frame:Frame;robot:Robot;
 
 type CockpitProps={
   frame:Frame;feed:MutableRefObject<RenderFeed>;active:string;view:MutableRefObject<PilotView|null>;
+  jumpMarks:MutableRefObject<boolean>;
   open:boolean;onOpen:(open:boolean)=>void;paused:boolean;onError:(message:string)=>void;
   fullscreen:boolean;onFullscreen:()=>void;portrait?:string;countdown:number|null;countdownSample?:number;broadcastCountdown?:boolean;
-  matchId:string;onExit:()=>void;onWatch:()=>void;sound:boolean;onSound:()=>void;
+  lan?:boolean;matchId:string;onExit:()=>void;onWatch:()=>void;sound:boolean;onSound:()=>void;
   sendInput:(body:{team:TeamId;slot:number;action:unknown;assist?:string},onOrdered?:()=>void)=>Promise<unknown>;
 };
 
@@ -481,7 +493,7 @@ export function PlayerCockpit(props:CockpitProps){
 }
 
 function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscreen,onFullscreen,
-  portrait,countdown,countdownSample,broadcastCountdown,matchId,onExit,onWatch,sound,onSound,sendInput}:CockpitProps){
+  portrait,countdown,countdownSample,broadcastCountdown,lan,matchId,onExit,onWatch,sound,onSound,sendInput,jumpMarks}:CockpitProps){
   const [seat]=useState(()=>active);
   const piloted=frame.robots.find(r=>r.id===seat&&r.role!=='aerial')??null;
   const bound=useRef<Pick<Robot,'team'|'slot'>|null>(null);
@@ -521,6 +533,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
   // Per-round heat from the server, so the trigger guard uses the rulebook value instead of
   // guessing from the first burst.
   const [heatRules,setHeatRules]=useState<HeatRules|null>(null);
+  const [speeds,setSpeeds]=useState<Record<string,Record<string,number>>>({});
   const heatRulesRef=useRef<HeatRules|null>(null);
   heatRulesRef.current=heatRules;
   // Every notice fades on its own so the view never keeps a stale message.
@@ -732,6 +745,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         setEconomy(prices);
       }
       if(v?.heat)setHeatRules(v.heat);
+      if(v?.projectile_speed)setSpeeds(v.projectile_speed);
     }).catch(()=>undefined);
     return()=>controller.abort();
   },[]);
@@ -1056,7 +1070,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
           const index=selectedCore.current;
           const selected=core.cores.find(c=>c.core===index);
           const job=coreJob.current;
-          if(job&&(!selected||job.attempt!==core.attempt||job.step!==nextCoreStep(core,selected)
+          if(job&&(!selected||!jobActive(core,index,job)
               ||!onAssemblyCard(pose)||pose.weak||job.step===6&&live.time<core.retry_at)){
             coreJob.current=null;
           }
@@ -1234,6 +1248,12 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         if(frozenRef.current||!EXIT_KEYS.has(event.code))return;
       }
       if(HELD_KEYS.includes(event.code))event.preventDefault();
+      if(event.code==='KeyU'&&robotRef.current?.model_slot===305){
+        if(cardRef.current||pilotMask(robotRef.current,frameRef.current.time))return;
+        event.preventDefault();
+        jumpMarks.current=!jumpMarks.current;
+        return;
+      }
       if(event.code==='KeyQ'&&robotRef.current?.role==='infantry'&&!cardRef.current){
         event.preventDefault();
         runeModeRef.current=!runeModeRef.current;
@@ -1396,18 +1416,13 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
       // (or the brake off) for another 50 ms, which is exactly what made stopping feel long.
       nudgeNow(performance.now());
     };
+    // Listen to only one stream. A mouse pointermove also generates mousemove.
+    const moveEvent=typeof PointerEvent==='undefined'?'mousemove':'pointermove';
     const onMove=(event:MouseEvent)=>{
       const current=input.current;
       if(!surface||document.pointerLockElement!==surface||!canLook()||!current)return;
-      // Locked mousemove reports relative motion even beyond the screen. Consume each delta
-      // once, including coalesced flicks. The engine alone limits mechanical slew.
-      const dx=event.movementX,dy=event.movementY;
-      if(!dx&&!dy)return;
-      // A magnified sight turns slower by the same factor the lens is narrowed, so the reticle keeps
-      // tracking the target instead of overshooting it.
-      const zoom=lobRef.current?1/LOB_SCALE:1;
-      current.yaw+=dx*YAW_SENSITIVITY*zoom;
-      current.pitch=Math.min(PITCH_MAX,Math.max(PITCH_MIN,current.pitch-dy*PITCH_SENSITIVITY*zoom));
+      if('pointerType' in event&&event.pointerType!=='mouse')return;
+      if(!applyMouseMotion(current,event,lobRef.current?1/LOB_SCALE:1))return;
       // Publish to the FPV eye before the next scene draw, even when its RAF runs
       // before the cockpit RAF. Only network delivery is coalesced.
       steerAim(performance.now());
@@ -1465,15 +1480,19 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
       requesting=false;
       if(canLook()&&document.pointerLockElement!==surface)setLockError(true);
     };
-    function lockPointer(){
+    async function lockPointer(){
       if(!canLook()||requesting||document.pointerLockElement)return;
       if(!surface?.requestPointerLock){denied();return;}
       requesting=true;
       try{
-        const lock=surface.requestPointerLock();
-        lock?.then(()=>{
-          if(!canLook()&&document.pointerLockElement===surface)document.exitPointerLock?.();
-        },denied);
+        // Prefer raw relative input. Older platforms can still lock normally.
+        try{await surface.requestPointerLock({unadjustedMovement:true});}
+        catch(error){
+          if(!(error instanceof TypeError||error instanceof DOMException&&error.code===DOMException.NOT_SUPPORTED_ERR))throw error;
+          if(!canLook()||document.pointerLockElement)return;
+          await surface.requestPointerLock();
+        }
+        if(!canLook()&&document.pointerLockElement===surface)document.exitPointerLock?.();
       }catch{denied();}
     }
     const onLockChange=()=>{
@@ -1502,7 +1521,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
     window.addEventListener('blur',onBlur);
     document.addEventListener('pointerlockchange',onLockChange);
     document.addEventListener('pointerlockerror',denied);
-    document.addEventListener('mousemove',onMove);
+    document.addEventListener(moveEvent,onMove);
     surface?.addEventListener('mousedown',onDown);
     document.addEventListener('mouseup',onUp);
     surface?.addEventListener('contextmenu',onContext);
@@ -1527,12 +1546,12 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
       window.removeEventListener('blur',onBlur);
       document.removeEventListener('pointerlockchange',onLockChange);
       document.removeEventListener('pointerlockerror',denied);
-      document.removeEventListener('mousemove',onMove);
+      document.removeEventListener(moveEvent,onMove);
       surface?.removeEventListener('mousedown',onDown);
       document.removeEventListener('mouseup',onUp);
       surface?.removeEventListener('contextmenu',onContext);
     };
-  },[enabled,activeId,matchId,view,feed]);
+  },[enabled,activeId,matchId,view,feed,jumpMarks]);
 
   useLayoutEffect(()=>{syncPointer.current?.();},[enabled,modal,frozen,activeId]);
 
@@ -1768,13 +1787,14 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
   if(frame.status==='finished')return null;
   if(!piloted||!activeId||active!==seat)return <div className="pilot-penalty" role="status">
     <div>等待所选机体数据<button onClick={()=>setConfirming(true)}>退出驾驶</button>
-      {confirming&&<><button onClick={()=>setConfirming(false)}>返回</button><button onClick={exitMatch}>确认结束比赛</button></>}
+      {confirming&&<><button onClick={()=>setConfirming(false)}>返回</button><button onClick={exitMatch}>{lan?'确认退出驾驶':'确认结束比赛'}</button></>}
     </div>
   </div>;
   const deadlines=assembling&&coreState?coreState.cores.flatMap(c=>pairDeadlines(coreState,c.core,frame.time)
     .map(d=>`${coreName(c.core)} 步骤 ${d.step} · ${d.left.toFixed(1)} s`)):[];
   const guide=assembling&&coreState?`${atAssembly?'按 I 操作科技核心':`返回装配区 · 还剩 ${Math.max(0,coreState.buffer_until+15-frame.time).toFixed(1)} s`}${deadlines.length?' · '+deadlines.join(' / '):''}`
     :heavy&&coreFailed&&coreHeld?failText:fortressHint(frame,piloted)||supplyHint(frame,piloted);
+  const muzzle=frame.robot_models?.[piloted.model_slot??piloted.slot]?.muzzle_speed_mps??speeds[storeSeason]?.[piloted.role];
   // rules.json buffs.fortress.heavy_reserve_per_42mm. The referee spends
   // reserve first. The on-board count is unchanged until the reserve runs out.
   const reserve=ammoKind(piloted)?Math.floor(fortressReserve(frame,piloted)/(is42(piloted.role)?10:1)):0;
@@ -1811,14 +1831,16 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         </div>
       </div>}
       {!dead&&<>
-        {!menu&&!modal&&!mask&&!jumping&&<JumpApproach frame={frame} robot={piloted}/>}
-        <AimRing robot={piloted} reserve={reserve} time={frame.time} heatBlocked={heatBlocked} headingRef={headingRef} lob={lob} launcherUnlocked={teamLauncherUnlocked}>
+        {!lob&&!modal&&<RoleInstruments robot={piloted} frame={frame} legs={!!legsFor} climb={climbMode}
+          spinning={spinning} climbing={climbing} boost={boostActive} jumping={jumping} landing={jump.current.stage==='land'}
+          high={jump.current.mode==='high'} marks={!!jumpMarks?.current} units={unitsOnBoard(piloted)} canBuy={canBuy} assembly={!!assembling}/>}
+        <AimRing robot={piloted} reserve={reserve} time={frame.time} heatBlocked={heatBlocked} speed={muzzle} lob={lob} launcherUnlocked={teamLauncherUnlocked}>
           {piloted.role==='infantry'&&!modal&&<div className={'pilot-aim-mode'+(runeMode?' rune':'')} role="status">
             <kbd>Q</kbd>{runeMode?'能量机关自瞄':'装甲板自瞄'}
             {runeMode&&<em>{!spinKeys.has('MouseRight')?'右键追踪 · 左键单发':runeLock.current?'预测追踪中':'等待亮靶'}</em>}
           </div>}
         </AimRing>
-        <DriveStrip robot={piloted} capNominal={supercapNominal} boost={boostActive}/>
+        <DriveStrip robot={piloted} capNominal={supercapNominal} boost={boostActive} headingRef={headingRef} disengage={disengage}/>
       </>}
       {mask==='heat'&&<VideoInterruption title="热量超限"/>}
       {mask==='yellow'&&<VideoInterruption title="黄牌 · 图传中断" seconds={(piloted.fpv_blocked_until??0)-frame.time}/>}
@@ -1850,7 +1872,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
           :guide&&<div className="pilot-notice supply" role="status">{guide}</div>}
         {!locked&&<div className="pilot-grab" role="status">{lockError
           ?'未锁定鼠标 · 点击重试，或用 Edge / Chrome 打开游戏'
-          :'点击画面锁定鼠标 · 再按左键开火 · P 暂停'}</div>}
+          :lan?'点击画面锁定鼠标 · 再按左键开火 · P 菜单':'点击画面锁定鼠标 · 再按左键开火 · P 暂停'}</div>}
       </div>}
       {clearing&&<div className="pilot-evacuate" role="status">
         <strong>装配中战亡 · 脱离科技核心 {Math.ceil(exitLeft)} s</strong>
@@ -1861,7 +1883,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         gold={gold} reviveCost={reviveCost} freePicked={freePicked} onBuy={buyRevive} onFree={pickFreeRevive}
         fast={fastRespawn} notice={notice}/>}
     </>}
-    {menu&&<DriveMenu robot={piloted} paused={paused} canBuy={canBuy} atSupply={inSupply(piloted,frame)} masked={card} legs={!!legsFor}
+    {menu&&<DriveMenu lan={lan} robot={piloted} paused={paused} canBuy={canBuy} atSupply={inSupply(piloted,frame)} masked={card} legs={!!legsFor}
       climb={climbMode} sentry={sentry} clearing={clearing} gold={gold} reviveCost={reviveCost}
       fullscreen={fullscreen} onFullscreen={onFullscreen} sound={sound} onSound={onSound}
       onResume={resume} onWatch={onWatch} confirming={confirming} onConfirm={setConfirming} onExit={exitMatch}/>}

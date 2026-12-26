@@ -8,10 +8,11 @@ import {usePlayerPost} from './PlayerPost';
 import {introAt,introSchedule,type IntroCut} from '../intro';
 import {useInterfaceFeedback} from '../interfaceFeedback';
 import {KillAnnouncement} from '../KillAnnouncement';
-import {Prematch,StartFlash} from '../ceremony';
+import {WalkOn,LaunchCue} from './WalkOn';
 import '../intro.css';
 import '../broadcast.css';
 import {PlayerCockpit} from '../pilot';
+import {OperatorJournal,OperatorLog} from '../OperatorHud';
 import {BroadcastDirector,BroadcastHud} from '../broadcast';
 import {MatchStats} from '../matchStats';
 import {assemblyExitLeft} from '../pilotHud';
@@ -20,13 +21,14 @@ import {liveSnapshotFeed,type PaceMark} from '../liveSnapshot';
 import {matchEventKey} from '../matchDiagnostics';
 import {audibleEvents,ownDeaths,broadcastMusicCue} from '../audioPlaylist';
 import type {ArenaAudio} from '../media';
-import type {MatchEvent,PilotView,RenderFeed,ServerState} from '../types';
-import {clock,teamTitle,DOGLEG} from './formation';
+import {PLAYER_TEAM_NAMES,type MatchEvent,type PilotView,type RenderFeed,type ServerState} from '../types';
+import {clock,teamTitle,applyPlayerModels} from './formation';
 import {robotImage} from '../thumbnails';
 import type {DriverConnection,Formation} from './transport';
 import stationSeats from '../../../config/resource_units_2027.json';
 import {Loading} from './Identity';
 import './match.css';
+import '../operatorHud.css';
 
 // Tick zero precedes the referee's first player_field command. Use the same
 // measured seat file as resource_2027.rs during the loading screen only. The
@@ -49,9 +51,10 @@ function openingField(frame:ServerState['frame']){
 type Props={connection:DriverConnection;config:Formation;audio:ArenaAudio;sound:boolean;onSound:()=>void;hud:number;
   pending:boolean;error:string;onHome:()=>void;onEdit:()=>void;onRetry:()=>void};
 const noop=()=>{};
-const zoom=()=>Math.max(.55,Math.min(1.25,innerWidth/1000,innerHeight/520));
+const zoom=()=>({panel:Math.max(.55,Math.min(1.25,innerWidth/1000,innerHeight/520)),operator:Math.min(innerWidth/1920,innerHeight/1020)});
 
 export default function PlayerMatch({connection,config,audio,sound,onSound,pending,error,onHome,onEdit,onRetry,hud}:Props){
+  const lan=!!config.players;
   const [live,setLive]=useState<ServerState>(),[online,setOnline]=useState<boolean>(),[drawn,setDrawn]=useState(false);
   const [open,setOpen]=useState(false),[notice,setNotice]=useState(''),[fullscreen,setFullscreen]=useState(!!document.fullscreenElement);
   const [images,setImages]=useState<Record<string,string>>({});
@@ -59,7 +62,7 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
   const [focus,setFocus]=useState(''),[flash,setFlash]=useState(false);
   const [confirming,setConfirming]=useState(false);
   const watchRef=useRef<string|null>(null);
-  const gimbal=useRef<import('../commandView').HangarGimbal>({yaw:0,pitch:-.24,mode:'hangar'});
+  const gimbal=useRef<import('../commandView').HangarGimbal>({yaw:0,pitch:-.17,mode:'hangar'});
   watchRef.current=watching?camera:null;
   const listeningTo=useRef<string|null>(null);
   listeningTo.current=watching&&camera==='follow'?focus:null;
@@ -67,8 +70,10 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
   const allEvents=useRef<MatchEvent[]>([]);
   const [director]=useState(()=>new BroadcastDirector());
   const [scale,setScale]=useState(zoom),[ending,setEnding]=useState(false);
+  const [journal]=useState(()=>new OperatorJournal(config.team,config.slot));
   useInterfaceFeedback(audio);
   const viewport=useRef<HTMLDivElement>(null),view=useRef<PilotView|null>(null),ready=useRef(false);
+  const jumpMarks=useRef(false);
   const feed=useRef<RenderFeed>({frame:null,previous:null,received:0,speed:1,paused:true,events:[],generation:'initial',replay:false});
   const report=useCallback((e:Error)=>setNotice(e.message),[]);
   const [entered,setEntered]=useState(false);
@@ -88,8 +93,11 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
   },[connection,report]);
   const stop=useCallback(()=>{
     setEnding(true);
-    void connection.control('stop').catch(e=>{setEnding(false);report(e);});
-  },[connection,report]);
+    void connection.control('stop').then(()=>{if(lan)onHome();}).catch(e=>{
+      if(lan&&e.status===409){onHome();return;}
+      setEnding(false);report(e);
+    });
+  },[connection,report,lan,onHome]);
   const toggle=useCallback(()=>{
     if(document.fullscreenElement)void document.exitFullscreen().catch(report);
     else void viewport.current?.requestFullscreen().catch(report);
@@ -101,18 +109,18 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
     let state:ServerState|undefined,connected=false;
     host.arenaDiagnostics=()=>({page:'drive',mode:'player',connected,engine:state?.frame.engine,robots:state?.frame.robots.length,
       tick:state?.frame.tick,matchId:connection.matchId,team:config.team,slot:config.slot,paused:state?.paused,
-      status:state?.frame.status,prematch:state?.prematch?.stage,camera:watchRef.current??'fpv',audio:audio.diagnostics});
+      status:state?.frame.status,prematch:state?.prematch?.stage,camera:watchRef.current??'fpv',audio:audio.diagnostics,
+      network:connection.network?.read()});
     connection.watch(next=>{
       openingField(next.frame);
       applySkins(next.frame,next.metadata);
-      // A running room can still be serving the pre-dogleg skin catalogue.
-      if(config.season==='2027')for(const robot of next.frame.robots)
-        if(robot.model_slot===2771)robot.model_asset=DOGLEG;
+      applyPlayerModels(next.frame);
       const events=next.events.filter(event=>{
         const key=matchEventKey(event);
         if(seen.has(key))return false;
         seen.add(key);return true;
       });
+      journal.receive(events,next.frame);
       if(events.length&&allEvents.current.length<40000)allEvents.current.push(...events);
       stats.frame(next.frame);
       stats.events(events);
@@ -145,8 +153,8 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
       state=next;
       setLive(next);
     },value=>{connected=value;setOnline(value);});
-    const leave=()=>{if(!state||state.busy&&state.frame.status!=='finished')void connection.control('stop').catch(noop);};
-    const visibility=()=>{if(document.hidden&&state?.busy&&!state.paused&&state.frame.status==='running')menu(true);};
+    const leave=()=>{if(lan)return;if(!state||state.busy&&state.frame.status!=='finished')void connection.control('stop').catch(noop);};
+    const visibility=()=>{if(document.hidden&&(!lan||!state?.prematch)&&state?.busy&&!state.paused&&state.frame.status==='running')menu(true);};
     const resize=()=>{setFullscreen(!!document.fullscreenElement);setScale(zoom());};
     window.addEventListener('resize',resize);
     window.addEventListener('pagehide',leave);
@@ -162,22 +170,33 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
       if(document.fullscreenElement===viewport.current&&document.fullscreenElement)void document.exitFullscreen().catch(noop);
       delete host.arenaDiagnostics;
     };
-  },[connection,audio,config,menu,stats,director]);
+  },[connection,audio,config,menu,stats,director,journal,lan]);
 
   const frame=live?.frame,robot=frame?.robots.find(r=>r.team===config.team&&r.slot===config.slot);
-  const portrait=robot?images[robot.model_asset+'|'+robot.team]:undefined;
+  const portrait=robot?images[robot.id]??images[robot.model_asset+'|'+robot.team]:undefined;
   const roster=frame?.robots.map(r=>r.model_asset+'|'+r.team+'|'+r.slot).join(',');
   useEffect(()=>{
     if(!frame)return;
     let active=true;
-    const assets=new Map(frame.robots.map(r=>[r.model_asset+'|'+r.team,r]));
-    // Keep the operator's actual number when both seats use the same machine.
-    if(robot)assets.set(robot.model_asset+'|'+robot.team,robot);
-    void Promise.all([...assets].map(async([key,r])=>[key,r.model_asset?await robotImage(r.model_asset,r.team,'card',r.slot).catch(noop):undefined]))
-      .then(rows=>{if(active)setImages(Object.fromEntries(rows));});
+    // The walk-on needs each seat's armour number. Keep the asset keys for
+    // the cockpit and the broadcast panels, preferring the player's portrait.
+    void Promise.all(frame.robots.map(async r=>({
+      r,url:r.model_asset?await robotImage(r.model_asset,r.team,'card',r.slot).catch(noop):undefined,
+    }))).then(rows=>{
+      if(!active)return;
+      const portraits:Record<string,string>={};
+      for(const {r,url} of rows){
+        if(!url)continue;
+        portraits[r.id]=url;
+        const key=r.model_asset+'|'+r.team;
+        if(!portraits[key]||r.id===robot?.id)portraits[key]=url;
+      }
+      setImages(portraits);
+    });
     return()=>{active=false;};
   },[roster,config.slot]);
   const countdown=live?.prematch?.stage==='countdown'?Math.ceil(live.prematch.remaining):null;
+  const loading=live?.loading;
   const paused=!!live?.paused||online===false;
   const finished=!!frame&&(frame.status==='finished'||!live?.busy);
   const post=usePlayerPost(live,ending,allEvents.current,stats,images,audio);
@@ -209,23 +228,24 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
   const commander=robot?.role==='aerial';
   const dead=robot&&frame&&!robot.alive&&assemblyExitLeft(robot,frame.time)<=0;
   const result=live?.error?'对局中断':frame?.reason==='stopped'?'已结束驾驶':!frame?.winner?'平局':frame.winner===config.team?'胜利':'落败';
-  return <div id="viewport" ref={viewport} style={{'--hud-zoom':scale*hud} as CSSProperties}
-    className={'viewport drive-view '+(finished?'watch-active'+(post.phase==='highlight'?' highlight-reel':''):watching?'watch-active':stage?'prematch intro-active':'pilot-active pilot-team-'+config.team)+(open||paused||finished?' pilot-panel-open':commander?'':' pilot-aiming')+( !commander&&!finished&&!watching&&!stage&&dead?' pilot-dead':'')}>
+  return <div id="viewport" ref={viewport} style={{'--hud-zoom':scale.panel*hud,'--operator-scale':scale.operator,'--instrument-scale':scale.operator*hud} as CSSProperties}
+    className={'viewport drive-view '+(commander?'operator-air ':'operator-ground ')+(finished?'watch-active'+(post.phase==='highlight'?' highlight-reel':''):watching?'watch-active':stage?'prematch intro-active':'pilot-active pilot-team-'+config.team)+(open||paused||finished?' pilot-panel-open':commander?'':' pilot-aiming')+( !commander&&!finished&&!watching&&!stage&&dead?' pilot-dead':'')}>
     {frame&&robot&&(!finished||post.phase)&&
       <ArenaScene frame={post.shot?.frame??frame} feed={post.shot?.feed??feed} mode={post.shot?.view.mode??(finished||walk?'orbit':watching?camera:'fpv')}
-        shot={shot} selected={post.shot?.view.selected??(watching&&focus?focus:robot.id)} pilot={finished||watching||walk?null:robot.id}
-        audio={audio} onSelect={watching&&!finished?setFocus:noop} onCanvas={noop} onRender={noop} onReady={onReady}/>}
+        shot={shot} selected={post.shot?.view.selected??(watching&&focus?focus:robot.id)} pilot={finished||watching||walk?null:robot.id} jumpMarks={jumpMarks}
+        audio={audio} onSelect={watching&&!finished?setFocus:noop} onCanvas={noop} onRender={connection.network?.draw??noop} onReady={onReady}/>}
     {post.overlay}
     {frame&&robot&&!finished&&<>
       {drawn&&stage&&<>
-        {(walk||stage.stage==='countdown')&&<Prematch stage={stage.stage} duration={stage.duration} remaining={stage.remaining} frame={frame}
-          metadata={live?.metadata??null} standings={[]} images={images} free={false} paused={paused}
+        {walk&&cut&&<WalkOn stage={stage} cut={cut.cut} robots={frame.robots} config={config} images={images} paused={paused}
           onCut={sting} onSkip={()=>void connection.control('skip_prematch').catch(report)}/>}
+        {stage.stage==='countdown'&&<LaunchCue stage={stage}/>}
         {!walk&&<EntryControls robot={robot} season={config.season} stage={stage.stage} check={stage} paused={paused} connection={connection} report={report}/>}
         {paused&&<button className="drive-unpause" onClick={()=>menu(false)}>继续赛前流程</button>}
       </>}
-      {flash&&!stage&&<StartFlash/>}
+      {flash&&!stage&&<LaunchCue/>}
       {drawn&&!stage&&!robot.red_card&&<KillAnnouncement director={director} frame={frame} images={images} paused={paused}/>}
+      {drawn&&!stage&&!watching&&!commander&&!robot.red_card&&<OperatorLog journal={journal}/>}
       {drawn&&!stage&&watching&&<>
         <BroadcastHud frame={frame} metadata={live?.metadata??null} stats={stats} director={director}
           images={images} selected={focus||robot.id} onSelect={id=>{setFocus(id);setCamera('follow');}} round="Round 1/1"/>
@@ -241,7 +261,7 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
         <CommanderStation gimbal={gimbal.current} frame={frame} hangar={robot} events={allEvents.current} matchId={connection.matchId}
           envelope={connection.commandEnvelope}
           paused={paused||open} onPause={()=>confirming?setConfirming(false):menu(!open)} onFullscreen={toggle}/>
-        {open&&<DriveMenu robot={robot} paused={paused} masked canBuy={false} atSupply={false} legs={false}
+        {open&&<DriveMenu lan={lan} robot={robot} paused={paused} masked canBuy={false} atSupply={false} legs={false}
           climb={false} sentry={false} clearing={false} gold={frame.teams[robot.team].resources} reviveCost={0}
           fullscreen={fullscreen} onFullscreen={toggle} sound={sound} onSound={onSound}
           onResume={()=>menu(false)} onWatch={()=>{setWatching(true);setFocus(robot.id);}}
@@ -250,25 +270,26 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
       {drawn&&!stage&&!watching&&!robot.red_card&&
         <BroadcastHud frame={frame} metadata={live?.metadata??null} stats={stats} director={director}
           images={images} selected={robot.id} onSelect={noop} round="Round 1/1" pilot={robot.team} player={robot.id}/>}
-      {drawn&&!watching&&!commander&&((frame.tick>0&&!stage)||stage?.sample!==undefined)&&<PlayerCockpit onWatch={()=>{setWatching(true);setFocus(robot.id);}} frame={frame} feed={feed} active={robot.id} view={view} open={open} onOpen={menu}
+      {drawn&&!watching&&!commander&&((frame.tick>0&&!stage)||stage?.sample!==undefined)&&<PlayerCockpit lan={lan} onWatch={()=>{setWatching(true);setFocus(robot.id);}} frame={frame} feed={feed} active={robot.id} view={view} open={open} onOpen={menu}
         paused={paused} onError={setNotice} fullscreen={fullscreen} onFullscreen={toggle} countdown={countdown} countdownSample={stage?.sample} broadcastCountdown={!!stage} portrait={portrait}
-        matchId={connection.matchId} onExit={stop} sound={sound} onSound={onSound} sendInput={connection.input}/>}
+        matchId={connection.matchId} onExit={stop} sound={sound} onSound={onSound} sendInput={connection.input} jumpMarks={jumpMarks}/>}
     </>}
     {finished&&frame&&!post.phase&&<div className="drive-recap"><div>
-      <div className="bay-caption">RMUC {config.season}　/　{teamTitle(config.team)} {config.slot} 号</div>
+      <div className="bay-caption">RMUC {config.season}　/　{PLAYER_TEAM_NAMES[config.team]} {config.slot} 号</div>
       <h2>{result}</h2>
       {live?.error&&<p>{live.error}</p>}
       <div className="drive-stats"><span>对局时间<strong>{clock(frame.time)}</strong></span>
         <span>个人击毁<strong>{robot?.kills}</strong></span><span>个人伤害<strong>{robot&&Math.round(robot.damage)}</strong></span></div>
+      {lan?<button className="bay-action" disabled={live?.busy} onClick={onHome}>{live?.busy?'正在保存回放':'返回联机大厅'}<ArrowRight size={16}/></button>:<>
       <button className="bay-action" disabled={live?.busy||pending} onClick={onRetry}>{pending?'正在部署':live?.busy?'正在保存回放':'再来一局'}<RotateCw size={20}/></button>
-      <section><button disabled={live?.busy||pending} onClick={onEdit}>调整阵容</button><button disabled={pending} onClick={onHome}>返回首页 <ArrowRight size={16}/></button></section>
+      <section><button disabled={live?.busy||pending} onClick={onEdit}>调整阵容</button><button disabled={pending} onClick={onHome}>返回首页 <ArrowRight size={16}/></button></section></>}
     </div></div>}
-    {!finished&&(!entered||ending||online===false)&&<Loading
-      message={ending?'正在结束驾驶':online===false?'连接中断，正在重连':drawn?'场地就绪':!frame?'正在连接对局':'正在加载比赛场地'}
+    {!finished&&(!entered||ending||online===false||loading)&&<Loading
+      message={ending?'正在结束驾驶':online===false?'连接中断，正在重连':drawn&&loading?`等待场地就绪　${loading.loaded} / ${loading.total}`:drawn?'场地就绪':!frame?'正在连接对局':'正在加载比赛场地'}
       step={ending||online===false?0:drawn?4:!frame?1:robot?3:2}
-      detail={'RMUC '+config.season+'　/　'+teamTitle(config.team)+' '+config.slot+' 号'}
-      complete={drawn&&!ending&&online!==false}>
-      {!ending&&(!drawn||online===false)&&<button onClick={stop}>退出驾驶</button>}
+      detail={'RMUC '+config.season+'　/　'+teamTitle(config.team)+' '+PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号'}
+      complete={drawn&&!loading&&!ending&&online!==false}>
+      {!ending&&(!drawn||online===false||loading)&&<button onClick={stop}>退出驾驶</button>}
       {notice&&!drawn&&<button onClick={onReady}>重试</button>}
     </Loading>}
     {(notice||error)&&<div className="bay-error" role="alert">{notice||error}</div>}

@@ -1,4 +1,5 @@
-import {useMemo,type MutableRefObject} from 'react';
+import {useLayoutEffect,useMemo,useRef,type MutableRefObject} from 'react';
+import {batchStationUnits} from './matchBatches';
 import {useFrame} from '@react-three/fiber';
 import * as THREE from 'three';
 import {HEAVY_CONCEPT,heavyUnit,returnedSocket} from './heavyConcept';
@@ -23,6 +24,7 @@ export function returningInstance(f:Frame|null,previous:Frame|null,team:TeamId,a
 }
 
 export function ResourceStation({frame,feed,team}:{frame:Frame;feed:MutableRefObject<RenderFeed>;team:TeamId}){
+  const root=useRef<THREE.Group>(null);
   const poses=frame.teams[team].resource_units;
   const key=poses?.map(p=>p.instance).join(',');
   const objects=useMemo(()=> (poses??[]).map(unit=>{
@@ -33,6 +35,7 @@ export function ResourceStation({frame,feed,team}:{frame:Frame;feed:MutableRefOb
     object.name='ResourceUnit-'+unit.instance;
     return {id:unit.instance,object};
   }),[key,frame.arena.width,frame.arena.height]);
+  useLayoutEffect(()=>{if(root.current)return batchStationUnits(root.current);},[objects]);
   useFrame(()=>{
     const {frame:f,previous}=feed.current,units=f?.teams[team].resource_units;
     // During a cancellation the gripper owns the returning mesh until the
@@ -40,5 +43,5 @@ export function ResourceStation({frame,feed,team}:{frame:Frame;feed:MutableRefOb
     const returning=returningInstance(f,previous,team,liveAlpha(feed.current));
     for(const {object,id} of objects)object.visible=id!==returning&&!!units?.find(u=>u.instance===id)?.available;
   });
-  return <group>{objects.map(({object,id})=><primitive key={id} object={object}/>)}</group>;
+  return <group ref={root}>{objects.map(({object,id})=><primitive key={id} object={object}/>)}</group>;
 }

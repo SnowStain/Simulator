@@ -9,10 +9,20 @@ const buffsScope={exports:{}};vm.runInNewContext(buffsCode,{exports:buffsScope.e
 const identityScope={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/strategyIdentity.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,identityScope);
 const imports={'./player/AdaptiveArmor':{},'./player/adaptiveArmor.css':{},'./MiniMap':{},'./strategyIdentity':identityScope.exports,'./types':{},'./matchStats':{TEAM_LABEL:{red:'红方',blue:'蓝方'},TEAMS:['red','blue'],other:(t)=>t==='red'?'blue':'red'},'./media':{},'./broadcast.css':{},'./killAnnouncements':killScope.exports,'./agentLogos':{},'./agents':{},'./fortressAlert':alertScope.exports,'./buffs':buffsScope.exports,'./BuffChips':{BuffChips:()=>null}};
 const runeScope={exports:{}};
+const typesScope={exports:{}};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/types.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,typesScope);
+imports['./types']=typesScope.exports;
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/pilotRune.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,runeScope);
 imports['./pilotRune']=runeScope.exports;
 const scope={exports:{},performance,require:name=>name in imports?imports[name]:require(name)};vm.runInNewContext(code,scope);
 const {BroadcastDirector}=scope.exports;
+test('driver replay names follow the team even when the player takes a blue seat',()=>{
+ for(const team of ['red','blue']){
+  const metadata={driver:{team},teams:{red:{display_name:'对方队伍'},blue:{display_name:'玩家队伍'}}};
+  assert.equal(scope.exports.teamName(metadata,'red'),'ARTINX');
+  assert.equal(scope.exports.teamName(metadata,'blue'),'BRTINX');
+ }
+});
 test('broadcast team headings normalize names recorded in older replays',()=>{
  const metadata={teams:{red:{name:'claude_opus55_xhigh_2027_team',display_name:'赛事基线 2027'}}};
  assert.equal(scope.exports.teamName(metadata,'red'),'基线策略 2027');

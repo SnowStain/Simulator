@@ -81,6 +81,16 @@ class TrafficTests(unittest.TestCase):
         self.assertNotEqual(steer(1)[1], 0.)
         self.assertEqual(steer(POLICY_INTERVAL), [1., 0.])
 
+    def test_backing_out_of_contact_is_not_braked_by_residual_motion(self):
+        match, nav = self.setup_match("2027")
+        data = {r["id"]: r for r in match.robots}
+        bot = dict(data["red-4"], x=3.9, y=9.1, vx=.001, vy=-.001, z=0.)
+        mate = dict(data["red-7"], x=4.1, y=8.6, vx=0., vy=0., z=0.)
+        escape = [-.2, .4]
+        commands = {"red": {"4": {"move": escape}}, "blue": {}}
+        routed = nav.route(commands, [bot, mate], {}, 0)
+        self.assertEqual(routed["red"]["4"]["move"], escape)
+
     def test_rotated_wall_and_escape_from_margin(self):
         box = (0., 0., 1., .1, 0., 1.)
         self.assertTrue(_blocked(-1., .8, 2., 0., .3, box))

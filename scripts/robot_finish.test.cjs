@@ -4,7 +4,9 @@ const THREE=require(path.join(path.dirname(require.resolve('three')),'three.modu
 const {GLTFLoader}=require('three/examples/jsm/loaders/GLTFLoader.js');
 const deps={three:THREE};
 for(const name of ['teamMaterials','rigidMeshes','rmCad','serialInfantry','robotFinish','robotRig']){
-  const context={exports:{},require:id=>deps[id]??require(id)};
+  // The GLTF loader creates RGBA16 buffers in the host realm. Use the same
+  // constructor for material type checks as in the single-realm browser.
+  const context={Uint16Array,exports:{},require:id=>deps[id]??require(id)};
   const code=fs.readFileSync(path.join(__dirname,'../frontend/src/'+name+'.ts'),'utf8');
   vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context);
   deps['./'+name]=context.exports;
@@ -35,6 +37,19 @@ for(const file of models){
       assert.equal(template,base);
       const heavy=cloneForTeam(template,'blue'),status=heavy.getObjectByName('HCLauncher');
       assert.ok(status);
+      const surfaces=new Set();
+      heavy.traverse(o=>{
+        if(!o.isMesh)return;
+        const m=o.material;
+        if(m.name==='RobotMatteGraphite'){
+          assert.equal(m.customProgramCacheKey(),'rm27-cad-finish');
+          assert.equal(o.geometry.attributes.color.count,o.geometry.attributes.position.count);
+        }
+        if(m.name==='MachinedAlloy')assert.equal(m.roughness,.39);
+        surfaces.add(m.name);
+      });
+      for(const key of ['RobotMatteGraphite','MachinedAlloy','TeamGlow','HCStatus'])assert.ok(surfaces.has(key));
+      assert.ok(census(template).triangles<81284,'heavy exceeds the dogleg close-up mesh');
       const {lamps}=chassisLighting(heavy);
       assert.ok(lamps.length);
       for(const {m} of lamps)assert.equal(m.toneMapped,false);
