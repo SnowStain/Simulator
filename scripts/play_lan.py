@@ -3,7 +3,7 @@ from contextlib import ExitStack
 from http.client import HTTPConnection, HTTPSConnection
 import secrets
 import argparse
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import socket
@@ -18,11 +18,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 os.environ["RMUC_STRATEGY_UPDATES"] = "0"
 from rmuc_arena.server import create_app
-from rmuc_arena.lan_host import addresses
-
-
-def private(ip):
-    return any(ip in IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+from rmuc_arena.lan_host import addresses, private
 
 
 def choose_host(parser):

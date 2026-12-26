@@ -1,5 +1,5 @@
 """Separate local control panel for a computer dedicated to hosting a match."""
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 import socket
 import secrets
 from typing import Literal
@@ -62,6 +62,10 @@ def summary(room):
                 log.append(dict(entry, index=index + 1))
     return dict(match_id=room.match_id, tick=frame["tick"], time=frame["time"], winner=frame["winner"],
                 reason=frame["reason"], teams=stats, robots=robots, log=log, running=live_decision(room))
+
+
+def private(ip):
+    return any(ip in IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def addresses():

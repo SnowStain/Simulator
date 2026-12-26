@@ -811,7 +811,7 @@ class DriveRoom(ArenaService):
 
 
 def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=False,workspace_registry=None,
-               *, lan_host=None, dedicated_host=False, frontend_dir=None, room_code=None):
+               *, lan_host=None, dedicated_host=False, frontend_dir=None, room_code=None, local_hosting=False):
     if dedicated_host and not lan_host:
         raise ValueError("专职主持需要局域网地址")
     service = ArenaService(sandbox,submission_root,data_root,test_mode,workspace_registry)
@@ -826,6 +826,9 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
     if lan_host:
         drive.lobby = lan.Lobby(drive, dedicated_host)
         lan.register(app, drive)
+    if local_hosting and not lan_host:
+        from .local_hosting import register
+        register(app, drive)
     driving.register(app, drive)
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[lan_host] if lan_host else ["127.0.0.1","localhost","testserver"])
     if not lan_host:
@@ -872,7 +875,7 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
                              for kind,rule in ammo.items()}
             projectiles=rules_config.get(profile,{}).get("projectiles",{})
             heat[season]={kind:rule.get("heat_per_shot",0) for kind,rule in projectiles.items() if isinstance(rule,dict)}
-        return {"lan":bool(lan_host),"version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
+        return {"lan":bool(lan_host),"local_hosting":bool(local_hosting and not lan_host),"version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
                 "team_size":len(season_rules.slots(default)),"seasons":driving.roster_rules(),"duration":420,"engine":service.frame["engine"],
                 "simulation_hz":20,"policy_hz":10,"transport":"websocket","sandbox":sandbox,
                 # Level spans, so a first-person HUD can draw the experience bar from the rules.
