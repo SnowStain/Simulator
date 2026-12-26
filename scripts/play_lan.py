@@ -18,6 +18,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 os.environ["RMUC_STRATEGY_UPDATES"] = "0"
 from rmuc_arena.server import create_app
+from rmuc_arena.engine import binary_path
 from rmuc_arena.lan_host import addresses, private
 
 
@@ -89,6 +90,7 @@ def main():
         parser.error("Build the browser client first with bun run setup")
     data = args.data_dir.resolve()
     os.chdir(root)
+    os.environ["RMUC_SIM_BINARY"] = str(binary_path().resolve())
     host = str(args.host)
     with ExitStack() as stack:
         sockets = []

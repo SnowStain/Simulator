@@ -13,7 +13,7 @@
 
 在完整项目中双击 `Play-ARTINX-Soul.cmd`。启动时核对前端入口、Python 代码、车型、内置策略和仿真引擎的版本。旧服务已占用端口时会自动选用其他本机端口，保留原对局和回放目录。请用新窗口打开的地址，后续启动优先复用该版本的服务。
 
-Windows 下集成好的引擎位于 `build/lan-engine/release/rmuc-sim.exe`。重新编译 `simulation/target/release/rmuc-sim.exe` 后，单人和普通联机启动脚本会采用两者中较新的文件。手动设置的 `RMUC_SIM_BINARY` 优先。专职主持脚本在完整项目中固定使用独立引擎。
+Windows 源码版的单人和主持启动器在启动时选定引擎。集成版本以 SHA-256 分目录保存在 `build/lan-engine/versions`，`build/lan-engine/current.txt` 记录当前版本，启动时核对文件内容。单独使用 Cargo 构建的 `build/lan-engine/release/rmuc-sim.exe` 或 `simulation/target/release/rmuc-sim.exe` 若比版本记录更新，则改用新编译的文件。直接运行 Python 启动脚本时，手动指定的 `RMUC_SIM_BINARY` 优先。
 
 ## Linux 小电脑
 

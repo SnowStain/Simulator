@@ -4,7 +4,7 @@ cd /d "%~dp0"
 title ARTINX-Soul (A-SOUL)
 echo Keep this window open while playing. Press Ctrl+C to stop.
 if not exist "frontend\dist\index.html" goto setup
-if not exist "simulation\target\release\rmuc-sim.exe" if not exist "build\lan-engine\release\rmuc-sim.exe" goto setup
+if not exist "simulation\target\release\rmuc-sim.exe" if not exist "build\lan-engine\release\rmuc-sim.exe" if not exist "build\lan-engine\current.txt" goto setup
 if exist ".venv\Scripts\python.exe" goto launch
 :setup
 call bun run setup

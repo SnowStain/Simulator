@@ -1,15 +1,43 @@
 """The single-player launcher may only start a local dedicated host on its own NIC."""
+import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from rmuc_arena import local_hosting
+from rmuc_arena import engine, local_hosting
 from rmuc_arena.server import create_app
 
 
 class LocalHostingTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows launchers")
+    def test_verified_side_by_side_release(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine, "ROOT", Path(tmp)), patch.dict(os.environ):
+            os.environ.pop("RMUC_SIM_BINARY", None)
+            base = engine.ROOT / "build/lan-engine"
+            first = base / "release/rmuc-sim.exe"
+            first.parent.mkdir(parents=True)
+            first.write_bytes(b"old")
+            os.utime(first, (1_600_000_000, 1_600_000_000))
+            self.assertEqual(first, engine.binary_path())
+            version = hashlib.sha256(b"new").hexdigest()
+            installed = base / "versions" / version / "rmuc-sim.exe"
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(b"new")
+            pointer = base / "current.txt"
+            pointer.write_text(version, encoding="ascii")
+            self.assertEqual(installed, engine.binary_path())
+            installed.write_bytes(b"damaged")
+            with self.assertRaises(RuntimeError):
+                engine.binary_path()
+            pointer.write_text("../release", encoding="ascii")
+            with self.assertRaises(RuntimeError):
+                engine.binary_path()
+            os.environ["RMUC_SIM_BINARY"] = str(first)
+            self.assertEqual(first, engine.binary_path())
+
     def create(self, lan=None):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)

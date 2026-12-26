@@ -6,8 +6,9 @@ echo Keep this window open while hosting. Press Ctrl+C to stop.
 set "RMUC_SIM_BINARY=%CD%\simulation\target\release\rmuc-sim.exe"
 set "CLIENT=frontend\dist"
 if not exist "package.json" goto launch
-set "RMUC_SIM_BINARY=%CD%\build\lan-engine\release\rmuc-sim.exe"
-if exist "%RMUC_SIM_BINARY%" goto client
+set "RMUC_SIM_BINARY="
+if exist "build\lan-engine\current.txt" goto client
+if exist "build\lan-engine\release\rmuc-sim.exe" goto client
 cargo build --locked --release --jobs 1 --manifest-path simulation\Cargo.toml --target-dir build\lan-engine
 if errorlevel 1 goto failed
 :client
