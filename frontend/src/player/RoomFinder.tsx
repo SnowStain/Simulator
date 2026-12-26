@@ -30,13 +30,13 @@ export function RoomFinder({discovery,parse}:{discovery:boolean;parse:(input:str
   },[discovery]);
   useEffect(()=>()=>active.current?.abort(),[]);
   const rooms=listing?.rooms??[];
+  const matched=rooms.filter(r=>r.ip===input.trim());
+  const ambiguous=matched.length>1;
   async function enter(choice?:Room){
-    if(active.current)return;
+    if(active.current||(!choice&&ambiguous))return;
     setError('');setFallback('');
     let url:string;
     try{
-      const matched=rooms.filter(r=>r.ip===input.trim());
-      if(!choice&&matched.length>1)throw new Error('该地址有多个房间，请点击上方列表或补充端口。');
       const room=choice??matched[0];
       url=parse(room?addressOf(room):input);
       choice=room;
@@ -87,10 +87,11 @@ export function RoomFinder({discovery,parse}:{discovery:boolean;parse:(input:str
         <div className="room-field"><Network size={20}/><input id="room-address" autoComplete="off" spellCheck={false}
           placeholder="输入 IP 或粘贴玩家网址" value={input} disabled={!!checking}
           onChange={e=>{setInput(e.target.value);setError('');setFallback('');}}/></div>
-        <button className="bay-action" disabled={!input.trim()||!!checking}>连接<ArrowRight size={18}/></button>
+        <button className="bay-action" disabled={!input.trim()||!!checking||ambiguous}>连接<ArrowRight size={18}/></button>
       </div>
       <p>只填 IP 时优先使用已发现的端口，默认 62716。专职主持默认用 62717。</p>
     </form>
+    {ambiguous&&!checking&&!error&&<p role="status">该地址有多个房间，请点击上方列表或补充端口。</p>}
     {error&&<p role="alert">{error}</p>}
     {fallback&&<a rel="noreferrer" href={fallback}>使用旧版房间，直接打开玩家网址 →</a>}
   </section>;
