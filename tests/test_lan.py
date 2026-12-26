@@ -224,6 +224,8 @@ class LanTests(unittest.TestCase):
             self.assertEqual(ws.receive_json()["type"], "static")
             first = ws.receive_json()["state"]
             self.assertNotIn("base_revision", first)
+            self.assertEqual(set(first["frame"]["radar"]), {"red"})
+            self.assertNotIn("token", first["frame"]["radar"]["red"])
             self.post("drive/input", **self.envelope(red), team="red", slot=4,
                       tick=self.room.frame["tick"], action={"move": [1, 0], "jump": 1})
             base = first
@@ -252,6 +254,8 @@ class LanTests(unittest.TestCase):
                 other.receive_json()
                 reply = other.receive_json()
                 self.assertNotIn("input_ack", reply)
+                self.assertEqual(set(reply["state"]["frame"]["radar"]), {"blue"})
+                self.assertNotIn("token", reply["state"]["frame"]["radar"]["blue"])
                 self.assertNotIn(red, str(reply))
         self.wait(lambda: self.room.lobby.members[red].disconnected)
         self.assertNotIn(("red", "4"), self.room.battle.manual)

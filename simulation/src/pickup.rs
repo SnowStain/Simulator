@@ -1,5 +1,50 @@
 use super::*;
 
+/// Each slot stores its original dispenser instance. The in-flight pickup
+/// belongs to the dispenser until withdrawal completes.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct DualCargo {
+    pub bays: [Option<u32>; 2],
+    pub hands: [Option<u32>; 2],
+    #[serde(default)]
+    pub extension: f64,
+}
+
+impl DualCargo {
+    pub fn next_arm(&self) -> Option<usize> {
+        let first = self.bays.iter().flatten().count() % 2;
+        [first, 1 - first].into_iter().find(|&i| self.hands[i].is_none())
+    }
+
+    pub fn restow(&mut self) {
+        for i in 0..2 {
+            if self.hands[i].is_some() {
+                if let Some(slot) = [i, 1 - i].into_iter().find(|&j| self.bays[j].is_none()) {
+                    self.bays[slot] = self.hands[i].take();
+                }
+            }
+        }
+    }
+
+    pub fn unload(&mut self, paired: bool) {
+        for i in 0..if paired { 2 } else { 1 } {
+            if self.hands[i].is_none() {
+                if let Some(slot) = [i, 1 - i].into_iter().find(|&j| self.bays[j].is_some()) {
+                    self.hands[i] = self.bays[slot].take();
+                }
+            }
+        }
+    }
+}
+
+impl Robot {
+    pub(super) fn sync_bays(&mut self) {
+        if let Some(cargo) = &self.dual_cargo {
+            self.carried_units = cargo.bays.iter().flatten().count() as u32;
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PickupState {
     #[serde(skip)]
@@ -47,6 +92,26 @@ impl PickupState {
 const PICKUP_STALL_S: f64 = 8.0;
 
 impl Engine {
+    pub(super) fn release_source(&mut self, team: &str, id: u32) {
+        let Some(taken) = self.collected.get_mut(team) else { return };
+        if let Some(at) = taken.iter().position(|&v| v == id) {
+            taken.remove(at);
+            if let Some(left) = self.teams.get_mut(team).unwrap().energy_units_left.as_mut() {
+                *left += 1;
+            }
+        }
+    }
+
+    pub(super) fn release_hands(&mut self, i: usize) {
+        let Some(cargo) = &mut self.robots[i].dual_cargo else { return };
+        let held = std::mem::take(&mut cargo.hands);
+        let team = self.robots[i].team.clone();
+        for id in held.into_iter().flatten() {
+            self.release_source(&team, id);
+            self.event("unit_returned", json!({"robot":self.robots[i].id,"instance":id,"reason":"disabled"}));
+        }
+    }
+
     pub(super) fn request_pickup(&mut self, i: usize, rpc: &Value) {
         let (team, id) = {
             let r = &self.robots[i];
@@ -69,7 +134,7 @@ impl Engine {
             (
                 r.arm_count,
                 r.carried_units,
-                r.gripper_unit(),
+                r.dual_cargo.is_none() && r.gripper_unit(),
                 r.unit_pickup.is_some(),
                 r.gripper_borrowed(),
                 r.unit_pickup.as_ref().map(|s| s.arm),
@@ -83,12 +148,36 @@ impl Engine {
         if arm_count == 0 {
             return;
         }
-        let arm=rpc["pickup_arm"].as_u64().unwrap_or(if arm_count==2 {bays as u64%2} else {0}) as u32;
+        let mut default_arm = if arm_count == 2 { bays % 2 } else { 0 };
+        if self.robots[i].dual_cargo.is_some() {
+            if self.assembly_active_for(&team) || self.robots[i].launcher == "installing" { return; }
+            if let Some(source) = rpc["return_unit"].as_u64().and_then(|n| u32::try_from(n).ok()) {
+                // The instance is the receipt. Repeated network inputs cannot release another unit.
+                if alive && !weak && !red_card && !holding && self.raw_zone(i, "resource", Some(&team)) {
+                    let cargo = self.robots[i].dual_cargo.as_mut().unwrap();
+                    if let Some(slot) = cargo.hands.iter_mut().chain(&mut cargo.bays).find(|v| **v == Some(source)) {
+                        *slot = None;
+                        // A bay return can free storage while both grippers are full.
+                        // Restow the matching hand before advertising the next pickup.
+                        if cargo.hands.iter().all(Option::is_some) { cargo.restow(); }
+                        self.robots[i].sync_bays();
+                        self.release_source(&team, source);
+                        self.event("unit_returned", json!({"robot":id,"instance":source,"reason":"station"}));
+                    }
+                }
+                return;
+            }
+            if rpc["pick_unit"].as_bool() == Some(true) {
+                default_arm = pickup_arm.unwrap_or_else(|| self.free_pickup_arm(&self.robots[i]));
+            }
+        }
+        let arm = rpc["pickup_arm"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(default_arm);
         // A unit the jaws borrowed out of a bay for an assembly is cargo the robot can put back
         // where it came from, as long as no attempt is using it.
         let restow = borrowed && !self.assembly_active_for(&team);
         let requested = rpc["pick_unit"].as_bool() == Some(true)
             && arm<arm_count
+            && self.robots[i].dual_cargo.as_ref().is_none_or(|c| c.hands[arm as usize].is_none())
             && !rpc[if arm==0 {"arm"}else{"arm2"}].is_object()
             && (arm==1 || rpc.get("rescue").is_none());
         let eligible = requested
@@ -162,6 +251,22 @@ impl Engine {
         self.event("unit_pickup_started", json!({"robot":self.robots[i].id}));
     }
 
+    pub(super) fn advance_fold(&mut self) {
+        for i in 0..self.robots.len() {
+            let r = &self.robots[i];
+            let Some(cargo) = &r.dual_cargo else { continue };
+            let assembly = (r.arm_mode == "assembly" || r.arm2_mode == "assembly")
+                && self.assembly_active_for(&r.team);
+            // Wait for a stable initial stop. Keep the arms out during the
+            // short transfers between the two working positions on the card.
+            let active = r.alive && (r.unit_pickup.is_some()
+                || assembly && (cargo.extension > 0. || !self.assembly_motion_blocked(i)));
+            let cargo = self.robots[i].dual_cargo.as_mut().unwrap();
+            // The measured deploy clip moves the spine from 0.66 to 1.96 s.
+            cargo.extension = (cargo.extension + (if active { DT } else { -DT }) / (1.96 - 0.66)).clamp(0., 1.);
+        }
+    }
+
     pub(super) fn advance_pickups(&mut self) {
         for i in 0..self.robots.len() {
             let r = &self.robots[i];
@@ -170,7 +275,7 @@ impl Engine {
             }
             // A unit in the gripper is carried across the field to the assembly plinth, so leaving
             // the resource zone must not cancel it; losing the chassis still does.
-            let carrying = r.gripper_unit();
+            let carrying = r.dual_cargo.is_none() && r.gripper_unit();
             if !r.alive || r.weak || r.red_card || (!carrying && !self.raw_zone(i, "resource", Some(&r.team))) {
                 self.robots[i].unit_pickup = None;
                 self.event("unit_pickup_cancelled", json!({"robot":self.robots[i].id}));
@@ -251,6 +356,34 @@ impl Engine {
             } else {
                 next
             };
+            if matches!(next, "complete" | "carrying") && r.dual_cargo.is_some() {
+                // Non-STEP arenas still have six real IDs, but use the old fixture for approach.
+                let taken = self.collected.entry(r.team.clone()).or_default();
+                let source = state.instance.or_else(|| resource_2027::seats(&r.team).iter()
+                    .find(|u| !taken.contains(&u.instance)).map(|u| u.instance));
+                let left = self.teams.get_mut(&r.team).unwrap().energy_units_left.as_mut().unwrap();
+                let Some(source) = source.filter(|id| !taken.contains(id) && *left > 0) else {
+                    r.unit_pickup = None;
+                    continue;
+                };
+                let hand = selected as usize;
+                let cargo = r.dual_cargo.as_mut().unwrap();
+                let bay = [hand, 1 - hand].into_iter().find(|&j| cargo.bays[j].is_none());
+                if let Some(slot) = bay {
+                    cargo.bays[slot] = Some(source);
+                } else {
+                    debug_assert!(cargo.hands[hand].is_none());
+                    cargo.hands[hand] = Some(source);
+                }
+                taken.push(source);
+                *left -= 1;
+                r.unit_pickup = None;
+                r.sync_bays();
+                let event = json!({"robot":r.id, "amount":1, "instance":source, "arm":hand, "bay":bay,
+                    "gripper":bay.is_none(), "total":r.units_on_board()});
+                self.event("unit_pickup", event);
+                continue;
+            }
             if matches!(next,"complete"|"carrying") {
                 if let Some(id)=state.instance { self.collected.entry(r.team.clone()).or_default().push(id); }
             }

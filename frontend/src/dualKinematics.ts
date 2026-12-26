@@ -35,6 +35,69 @@ export function deploy(t:number,s:number){
   return openPose(s);
 }
 
+export type GripGoal={s:number,point:T.Vector3,orientation:T.Quaternion};
+const maxLean=PI/6;
+const reach=upper+fore-.0001;
+// Both shoulders follow the same circular arc. Intersect the two wrist reach
+// intervals on that arc, keeping the spine upright whenever it already fits.
+export function forwardPitch(goals:GripGoal[]){
+  let lean=0;
+  for(const {s,point,orientation} of goals){
+    const w=point.clone().sub(V(tool,0,0).applyQuaternion(orientation)).sub(pivot);
+    w.z-=s*half;
+    const radius=hypot(w.x,w.y);
+    if(radius<1e-9||w.x<=0)continue;
+    const c=(w.lengthSq()+spine*spine-reach*reach)/(2*spine*radius);
+    const start=atan2(w.x,w.y)-Math.acos(clamp(c,-1,1));
+    lean=Math.max(lean,start);
+  }
+  return -Math.min(maxLean,lean);
+}
+
+// Pick the nearest point on the shoulder arc for an isolated high pin.
+// The first solve includes the tool orientation. A different pad pitch and
+// waist bearing may be needed when that orientation reaches its hard stop.
+export function reachPitch(goal:GripGoal,fold:number){
+  const d=goal.point.clone().sub(hub(fold));d.z-=goal.s*half;
+  if(d.length()<=reach+tool)return fold;
+  const v=goal.point.clone().sub(pivot);
+  const radius=hypot(v.x,v.z),sphere=hypot(spine,half);
+  return -Math.min(maxLean,Math.acos(clamp(v.y*sphere/(spine*hypot(radius,v.y)),-1,1)));
+}
+
+// The waist bearing can bring the active shoulder into the radial plane
+// of the grip. Rotate the entire upper assembly, then solve BOTH arms there.
+export function waistReach({s,point}:GripGoal,fold:number){
+  const d=point.clone().sub(pivot);
+  const angle=atan2(s*half,-spine*sin(fold))-atan2(d.z,d.x);
+  return atan2(sin(angle),cos(angle));
+}
+
+export function waistLocal(goal:GripGoal,yaw:number){
+  const q=Q().setFromAxisAngle(Y,-yaw);
+  goal.point.sub(pivot).applyQuaternion(q).add(pivot);
+  goal.orientation.premultiply(q);
+}
+
+// A cylindrical unit permits approach around its long axis. Change wrist
+// azimuth only as far as required, preserving the bore and the pad centre.
+export function gripOrientation({s,point,orientation}:GripGoal,fold:number){
+  const d=point.clone().sub(hub(fold));d.z-=s*half;
+  const local=d.applyQuaternion(orientation.clone().invert());
+  const needed=(local.lengthSq()+tool**2-reach**2)/(2*tool);
+  if(local.x>=needed)return orientation;
+  const angle=atan2(-local.z,local.x);
+  const bound=Math.acos(clamp(needed/Math.max(1e-9,hypot(local.x,local.z)),-1,1));
+  const azimuth=orientation.clone().multiply(Q().setFromAxisAngle(Y,angle-Math.sign(angle)*bound));
+  const radial=hypot(local.x,local.z);
+  if(needed<=radial)return azimuth;
+  // Pivot around the line joining the two pads. The bore keeps its original
+  // orientation and the mineral stays exactly between the jaw faces.
+  const elevation=atan2(local.y,radial);
+  const freedom=Math.acos(clamp(needed/local.length(),-1,1));
+  return azimuth.multiply(Q().setFromAxisAngle(Z,elevation-Math.sign(elevation)*freedom));
+}
+
 // Solve a triangle with a specified elbow plane. Decompose the shoulder in Y-Z-X,
 // hinge in Z and spherical wrist in X-Z-X. Jaw travel is separate from the seven axes.
 export function solve(s:number,point:T.Vector3,orientation:T.Quaternion,fold=0,limit=false){
@@ -65,15 +128,18 @@ export function solve(s:number,point:T.Vector3,orientation:T.Quaternion,fold=0,l
 }
 const inward=(s:number)=>Q().setFromAxisAngle(Y,s*PI/2);
 export const relaxed=(s:number)=>pose(s,58,-63,-19,53,14,-22,-18);
-export function mount(t:number){
+export function mount(t:number,fold=0){
   const rise=ease(t,1.65,2.55),pull=ease(t,2.55,3.85);
   const origin=hub().add(V(lerp(.236,dock,pull),-.094*(1-rise),0));
   const grip=ease(t,1.15,1.6),release=ease(t,4.15,4.6);
   const clearance=.052*(1-ease(t,.72,1.15))+.082*ease(t,4.6,5.14);
   const arms=sides.map(s=>{
     const goal=origin.clone().add(V(handle,0,s*(span+clearance)));
-    const q=solve(s,goal,inward(s));
-    const move=t<.72?mix(relaxed(s),q,ease(t,0,.72)):mix(q,relaxed(s),ease(t,5.14,5.95));
+    const tilt=Q().setFromAxisAngle(Z,fold);
+    goal.sub(hub()).applyQuaternion(tilt).add(hub(fold));
+    const q=solve(s,goal,tilt.multiply(inward(s)),fold);
+    const idle=fold?deploy(0,s):relaxed(s);
+    const move=t<.72?mix(idle,q,ease(t,0,.72)):mix(q,idle,ease(t,5.14,5.95));
     return {q:move,gap:.028-.02*(grip-release)};
   });
   return {arms,origin};

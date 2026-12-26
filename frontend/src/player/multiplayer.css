@@ -1,0 +1,43 @@
+.bay-home .bay-modes:has(.bay-network){margin-top:4vh}
+.bay-modes .bay-action.bay-network{background:linear-gradient(107deg,#352362fa,#20133fce);box-shadow:inset 0 0 0 1px #bba5ff96}
+.bay-modes .bay-action.bay-network:hover{background:linear-gradient(110deg,#603cbb,#422680)}
+.bay-network svg:first-child{color:var(--signal)}
+.multiplayer nav{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.multiplayer nav button{min-height:42px;padding:0 4px!important;font-size:clamp(12px,2.5vw,15px)}
+.multiplayer nav button[aria-pressed=true]{background:#4e319b;border-bottom:2px solid var(--signal);color:white}
+.multiplayer form,.multiplayer section{display:grid;gap:14px;min-width:0}
+.multiplayer label,.multiplayer section strong{font-weight:700;font-size:17px}
+.multiplayer input,.multiplayer select,.room-field{min-width:0;width:100%;font:500 16px var(--display);color:white}
+.multiplayer select,.room-field{display:flex;align-items:center;gap:12px;background:var(--night);border:1px solid #b099ed99;padding:12px 14px}
+.room-field:focus-within{border-color:var(--signal)}
+.room-field svg,.multiplayer a{color:var(--glow)}
+.room-field input{border:0;background:none;outline:none!important}
+.room-field input::placeholder{color:#b0a4ca}
+.multiplayer .bay-action{gap:12px}
+.multiplayer .bay-action:disabled{opacity:.55;cursor:default}
+.multiplayer [role=alert]{color:#ffb4bf}
+.multiplayer footer{display:block;height:auto;padding:0;color:var(--soft);font-size:13px;border-top:1px solid var(--edge);padding-top:14px}
+.multiplayer .room-command{background:var(--night);padding:12px;display:grid;gap:10px}
+.room-command code{user-select:all;overflow-wrap:anywhere;font:14px/1.55 var(--mono)}
+.room-command button{min-height:38px;justify-self:start;gap:6px}
+.room-summary,.room-direct{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.room-summary span{font-size:13px;color:var(--glow)}
+.room-list{display:grid;gap:6px;max-height:min(31dvh,270px);overflow:auto;padding:2px}
+.multiplayer .room-list button.room-row{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto 100px;align-items:center;gap:14px;min-height:66px;text-align:left;padding:10px 14px;background:#201735;border-left:3px solid var(--violet)}
+.multiplayer .room-list button.room-row:hover:enabled{background:#392563;border-color:var(--signal)}
+.multiplayer .room-list button.room-row:disabled{border-left-color:#a798bf;opacity:.8}
+.room-row small{display:block;font:14px/1.5 var(--mono);color:var(--soft)}
+.room-row b{display:flex;gap:5px;align-items:center;justify-content:flex-end;color:var(--glow)}
+.room-row:enabled b{color:var(--signal)}
+.multiplayer .room-direct .bay-action{width:auto;min-width:110px;padding:0 18px;flex:none}
+.room-empty{background:#110c22;padding:16px;border-left:2px solid var(--violet)}
+.room-finder form{gap:9px;padding-top:12px;border-top:1px solid var(--edge)}
+.multiplayer>div{grid-template-columns:minmax(0,1fr)}
+@media(max-width:520px){
+  .multiplayer .room-list button.room-row{grid-template-columns:1fr auto;gap:4px 10px;padding:9px}
+  .room-row span:first-child{grid-row:span 2}
+  .room-row span:nth-child(2){text-align:right}
+  .room-direct{display:grid;grid-template-columns:minmax(0,1fr)}
+}
+.room-panel{font-weight:700;text-decoration:underline;text-underline-offset:5px}
+@media(max-height:610px) and (orientation:landscape){.bay-home .bay-modes:has(.bay-network){margin-top:2vh;gap:4px}}

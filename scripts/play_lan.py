@@ -3,7 +3,7 @@ from contextlib import ExitStack
 from http.client import HTTPConnection, HTTPSConnection
 import secrets
 import argparse
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import socket
@@ -18,11 +18,8 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 os.environ["RMUC_STRATEGY_UPDATES"] = "0"
 from rmuc_arena.server import create_app
-from rmuc_arena.lan_host import addresses
-
-
-def private(ip):
-    return any(ip in IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+from rmuc_arena.engine import binary_path
+from rmuc_arena.lan_host import addresses, private
 
 
 def choose_host(parser):
@@ -59,6 +56,7 @@ def open_panel(port, scheme):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=IPv4Address, help="Local private IPv4 address of the server")
+    parser.add_argument("--no-discovery", action="store_true", help="Do not announce the room on the LAN")
     parser.add_argument("--dedicated", action="store_true", help="Reserve this computer for room management")
     parser.add_argument("--open", action="store_true", help="Open the local host panel")
     parser.add_argument("--port", type=int)
@@ -93,6 +91,7 @@ def main():
         parser.error("Build the browser client first with bun run setup")
     data = args.data_dir.resolve()
     os.chdir(root)
+    os.environ["RMUC_SIM_BINARY"] = str(binary_path().resolve())
     host = str(args.host)
     with ExitStack() as stack:
         sockets = []
@@ -106,6 +105,9 @@ def main():
         app = create_app("trusted-local", data / "submissions", data / "cup-data",
                          workspace_registry=data / "workspaces.json", lan_host=host,
                          dedicated_host=args.dedicated, frontend_dir=assets, room_code=code)
+        if not args.no_discovery and not tls and private(args.host):
+            from rmuc_arena.discovery import advertise
+            advertise(stack, app.state.drive.lobby, host, args.port)
         print(f"ARTINX-Soul LAN  {scheme}://{host}:{args.port}/  |  {data}", flush=True)
         if code:
             print(f"本次训练房间口令  {code}", flush=True)

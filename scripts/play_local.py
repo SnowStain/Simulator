@@ -97,7 +97,8 @@ if __name__ == "__main__":
             if ready(port, expected):
                 webbrowser.open(f"http://{HOST}:{port}/")
                 sys.exit(0)
-    app = create_app("trusted-local", data / "submissions", data / "cup-data", test_mode=False)
+    app = create_app("trusted-local", data / "submissions", data / "cup-data", test_mode=False,
+                     local_hosting=os.name == "nt", local_discovery=True)
     # Freeze identity at process creation. Static files can change while a game runs.
     app.openapi()["info"]["x-artinx-build"] = expected
     import socket
@@ -113,5 +114,5 @@ if __name__ == "__main__":
         print(f"ARTINX-Soul (A-SOUL)  {URL}", flush=True)
         if launch:
             threading.Thread(target=open_menu, args=(expected,), daemon=True).start()
-        config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", ws_per_message_deflate=False)
+        config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", proxy_headers=False, ws_per_message_deflate=False)
         uvicorn.Server(config).run(sockets=[listener])

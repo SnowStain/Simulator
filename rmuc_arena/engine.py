@@ -33,9 +33,18 @@ def binary_path():
     # A running Windows game can hold the previous cargo output open.
     # Prefer the integrated release until a newer local build supersedes it.
     if os.name == "nt" and "RMUC_SIM_BINARY" not in os.environ:
-        shipped = ROOT / "build/lan-engine/release/rmuc-sim.exe"
+        base = ROOT / "build/lan-engine"
+        shipped = base / "release/rmuc-sim.exe"
         if shipped.is_file() and (not path.is_file() or shipped.stat().st_mtime_ns >= path.stat().st_mtime_ns):
             path = shipped
+        pointer = base / "current.txt"
+        if pointer.is_file() and (not path.is_file() or pointer.stat().st_mtime_ns >= path.stat().st_mtime_ns):
+            revision = pointer.read_text(encoding="ascii").strip()
+            if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
+                raise RuntimeError("Invalid Windows engine release identifier")
+            path = base / "versions" / revision / "rmuc-sim.exe"
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != revision:
+                raise RuntimeError("Installed Windows engine is missing or has changed")
     if not path.is_file():
         raise RuntimeError("Build Rust first: cargo build --release --manifest-path simulation/Cargo.toml")
     return path

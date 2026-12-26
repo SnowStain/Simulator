@@ -63,6 +63,23 @@ test('Pausing, seeking, handoff and replay interpolation use frame data without 
   rig.update(a,null,1);near(rig.unit.position.x,.169);
   rig.dispose();
 });
+test('Both sides honor 400 mm player spacing and fall back to 350 mm for older replays',()=>{
+  const rigs=['red','blue'].map(owner=>createTechCore(owner));
+  const entry=r=>r.head.localToWorld(v(.169,-.208,0));
+  for(const owner of ['red','blue']){
+    const other=owner==='red'?'blue':'red';
+    const [x,y]=arena.assembly_frames[owner].y_axis;
+    for(const spacing of [.4,undefined,.4]){
+      const a={...ready,difficulty:4,core_spacing_m:spacing,second:{inserted:0,rotation:0}};
+      const frame={arena,time:30,assemblies:{[owner]:a,[other]:rest}};
+      for(const rig of rigs)rig.update(frame,null,1);
+      const [home,away]=owner==='red'?rigs:[rigs[1],rigs[0]];
+      const d=spacing??.35;
+      near(entry(away).sub(entry(home)).distanceTo(v(-d*x,0,-d*y)),0);
+    }
+  }
+  for(const rig of rigs)rig.dispose();
+});
 test('Level four moves the two physical heads to E and E minus 350 mm, with independent ownership and recovery',()=>{
   const rigs=['red','blue'].map(team=>createTechCore(team));
   const second={inserted:.1,lifted:.1,flipped:90,rotation:35,target_rotation:60};

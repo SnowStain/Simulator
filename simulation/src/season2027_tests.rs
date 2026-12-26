@@ -1631,8 +1631,8 @@ fn solo_2027_pairing_recovery_and_new_record_only_budget_reset() {
         }
         assert_eq!(
             m.assemblies["red"].stage, "complete",
-            "grade {grade}: {:?}",
-            m.assemblies["red"].fail_reason
+            "grade {grade}: {} joints {:?}",
+            m.assembly_snapshots()["red"], m.robots[h].arm_joints
         );
         let spent = m.robots[h].assembly_invulnerable_spent;
         if grade > previous {

@@ -32,7 +32,7 @@ export default function LanLobby({catalog,sound,onSound,onHistory,onHome,play}:P
   const [room,setRoom]=useState<Lobby>(),[name,setName]=useState(''),[error,setError]=useState(''),[offline,setOffline]=useState(false);
   const [pending,setPending]=useState(false);
   const [choices,setChoices]=useState<Record<string,number>>({});
-  const token=useRef<string|null>(null),requestNo=useRef(0),locked=useRef(false),field=useRef<HTMLInputElement>(null);
+  const token=useRef<string|null>(null),requestNo=useRef(0),locked=useRef(false);
   const label=(unit:Catalog['models'][string])=>unit.role==='aerial'?unit.name+' · '+unit.drone_count+' 架':shortName(unit);
   const rules=catalog.seasons['2027'];
   const you=room?.you??null,me=room?.players.find(p=>same(you,p));
@@ -91,8 +91,7 @@ export default function LanLobby({catalog,sound,onSound,onHistory,onHome,play}:P
     return()=>{active=false;requestNo.current++;window.clearTimeout(timer);};
   },[]);
   function join(team:TeamId,slot:number,model:number){
-    if(!name.trim()){setError('先输入昵称，再选择机位');field.current?.focus();return;}
-    void sync('join',{team,slot,model,name:name.trim()});
+    void sync('join',{team,slot,model,name:name.trim()||teamTitle(team)+slot+' 号'});
   }
   return <div className="bay lan"><Backdrop/><main>
     <header className="lan-head">
@@ -104,8 +103,8 @@ export default function LanLobby({catalog,sound,onSound,onHistory,onHome,play}:P
       </div>
     </header>
     <div className="lan-title"><div><small>RMUC 2027　 /　 5 V 5</small><h1>局域网联机</h1></div>
-      <label>玩家昵称<input ref={field} maxLength={16} value={name} onChange={e=>{setName(e.target.value);setError('');}}
-        disabled={!!me||pending} placeholder="输入昵称后选位" autoComplete="off"/></label>
+      <label>玩家昵称<input maxLength={16} value={name} onChange={e=>{setName(e.target.value);setError('');}}
+        disabled={!!me||pending} placeholder="选填，默认用机位名" autoComplete="off"/></label>
     </div>
     <div className="lan-teams">
       {sides.map(team=><section className={'lan-'+team} key={team} aria-label={teamTitle(team)}>

@@ -1,5 +1,5 @@
 import {memo} from 'react';
-import {is42,type Frame,type MatchEvent,type Robot,type TeamId} from './types';
+import {cargoLabel,is42,type Frame,type MatchEvent,type Robot,type TeamId} from './types';
 import {directFold,postureWindow} from './pilotHud';
 import {runeAvailability,runeOperator} from './pilotRune';
 import {clock} from './media';
@@ -25,6 +25,8 @@ export class OperatorJournal{
         this[channel]=[...this[channel].slice(-3),{key:++this.key,stamp:clock(frame.duration-time).replace(/^0/,''),text,tone}];
       };
       if(e.type==='income'&&e.coins!=null&&(!e.team||e.team===this.team))write('system',`获得 ${e.coins} 金币`);
+      if(e.team===this.team&&e.type==='radar_double')write('system','双倍易伤开启 30 秒 · 优先集火标记目标','own');
+      if(e.team===this.team&&e.type==='radar_wave')write('system','雷达加密升级 · 按住 Tab 查看干扰状态','own');
       if(!e.robot)continue;
       const bot=frame.robots.find(b=>b.id===e.robot);
       if(!bot)continue;
@@ -116,7 +118,7 @@ export function RoleInstruments({robot:r,frame,legs,climb,spinning,boost,climbin
     {fold&&<div className="operator-task fold"><span>云台{folded?'已折叠':(r.transform_progress??0)>1e-8?'折叠量':'已展开'}</span>
       <meter aria-label="云台折叠量" min={0} max={1} value={r.transform_progress??0}/><b>{Math.round(100*(r.transform_progress??0))}%</b></div>}
     {heavy&&<div className="operator-task heavy"><span>能量单元</span>
-      <b>{units} / 3</b><i/>{r.arm_count===2?'双臂':'单臂'}<i/>{assembly?'科技核心装配中':launcher?'42 mm 已装配':r.launcher==='installing'?'发射机构装配中':'42 mm 待装配'}</div>}
+      <b>{units} / {r.dual_cargo?4:3}</b><i/>{r.dual_cargo?cargoLabel(r):r.arm_count===2?'双臂':'单臂'}<i/>{assembly?'科技核心装配中':launcher?'42 mm 已装配':r.launcher==='installing'?'发射机构装配中':'42 mm 待装配'}</div>}
     {sentry&&<div className="operator-task stance">
       {(['attack','defense','move'] as const).map((name,i)=>{
         const budget=postureWindow(r,name,frame.time);
@@ -137,7 +139,7 @@ export function RoleInstruments({robot:r,frame,legs,climb,spinning,boost,climbin
       {heavy&&launcher&&action('R','吊射瞄具')}
       {sentry&&action('Y','姿态强化',!!r.posture_enhanced)}
     </aside>
-    <div className="operator-keys">{canBuy&&<span><kbd>O</kbd>本地买弹</span>}<span><kbd>H</kbd>远程补给</span><span><kbd>P</kbd>驾驶菜单</span></div>
+    <div className="operator-keys">{canBuy&&<span><kbd>O</kbd>本地买弹</span>}<span><kbd>H</kbd>远程补给</span><span><kbd>P</kbd>驾驶菜单</span><span><kbd>Tab</kbd>战况</span></div>
     <div className="operator-input">
       <span>发射</span><small>{heavy&&!launcher?'安装发射机构后开火':'左键  开火　　 右键  辅助瞄准'}</small>
       <span>控制</span><small>W A S D  移动　 鼠标  转动云台</small>

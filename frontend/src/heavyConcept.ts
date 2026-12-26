@@ -295,7 +295,10 @@ export function bindHeavyConcept(asset:THREE.Object3D,unit:THREE.Object3D){
     held.position.set(TCP,0,state.reverse?FROM_BORE:-FROM_BORE);
     held.quaternion.copy(IN_HAND);
     if(state.reverse)held.quaternion.multiply(REVERSE);
-    if(state.seat)held.quaternion.multiply(state.seat.clone().invert());
+    if(state.seat){
+      held.quaternion.multiply(state.seat.clone().invert());
+      held.position.set(TCP,0,0).addScaledVector(X.clone().applyQuaternion(held.quaternion),-FROM_BORE);
+    }
     else if(state.measured)held.quaternion.multiply(AT_STATION);
     cargo.forEach((item,i)=>{
       item.visible=alive&&i<state.bays;
@@ -421,7 +424,28 @@ function readSeat(root:THREE.Object3D,team:TeamId,frame:Frame,previous:Frame|nul
     if(error<best){best=error;index=rotation;}
     if(best<1e-12)break;
   }
-  return {point,q:axis.multiply(index),index};
+  // At the top of P the nominal wrist can be beyond the elbow stop.
+  // Pitch around the closed pads, keeping the same bore, centre and rail pair.
+  // Recheck forward kinematics including the actual six joint stops.
+  if(best>1e-12){
+    const reach=UPPER+LOWER,tool=WRIST.x;
+    const toGrip=centre.clone().sub(new THREE.Vector3(BASE,SHOULDER,0));
+    const projection=(toGrip.lengthSq()+tool*tool-reach*reach)/(2*tool);
+    for(const rotation of indexes){
+      const local=toGrip.clone().applyQuaternion(axis.clone().multiply(rotation).multiply(TOOL).invert());
+      const direction=atan2(-local.z,local.x);
+      const slack=Math.acos(clamp(projection/Math.max(1e-9,hypot(local.x,local.z)),-1,1));
+      const tilt=direction-clamp(direction,-slack,slack);
+      const adjusted=rotation.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y,tilt));
+      const q=axis.clone().multiply(adjusted);
+      const base=centre.clone().addScaledVector(X.clone().applyQuaternion(q),-FROM_BORE);
+      const error=wristFrame(sideGrip(base,q)).point.distanceToSquared(centre);
+      if(error<best){best=error;index=adjusted;}
+      if(best<1e-12)break;
+    }
+  }
+  const q=axis.multiply(index);
+  return {point:centre.addScaledVector(X.clone().applyQuaternion(q),-FROM_BORE),q,index};
 }
 function betweenSeats(start:ReturnType<typeof readSeat>,end:ReturnType<typeof readSeat>,u:number,collect:boolean,bays:number){
   const before=sideGrip(start.point,start.q,.085*ease(u,.05,.22));

@@ -10,7 +10,10 @@ export function ArmorNotice({x,y,fraction,age,level}:{x:number;y:number;fraction
       <circle cx={x} cy={125-y} r="4.5" fill="#fff"/>
     </svg>
     <div><strong>雷达加固 · {label}{level!=null&&<small>干扰波 {level} 级</small>}</strong>
-      <span>中心 {Math.round(x)} × {Math.round(y)} mm　半径 {Math.round(radius)} mm</span>
+      <div className="radar-dimensions">
+        <span>中心 {Math.round(x)} × {Math.round(y)} mm</span>
+        <span>半径 {Math.round(radius)} mm</span>
+      </div>
       <span>圈内 ×0.5　圈外 ×1.5</span>
     </div>
   </div>;

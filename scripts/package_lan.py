@@ -11,8 +11,11 @@ root = Path(__file__).resolve().parents[1]
 def files():
     for item in (
         "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "docs/LAN.md", "docs/RULES_2027_IMPLEMENTATION.md",
+        "docs/LAN_NETLAB.md", "docs/LAN_NETLAB_RESULTS.json", "docs/LAN_PACKAGE_CHECK.json",
+        "docs/WORKLOG.md", "docs/ARTINX_VIS.md", "docs/menu.png", "docs/ready.png",
         "pyproject.toml", "uv.lock", "bun.lock", "simulation/Cargo.toml", "simulation/Cargo.lock",
         "scripts/play_lan.py", "scripts/serve_lan.sh", "scripts/play_local.py",
+        "tests/test_player_intel.py", "tests/test_lan_discovery.py", "tests/test_local_hosting.py", "tests/test_referee_training.py",
         "tests/__init__.py", "tests/test_driving.py", "tests/test_lan.py", "tests/test_lan_host.py",
     ):
         yield root / item
@@ -53,6 +56,7 @@ def main():
         if args.windows_exe:
             output = root / "build/ARTINX-Soul-Host-Windows.zip"
             pending = Path(temp) / output.name
+            entries["Play-ARTINX-Soul.cmd"] = root / "Play-ARTINX-Soul.cmd"
             entries["Host-ARTINX-Soul.cmd"] = root / "Host-ARTINX-Soul.cmd"
             entries["simulation/target/release/rmuc-sim.exe"] = args.windows_exe
             with zipfile.ZipFile(pending, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:

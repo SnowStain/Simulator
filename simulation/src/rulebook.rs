@@ -100,6 +100,8 @@ pub struct AssemblyState {
     /// difficulty is latched — the operator may not switch grades with a unit already in the socket.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub core_units: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_sources: Option<[Option<u32>; 2]>,
     /// Pre-stage of an attempt: the heavy pulls one unit out of its own magazine into the gripper
     /// before the core starts moving, so the ore visibly leaves the robot's body first. Step 0 reaches
     /// back to the bay (jaws open), 1 clamps on the unit, 2 pulls it out in front of the mast.
@@ -197,6 +199,7 @@ impl AssemblyState {
             assembly_core: 0,
             step_times: [None; 5],
             core_units: 0,
+            core_sources: None,
             unload_step: 0,
             unload_elapsed: 0.0,
             recover_at: None,
@@ -239,6 +242,7 @@ impl Engine {
             h.update(include_bytes!("penalties.rs"));
             h.update(include_bytes!("structures.rs"));
             h.update(include_bytes!("pickup.rs"));
+            h.update(include_bytes!("resource_2027.rs"));
             h.update(include_bytes!("assembly_grip.rs"));
             h.update(include_bytes!("season2027.rs"));
             h.update(include_bytes!("commander2027.rs"));
@@ -1583,8 +1587,9 @@ impl Engine {
                     let core = if r.arm_count < 2 { choice.min(1) as usize } else { 0 };
                     let target = |side| {
                         let (point, mut dir, roll) = self.core_goal_2027(&team, side)?;
-                        if self.player_field && state.difficulty >= 3 && r.model_slot.unwrap_or(r.slot) == 2712 {
-                            let arm = &self.physics.as_ref().unwrap().design(i)[if side == 1 { "arm2" } else { "arm" }];
+                        if self.player_field && state.difficulty >= 3 && matches!(r.design_slot(), 2711 | 2712) {
+                            let secondary = side == 1 && r.arm_count == 2;
+                            let arm = &self.physics.as_ref().unwrap().design(i)[if secondary { "arm2" } else { "arm" }];
                             dir = physics::assembly_grip::wrist_feed(r, arm, point, dir);
                         }
                         Some((point, dir, roll))
@@ -1625,6 +1630,15 @@ impl Engine {
             if r.arm_count==2 {if let Some(cmd)=rpc.get("arm2").filter(|v|v.is_object()) {
                 if let Some(g)=physics::manual_arm_goal(cmd,r,&self.physics.as_ref().unwrap().design(i)["arm2"]) {secondary=g;}
             }}
+            if let Some(cargo) = &r.dual_cargo {
+                for (side, g) in [&mut *goal, &mut secondary].into_iter().enumerate() {
+                    if cargo.hands[side].is_none() { continue; }
+                    // Closed grippers travel in the folded pose, even when both hold cargo.
+                    if g.mode == "rescue" { g.mode = "stow".into(); g.target = None; }
+                    if let Some(q) = &mut g.joints { q[6] = 0.0; }
+                    g.grip = 0.0;
+                }
+            }
             if let Some(pickup) = &r.unit_pickup {
                 let selected=if pickup.arm==1 {&mut secondary} else {&mut *goal};
                 if selected.mode == "stow" {
@@ -1992,7 +2006,9 @@ impl Engine {
         s.core_units = 0;
         s.recover_at = None;
         s.second = None;
-        if let Some(left) = self.teams.get_mut(team).unwrap().energy_units_left.as_mut() {
+        if let Some(sources) = s.core_sources.take() {
+            for id in sources.into_iter().flatten() { self.release_source(team, id); }
+        } else if let Some(left) = self.teams.get_mut(team).unwrap().energy_units_left.as_mut() {
             *left += units;
             if let Some(v)=self.collected.get_mut(team) {v.truncate(v.len().saturating_sub(units as usize));}
         }

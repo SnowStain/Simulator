@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Coins,Flag,Gamepad2,Maximize2,Minimize2,RotateCcw,Volume2,VolumeX,X} from 'lucide-react';
-import {ROLE_NAMES,type Frame,type Robot} from './types';
+import {cargoLabel,unitsOnBoard,ROLE_NAMES,type Frame,type Robot} from './types';
 import {runeOperator,runeWindow} from './pilotRune';
 import {TEAM_LABEL} from './matchStats';
 import {canExtractCore,coreName,coreTravel,nextCoreStep,onAssemblyCard,pairDeadlines,pairedStep,type AssemblySnapshot,type CoreJob,type CoreSummary} from './pilotHud';
@@ -129,7 +129,8 @@ export function DriveMenu({lan,robot,paused,canBuy,atSupply,masked,legs,climb,se
           <button className="pilot-act-exit" onClick={()=>onConfirm(true)}><X size={13}/>退出驾驶</button>
         </div>
         {robot.role==='aerial'?<div className="pilot-keys">
-          <span><kbd>Q / E</kbd>三侧云台与四分屏</span><span><kbd>Tab / 右键</kbd>指挥菜单</span>
+          <span><kbd>Q / E</kbd>三侧云台与四分屏</span><span><kbd>V / 右键</kbd>指挥菜单</span>
+          <span><kbd>按住 Tab</kbd>双方战况与雷达情报</span>
           <span><kbd>H</kbd>甲板近景</span><span><kbd>M / N</kbd>地图 / 四机图传</span><span><kbd>J</kbd>哨兵指挥</span>
           <span><kbd>I</kbd>飞镖目标</span><span><kbd>L</kbd>开舱 / 发射</span>
           <p>菜单中按 ← → 选机，按 1 进攻、2 侦察、3 反导、4 召回。点击画面锁定云台，滚轮换侧。飞镖全开后再按 L 发射。</p>
@@ -145,12 +146,13 @@ export function DriveMenu({lan,robot,paused,canBuy,atSupply,masked,legs,climb,se
           {robot.model_slot===305&&<span><kbd>U</kbd>显示 / 隐藏起跳线</span>}
           {canBuy&&<span><kbd>O</kbd>本地买弹</span>}
           <span><kbd>H</kbd>远程补给</span>
+          <span><kbd>按住 Tab</kbd>双方战况与雷达情报</span>
           {directFold(robot)&&<span><kbd>E</kbd>折叠 / 展开云台</span>}
           {climb&&<span><kbd>按住 X</kbd>抵住台阶登阶</span>}
           {runeOperator(robot)&&<span><kbd>长按 F 2 秒</kbd>启动能量机关</span>}
           {robot.role==='infantry'&&<span><kbd>Q</kbd>装甲板 / 能量机关自瞄</span>}
           {robot.role==='heavy'&&<>
-            <span><kbd>I</kbd>按住取矿或选择装配</span><span><kbd>按住 J</kbd>工位安装 42 mm</span>
+            <span><kbd>I</kbd>按住取矿或选择装配</span><span><kbd>Shift + I</kbd>双臂重装归还一枚</span><span><kbd>按住 J</kbd>工位安装 42 mm</span>
             <span><kbd>R</kbd>吊射瞄具</span>
           </>}
           {sentry&&<span><kbd>Y</kbd>姿态选择与强化</span>}
@@ -209,6 +211,8 @@ export function CoreConsole({s,robot,time,selected,work,onSelect,onWork,onExtrac
   const warning=!inZone?`已离开交互卡 · ${seconds(s.buffer_until+15-time)} 内返回`
     :robot.weak?'虚弱 · 返回己方基地或补给区'
     :blocked==='chassis_unstable'?'底盘不稳 · 停稳后继续'
+    :blocked==='arm_out_of_reach'&&s.difficulty===4
+      ?`末端尚未到位 · 若误差不再减小，向${coreName(selected)}一侧挪车后停稳`
     :blocked==='arm_out_of_reach'?'末端尚未到位 · 若误差不再减小，关闭面板调整车位'
     :blocked==='arm_misaligned'?'夹爪姿态尚未对准 · 持续未对准时关闭面板调整车位'
     :'';
@@ -222,10 +226,10 @@ export function CoreConsole({s,robot,time,selected,work,onSelect,onWork,onExtrac
       {s.attempt_remaining_s!=null&&<b>剩余 {seconds(s.attempt_remaining_s)} / 45 s</b>}
       <button className="pilot-x" onClick={onClose} aria-label="关闭装配">✕</button>
     </header>
-    <div className="core-stock"><span>车载 {robot.carried_units+(robot.unit_pickup?.stage==='carrying'&&!robot.unit_pickup.from_bay?1:0)}　柱上 {s.core_units}</span>
+    <div className="core-stock"><span>车载 {unitsOnBoard(robot)} {cargoLabel(robot)}　柱上 {s.core_units}</span>
       {budget!=null&&<span>无敌额度 {seconds(45-budget)}</span>}</div>
     {s.difficulty===4&&<div className="core-stock">
-      <span>双核到位起计 45 秒 · 步骤 2、3、5、6 各限 5 秒配对</span>
+      <span>间距 {Math.round((s.core_spacing_m??.35)*1000)} mm · 到位起计 45 秒 · 步骤 2、3、5、6 各限 5 秒配对</span>
     </div>}
     {!ready&&<div className="core-progress" role="status">
       <b>{s.stage==='unloading'?['机械臂伸向弹仓','夹紧能量单元','从弹仓取出'][s.unload_step]:'科技核心定位中'}</b>

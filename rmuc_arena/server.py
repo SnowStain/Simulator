@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from .paths import data_path
 from .engine import DT, Match, arena_map, SLOT_IDS, RULES_PROFILE, STATIC_FRAME_KEYS, _config as rules_config
 from .runner import Battle
+from .player_intel import RadarRelay
 from .commander import sentry_options, validate_commander_action
 from .store import Store
 from .strategy_names import canonical_key
@@ -761,7 +762,12 @@ class DriveRoom(ArenaService):
         self.custom_models, self.strategy_library = host.custom_models, host.strategy_library
         self.catalog = host.catalog
         self._init_session(host.frame, host.test_mode)
+        self.radar_relay = RadarRelay(rules_config["rulebook_2027"])
         self.prematch_stages = () if host.test_mode else (("lineup", None), ("self_check", 15.), ("countdown", 5.))
+
+    def _publish(self, frame):
+        self.radar_relay.publish(frame)
+        return super()._publish(frame)
 
     def state(self, since=-1, slim=False, viewer=None):
         with self.lock:
@@ -792,6 +798,11 @@ class DriveRoom(ArenaService):
                     else:
                         stage["selection"] = self.battle.driver_profiles.get((seat.team, str(seat.slot)))
                         stage["confirmed"] = seat.confirmed
+            # The observer stream has no LAN subscription. Do not use the
+            # primary driver from metadata to identify a network recipient.
+            if viewer or not self.lobby:
+                recipient = (seat if self.busy else None) if viewer else self.seat
+                self.radar_relay.project(state, recipient)
             return state
 
     def expire_abandoned_seat(self):
@@ -811,14 +822,17 @@ class DriveRoom(ArenaService):
 
 
 def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=False,workspace_registry=None,
-               *, lan_host=None, dedicated_host=False, frontend_dir=None, room_code=None):
+               *, lan_host=None, dedicated_host=False, frontend_dir=None, room_code=None, local_hosting=False, local_discovery=False):
     if dedicated_host and not lan_host:
         raise ValueError("专职主持需要局域网地址")
     service = ArenaService(sandbox,submission_root,data_root,test_mode,workspace_registry)
     drive = DriveRoom(service)
+    directory = None
     @asynccontextmanager
     async def lifespan(app):
         yield
+        if directory:
+            await asyncio.to_thread(directory.close)
         await asyncio.gather(asyncio.to_thread(drive.shutdown), asyncio.to_thread(service.shutdown))
     app = FastAPI(title="ARTINX-Soul (A-SOUL)",version=__version__,lifespan=lifespan)
     app.state.arena = service
@@ -826,6 +840,14 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
     if lan_host:
         drive.lobby = lan.Lobby(drive, dedicated_host)
         lan.register(app, drive)
+        from .discovery import register_room
+        register_room(app, drive.lobby)
+    elif local_discovery:
+        from .discovery import register_local
+        directory = register_local(app)
+    if local_hosting and not lan_host:
+        from .local_hosting import register
+        register(app, drive)
     driving.register(app, drive)
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[lan_host] if lan_host else ["127.0.0.1","localhost","testserver"])
     if not lan_host:
@@ -872,7 +894,8 @@ def create_app(sandbox="docker",submission_root=None,data_root=None,test_mode=Fa
                              for kind,rule in ammo.items()}
             projectiles=rules_config.get(profile,{}).get("projectiles",{})
             heat[season]={kind:rule.get("heat_per_shot",0) for kind,rule in projectiles.items() if isinstance(rule,dict)}
-        return {"lan":bool(lan_host),"version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
+        return {"lan":bool(lan_host),"local_hosting":bool(local_hosting and not lan_host),"local_discovery":directory is not None,
+                "version":__version__,"rules":season_rules.rules_profile(default),"season":default,"roster":list(season_rules.slots(default)),
                 "team_size":len(season_rules.slots(default)),"seasons":driving.roster_rules(),"duration":420,"engine":service.frame["engine"],
                 "simulation_hz":20,"policy_hz":10,"transport":"websocket","sandbox":sandbox,
                 # Level spans, so a first-person HUD can draw the experience bar from the rules.

@@ -198,7 +198,7 @@ export type CoreSummary={
 };
 export type AssemblySnapshot=CoreTravel&{
   difficulty:number;stage:string;attempt:number;current_pose:number[];
-  assembly_core?:number;
+  assembly_core?:number;core_spacing_m?:number;
   second?:CoreTravel;cores:CoreSummary[];retry_at:number;buffer_until:number;ready_at:number;
   unload_step:number;operation_progress:number;attempt_remaining_s:number|null;
   core_units:number;blocked_reason?:string|null;fail_reason?:string|null;

@@ -115,7 +115,9 @@ def _mission(obs, r, enemies, supply):
                math.dist(xy(r), target)+2.5 < math.dist(xy(infantry[0]), target))
     if point or relieve:
         return ("hold" if captured else "capture"), AWAY
-    if any(m["role"] == "heavy" and m["carried_units"] for m in ready) and not secure:
+    if not secure and any(m["role"] == "heavy" and (
+            m["carried_units"] or any(v is not None for v in (m.get("dual_cargo") or {}).get("hands", ()))
+            or (m.get("unit_pickup") or {}).get("stage") == "carrying") for m in ready):
         return "escort", SCREEN
     return "flank", SUPPORT
 

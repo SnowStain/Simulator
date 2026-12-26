@@ -1,11 +1,12 @@
 import {lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,Gamepad2,History,RotateCw,ScanLine,Settings2,Volume2,VolumeX} from 'lucide-react';
+import {ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,Gamepad2,History,Network,RotateCw,ScanLine,Settings2,Volume2,VolumeX} from 'lucide-react';
 import {SEASON_MAPS,type Frame,type RobotSkin,type TeamId} from './types';
 import {ArenaAudio} from './media';
 import {Hangar} from './player/Hangar';
 import {useReducedMotion} from './RobotPreview';
 import {Assembly} from './player/Assembly';
 import {formation,PLAN_KEY,savedPlan,playerHardware,roleTitle,shortName,type Catalog,type Hardware,type Plan} from './player/formation';
+import {Multiplayer} from './player/Multiplayer';
 import {MenuDialog,type MenuKind} from './player/MenuDialog';
 import {deploy,request,type DriverConnection,type Formation} from './player/transport';
 import {Backdrop,Loading,Mark,Signature,Wordmark} from './player/Identity';
@@ -17,16 +18,19 @@ const HistoryPage=lazy(()=>import('./player/HistoryPage'));
 const PlayerMatch=lazy(()=>import('./player/PlayerMatch'));
 type Route='home'|'drive'|'seat'|'history';
 type Session={connection:DriverConnection;config:Formation};
-type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{lan:boolean};
+type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{lan?:boolean;local_hosting?:boolean;local_discovery?:boolean};
 const entry=():Route=>location.hash==='#drive'?'seat':location.hash==='#history'?'history':'home';
 
 export function Launcher(){
   const [route,setRoute]=useState<Route>(entry),[catalog,setCatalog]=useState<Catalog>(),[plan,setPlan]=useState<Plan>();
   const [lan,setLan]=useState(false);
+  const [discovery,setDiscovery]=useState(false);
+  const [localMode,setLocalMode]=useState<'legacy'|'local'|'host'>('local');
+  const [multiplayer,setMultiplayer]=useState(()=>location.hash==='#multiplayer');
   const [editing,setEditing]=useState<TeamId>();
   const [inspect,setInspect]=useState(false);
   const reduced=useReducedMotion();
-  const [arrival,setArrival]=useState(()=>entry()==='home'&&!reduced);
+  const [arrival,setArrival]=useState(()=>entry()==='home'&&!multiplayer&&!reduced);
   const [session,setSession]=useState<Session>(),[error,setError]=useState(''),[pending,setPending]=useState(false);
   const [reload,setReload]=useState(0),[showIndex,setShowIndex]=useState(0),[dialog,setDialog]=useState<MenuKind>();
   const [sound,setSound]=useState(()=>{try{return localStorage.getItem('arena.player.sound.v1')!=='off';}catch{return true;}});
@@ -74,7 +78,9 @@ export function Launcher(){
       if(signal.aborted)return;
       const {duration,simulation_hz,engine,version}=health;
       const data={...playerHardware(hardware),duration,simulation_hz,engine,version,skins:[...(hardware.builtin_skins??[]),...uploaded]};
-      setLan(health.lan);setCatalog(data);setPlan(previous=>previous??savedPlan(data));
+      setDiscovery(health.local_discovery===true);
+      setLocalMode(health.lan===undefined?'legacy':health.local_hosting?'host':'local');
+      setLan(health.lan===true);setCatalog(data);setPlan(previous=>previous??savedPlan(data));
       if(inHistory||health.lan)return;
       const preview=await request<{frame:Frame}>('/api/arena-preview?map='+SEASON_MAPS[hardware.default_season],undefined,signal);
       if(!signal.aborted)host.arenaDiagnostics=()=>({page:entry(),mode:'launcher',connected:true,engine:preview.frame.engine,
@@ -100,7 +106,7 @@ export function Launcher(){
     finally{locked.current=false;setPending(false);}
   }
   useEffect(()=>{
-    if(lan||inHistory||session||!catalog||!plan||dialog)return;
+    if(lan||inHistory||session||!catalog||!plan||dialog||multiplayer)return;
     const key=(e:KeyboardEvent)=>{
       if(e.repeat||e.altKey||e.ctrlKey||e.metaKey||pending)return;
       if(e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement)return;
@@ -184,6 +190,7 @@ export function Launcher(){
       <nav className="bay-modes" aria-label="主菜单">
         <button className="bay-action" onClick={prepare}><Gamepad2/><strong>{inspect&&squad.modes[focus]!=='off'?'选择此机位':'单人游戏'}</strong><kbd>ENTER</kbd><ArrowRight/></button>
         {!inspect&&<>
+          <button className="bay-action bay-network" onClick={()=>{setMultiplayer(true);history.replaceState(null,'','#multiplayer');}}><Network/><strong>多人联机</strong><kbd>LAN</kbd><ArrowRight/></button>
           <button onClick={()=>navigate('history')}><History/><strong>比赛回放</strong><ChevronRight/></button>
           <button onClick={()=>setInspect(true)}><ScanLine/><strong>机体档案</strong><ChevronRight/></button>
         </>}
@@ -196,7 +203,7 @@ export function Launcher(){
       <button aria-label="下一台机体" onClick={()=>setShowIndex(i=>i+1)}><ChevronRight/></button>
       <div className="bay-pages">{showcase.map((slot,i)=><button key={slot} aria-label={'展示 '+slot+' 号机体'} aria-pressed={i===index} onClick={()=>setShowIndex(i)}/>)}</div>
     </div>
-    <div className="bay-bottom"><span><i/>本地引擎就绪</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
+    <div className="bay-bottom"><span><i/>{localMode==='legacy'?'旧版单人服务':'本机单人模式'}</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
       <span><RotateCw size={15}/>拖动旋转</span><span><kbd>←</kbd><kbd>→</kbd>切换机体</span></div></>:
       <Assembly key={route} catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} seatStep={route==='seat'} focus={focus}
         next={()=>route==='seat'?void launch(formation(plan,catalog)):navigate('seat')}/>}
@@ -206,6 +213,7 @@ export function Launcher(){
       onAnimationEnd={event=>{if(event.target===event.currentTarget)setArrival(false);}}>
       <Backdrop/><span className="soul-load-brand"><Mark/><Signature/></span>
     </button>}
+    {wide&&multiplayer&&<Multiplayer mode={localMode} discovery={discovery} close={()=>{setMultiplayer(false);history.replaceState(null,'',location.pathname+location.search);}}/>}
     {dialog&&<MenuDialog kind={dialog} model={route==='drive'?catalog.models[pilot.lineup[pilot.seat]]:model} close={()=>setDialog(undefined)}
       sound={sound} onSound={toggleSound} hud={hud} setHud={setHud}/>}
   </div>;

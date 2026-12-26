@@ -13,6 +13,7 @@ import '../intro.css';
 import '../broadcast.css';
 import {PlayerCockpit} from '../pilot';
 import {OperatorJournal,OperatorLog} from '../OperatorHud';
+import {BattleReport} from './BattleReport';
 import {BroadcastDirector,BroadcastHud} from '../broadcast';
 import {MatchStats} from '../matchStats';
 import {assemblyExitLeft} from '../pilotHud';
@@ -58,6 +59,7 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
   const [live,setLive]=useState<ServerState>(),[online,setOnline]=useState<boolean>(),[drawn,setDrawn]=useState(false);
   const [open,setOpen]=useState(false),[notice,setNotice]=useState(''),[fullscreen,setFullscreen]=useState(!!document.fullscreenElement);
   const [images,setImages]=useState<Record<string,string>>({});
+  const [pin,setPin]=useState<string|null>(null);
   const [watching,setWatching]=useState(false),[camera,setCamera]=useState<'orbit'|'top'|'follow'>('orbit');
   const [focus,setFocus]=useState(''),[flash,setFlash]=useState(false);
   const [confirming,setConfirming]=useState(false);
@@ -246,6 +248,8 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
       {flash&&!stage&&<LaunchCue/>}
       {drawn&&!stage&&!robot.red_card&&<KillAnnouncement director={director} frame={frame} images={images} paused={paused}/>}
       {drawn&&!stage&&!watching&&!commander&&!robot.red_card&&<OperatorLog journal={journal}/>}
+      {drawn&&entered&&!ending&&!loading&&!paused&&!open&&!stage&&!watching&&!robot.red_card&&frame.status==='running'&&
+        <BattleReport key={robot.id} frame={frame} robot={robot} images={images} pin={pin} onPin={setPin}/>}
       {drawn&&!stage&&watching&&<>
         <BroadcastHud frame={frame} metadata={live?.metadata??null} stats={stats} director={director}
           images={images} selected={focus||robot.id} onSelect={id=>{setFocus(id);setCamera('follow');}} round="Round 1/1"/>
@@ -269,7 +273,7 @@ export default function PlayerMatch({connection,config,audio,sound,onSound,pendi
       </>}
       {drawn&&!stage&&!watching&&!robot.red_card&&
         <BroadcastHud frame={frame} metadata={live?.metadata??null} stats={stats} director={director}
-          images={images} selected={robot.id} onSelect={noop} round="Round 1/1" pilot={robot.team} player={robot.id}/>}
+          images={images} selected={robot.id} onSelect={noop} round="Round 1/1" pilot={robot.team} player={robot.id} pin={pin}/>}
       {drawn&&!watching&&!commander&&((frame.tick>0&&!stage)||stage?.sample!==undefined)&&<PlayerCockpit lan={lan} onWatch={()=>{setWatching(true);setFocus(robot.id);}} frame={frame} feed={feed} active={robot.id} view={view} open={open} onOpen={menu}
         paused={paused} onError={setNotice} fullscreen={fullscreen} onFullscreen={toggle} countdown={countdown} countdownSample={stage?.sample} broadcastCountdown={!!stage} portrait={portrait}
         matchId={connection.matchId} onExit={stop} sound={sound} onSound={onSound} sendInput={connection.input} jumpMarks={jumpMarks}/>}

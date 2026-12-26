@@ -11,7 +11,7 @@ interface Progress {
   target_rotation:number; confirmed?:boolean; step_times?:(number|null)[];
 }
 interface Assembly extends Progress {
-  stage:string; current_pose:number[]; pose:number[]; difficulty:number; attempt:number;
+  stage:string; core_spacing_m?:number; current_pose:number[]; pose:number[]; difficulty:number; attempt:number;
   core_units:number; repeat_cooldown_s:number; second?:Progress; started:number;
 }
 const rad=Math.PI/180, {clamp,lerp}=THREE.MathUtils;
@@ -222,7 +222,7 @@ export function createTechCore(owner:TeamId) {
     const elapsed=success?5-lerp(old.stage==='complete'?old.repeat_cooldown_s:5,a.repeat_cooldown_s,t):0;
     if(borrowed){
       entry(arena,frames[owner],frames[owner].initial_pose,0,rest,home);
-      entry(arena,datum,a.pose,-.35,head.position,head.quaternion,true);
+      entry(arena,datum,a.pose,-(a.core_spacing_m??.35),head.position,head.quaternion,true);
       head.position.lerp(rest,1-travel);
       head.quaternion.slerp(home,1-travel);
     }else entry(arena,datum,pose,0,head.position,head.quaternion,a.difficulty===4);
