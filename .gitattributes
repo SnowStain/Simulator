@@ -9,3 +9,6 @@
 *.mp3 binary
 *.cmd text eol=crlf
 *.bin binary
+
+# Linux distribution files are exact Vite output. Regenerate them from main.
+frontend/dist/** binary linguist-generated=true
