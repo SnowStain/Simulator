@@ -56,6 +56,7 @@ test('2027 fortress distinguishes contact, control, the single holder and usable
 imports['./media']={clock:()=> '06:50'};
 imports['./matchStats']=load('matchStats.ts');
 imports['./fortressAlert']=load('fortressAlert.ts');
+imports['./radarIntel']=load('radarIntel.ts');
 imports['./MiniMap']=load('MiniMap.tsx');
 imports['./pilotRune']=load('pilotRune.ts');
 imports['./DriveHud']=load('DriveHud.tsx');
@@ -505,4 +506,49 @@ test('radar maps use the last report, hide unreported enemies and retain legacy 
   red.online=false;
   assert.equal(mapRobots(frame,'red',[]).length,1);
   assert.equal(mapRobots({robots},'red',[robots[1]]).length,2);
+  assert.equal(mapRobots({robots,season:'2027'},'red',[robots[1]]).length,1);
+  assert.equal(mapRobots({robots,radar:{red}},'blue',[robots[0]]).length,2);
+});
+
+test('radar masks old, future, denied and raw frames but a jam only suppresses exposure',()=>{
+  const {readRadar}=imports['./radarIntel'];
+  const wave={tick:4,robots:{'blue-1':{hp:15},'blue-6':{hp:111}}};
+  const red={online:true,tracks:{'blue-1':{marked:true,vulnerability:.4}},wave,until:21};
+  const frame={status:'running',time:5,tick:5,radar:{red}};
+  assert.equal(readRadar(frame,'red').contact('blue-1',1).hp,15);
+  assert.equal(readRadar(frame,'red').contact('blue-6',6),undefined);
+  assert.equal(readRadar(frame,'red').exposure('blue-1'),.4);
+  assert.equal(readRadar(frame,'red').boost,16);
+  assert.equal(readRadar(frame,'blue').wave,null);
+  for(const tick of [3,6])assert.equal(readRadar({...frame,tick},'red').wave,null);
+  for(const extra of [{online:false},{sent_off:true},{wave:{robots:wave.robots}}])
+    assert.equal(readRadar({...frame,radar:{red:{...red,...extra}}},'red').wave,null);
+  red.blocked=true;
+  const jam=readRadar(frame,'red');
+  assert.equal(jam.wave,wave);
+  assert.equal(jam.exposure('blue-1'),0);
+  assert.equal(jam.track('blue-1').marked,true);
+});
+
+test('both report perspectives read opponents only through the side relay for all seats',()=>{
+  for(const name of ['types','pilotHud','media','radarIntel'])imports['../'+name]=imports['./'+name];
+  imports['./battleReport.css']={};
+  const {ReportView}=load('player/BattleReport.tsx');
+  for(const team of ['red','blue']){
+    const other=team==='red'?'blue':'red',id=other+'-3',structures={red:{hp:100},blue:{hp:101}};
+    const station={online:true,level:1,seconds:38,double:0,until:0,tracks:{},wave:{
+      tick:8,robots:{[id]:{hp:123,ammo:246,point:[8.1,5.3],defense:.3}},total:504,coins:403,zones:[],control:{}}};
+    const enemy={team:other,role:'infantry',slot:3,id,hp:9217,ammo:6431,level:9837};
+    for(const [role,slot] of [['heavy',1],['infantry',3],['infantry',4],['sentry',7],['aerial',6]]){
+      const me={...player,team,role,slot,id:team+'-'+slot};
+      const frame={robots:[me,enemy],remaining:343,status:'running',time:3,tick:8,
+        radar:{[team]:station},teams:{[team]:{resources:112},[other]:{resources:7234}},bases:structures,outposts:structures};
+      const render=()=>renderToStaticMarkup(React.createElement(ReportView,{frame,robot:me,images:{},pin:id}));
+      const text=render();
+      for(const value of ['ARTINX','BRTINX','123','246','403','504','已关注','防御+30%'])assert.ok(text.includes(value),value);
+      assert.doesNotMatch(text,/9217|6431|9837|7234/);
+      frame.tick=10;
+      assert.doesNotMatch(render(),/已关注|9217|6431|9837|7234|防御\+30%/);
+    }
+  }
 });

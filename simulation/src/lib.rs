@@ -281,6 +281,8 @@ pub struct Robot {
     pub carried_units: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_pickup: Option<pickup::PickupState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_cargo: Option<pickup::DualCargo>,
     pub attack_multiplier: f64,
     pub defense_buff: f64,
     pub vulnerability: f64,
@@ -427,8 +429,11 @@ impl Robot {
     pub fn design_slot(&self) -> u32 {
         self.model_slot.unwrap_or(self.slot)
     }
-    /// The third energy unit a heavy robot carries in its gripper once both storage bays are full.
+    /// At least one gripper is carrying a settled unit.
     pub fn gripper_unit(&self) -> bool {
+        if let Some(cargo) = &self.dual_cargo {
+            return cargo.hands.iter().any(Option::is_some);
+        }
         self.unit_pickup
             .as_ref()
             .is_some_and(|s| s.stage == "carrying")
@@ -445,12 +450,17 @@ impl Robot {
         self.carried_units
             .saturating_sub(u32::from(self.gripper_borrowed()))
     }
-    /// Units on board, stowed bays plus the one clamped in the gripper.
+    /// Physical stock, excluding anything already on a core.
     pub fn units_on_board(&self) -> u32 {
+        if let Some(cargo) = &self.dual_cargo {
+            return self.carried_units + cargo.hands.iter().flatten().count() as u32;
+        }
         self.bays_stowed() + u32::from(self.gripper_unit())
     }
-    /// A heavy robot has two bays and a gripper; every other arm carrier only has the bays.
     pub fn unit_capacity(&self) -> u32 {
+        if self.dual_cargo.is_some() && self.design_slot() == 2712 && self.arm_count == 2 {
+            return 4;
+        }
         if self.role == "heavy" {
             3
         } else {
@@ -1201,6 +1211,8 @@ impl Engine {
                     support_paid_fraction: 0.0,
                     carried_units: 0,
                     unit_pickup: None,
+                    dual_cargo: (season == 2027 && deployment.model == 2712 && role == "heavy" && d["arm_count"] == 2)
+                        .then(pickup::DualCargo::default),
                     attack_multiplier: 1.0,
                     defense_buff: 0.0,
                     vulnerability: 0.0,
@@ -1597,6 +1609,7 @@ impl Engine {
         "level_up",
         "overheat",
         "unit_pickup",
+        "unit_returned",
         "assembly_start",
         "assembly_failed",
         "rescue_grip",
@@ -1822,6 +1835,11 @@ impl Engine {
                 "carried_units":r.carried_units,"chassis_size_m":r.chassis_size_m,"armor_center_z_m":r.armor_center_z_m,"muzzle_height_m":r.muzzle_height_m,
                 "design_name":r.design_name,"model_slot":r.model_slot,"transform_allowed":r.transform_allowed,"transform_progress":r.transform_progress,
                 "steering_angles":r.steering_angles,"chassis_type":r.chassis_type,"seen_by":seen[&r.id]});
+                if let Some(cargo) = &r.dual_cargo {
+                    // Expose visible grip occupancy only to observers who see this robot.
+                    // Dispenser receipts and the contents of individual bays remain private.
+                    v["hand_occupied"] = json!(cargo.hands.map(|unit| unit.is_some()));
+                }
                 if r.role == "engineer" {
                     v["arm_joints"] = json!(r.arm_joints);
                     v["arm_tip"] = json!(r.arm_tip);
@@ -2244,6 +2262,7 @@ impl Engine {
             self.update_buffs_2027();
             self.advance_pickups();
             self.after_step_2027();
+            self.advance_fold();
             // The outposts turned this tick: keep the published drones clear of the armor.
             self.keep_drones_clear_2027();
             self.micro_time = 0.0;

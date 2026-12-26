@@ -157,6 +157,7 @@ impl Engine {
         if self.season == 2027 && r.role == "heavy" {
             // A red card is also a death, even if no projectile hit the heavy (pp.88,125).
             self.heavy_down(i);
+            self.release_hands(i);
         }
         self.event("red_card", payload);
     }
@@ -524,6 +525,14 @@ impl Engine {
                         let seats = resource_2027::seats(team);
                         let missing = seats.len() - units as usize;
                         let taken = self.collected.entry(team.into()).or_default();
+                        let mut pinned = Vec::new();
+                        for c in self.robots.iter().filter(|r| r.team == team).filter_map(|r| r.dual_cargo.as_ref()) {
+                            pinned.extend(c.bays.iter().chain(&c.hands).flatten().copied());
+                        }
+                        if let Some(ids) = self.assemblies[team].core_sources {
+                            pinned.extend(ids.into_iter().flatten());
+                        }
+                        if !pinned.is_empty() { taken.sort_by_key(|id| !pinned.contains(id)); }
                         taken.truncate(missing);
                         for seat in seats {
                             if taken.len() == missing {

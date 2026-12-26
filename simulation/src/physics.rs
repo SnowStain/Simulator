@@ -1141,11 +1141,15 @@ impl PhysicsWorld {
                 let held=r.unit_pickup.as_ref().filter(|s|s.held);
                 let module=if ["fitted","installed"].contains(&r.launcher.as_str()) {n(d,"launcher_module_kg")} else {0.0};
                 let bays=r.bays_stowed() as f64;
-                let payload=0.45*(bays+if held.is_some(){1.0}else{0.0})+module;let mass=n(d,"mass_kg")+payload;
-                let held_tip=if held.is_some_and(|s|s.arm==1){second[3]}else{first[3]};
+                let occupied = |i:usize| r.dual_cargo.as_ref().is_some_and(|c| c.hands[i].is_some())
+                    || held.is_some_and(|s| s.arm as usize == i);
+                let left = if occupied(0) {0.45} else {0.0};
+                let right = if occupied(1) {0.45} else {0.0};
+                let mass=n(d,"mass_kg")+0.45*bays+left+right+module;
+                let moment=first[3].coords*left+second[3].coords*right;
                 let lever=(first[1].coords+first[2].coords+second[1].coords+second[2].coords)*0.5*1.8;
-                let mut com=p3(&d["com_m"]);com.x=(0.45*bays*-0.17+if held.is_some(){0.45*held_tip.x}else{0.0}+lever.x)/mass;
-                com.y=(if held.is_some(){0.45*held_tip.y}else{0.0}+lever.y)/mass;
+                let mut com=p3(&d["com_m"]);com.x=(0.45*bays*-0.17+moment.x+lever.x)/mass;
+                com.y=(moment.y+lever.y)/mass;
                 self.bodies[h].set_additional_mass_properties(MassProperties::new(point![com.x,com.y,com.z],mass,p3(&d["inertia_kgm2"])),true);r.mass_kg=mass;
                 self.colliders[self.hulls[i]].set_shape(Self::hull_with_arms(d,false,Some(r.arm_joints),Some(r.arm2_joints),goals[i].mode!="rescue",None).build().shared_shape().clone());
             }

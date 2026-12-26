@@ -5,7 +5,7 @@ import {useFrame} from '@react-three/fiber';
 import {Html} from '@react-three/drei';
 import * as THREE from 'three';
 import type {MatchEvent,RenderFeed,TeamId} from './types';
-import {baseProtected,outpostHolder} from './types';
+import {unitsOnBoard,baseProtected,outpostHolder} from './types';
 import {liveAlpha,robotWorld,screenFit,toWorld} from './world';
 import {mechanismProgress,type MechanismKind} from './mechanismProgress';
 import {LED_COLORS} from './teamMaterials';
@@ -114,7 +114,7 @@ export function RobotHud({id,team,feed,focus,onSelect}:{id:string;team:TeamId;fe
     const u=plate.uniforms;u.uHp.value=s.hp;u.uTrail.value=s.trail;u.uFlash.value=s.flash;u.uSegments.value=hasHp?Math.max(1,Math.round(r.max_hp/50)):1;
     u.uDead.value=r.alive||!hasHp?0:1;u.uRespawn.value=r.respawn_required>0?Math.min(1,r.respawn_progress/r.respawn_required):0;u.uFocus.value=focus?1:0;u.uTime.value=clock.elapsedTime;u.uLevel.value=r.level||1;
     digitMaterial.color.copy(r.alive||!hasHp?WHITE:DEAD);
-    const units=(r.carried_units||0)+(r.unit_pickup?.stage==='carrying'?1:0);
+    const units=unitsOnBoard(r);
     const text=r.role==='engineer'?(units?`◆ ${units}`:''):r.role==='heavy'&&r.launcher!=='fitted'&&r.launcher!=='installed'?(units?`◆ ${units}`:r.launcher==='installing'?`装配 ${Math.round((r.launcher_progress||0)*100)}%`:''):r.drones?`✈ ${r.drones.filter(d=>d.state==='flying').length}/${r.drones.filter(d=>d.state!=='disabled').length}`:`≡ ${r.ammo}`,now=clock.elapsedTime;
     if(text!==shown.current.text&&now-shown.current.at>.25){shown.current={...shown.current,text,at:now};const ctx=ammo.canvas.getContext('2d')!;ctx.clearRect(0,0,256,64);if(text){ctx.font=`700 40px ${FONT}`;ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=8;ctx.strokeStyle='rgba(5,9,13,.85)';ctx.strokeText(text,10,34);ctx.fillStyle='#d3dde4';ctx.fillText(text,10,34);}ammo.texture.needsUpdate=true;}
     if(ammoRef.current)ammoRef.current.visible=!!shown.current.text;
@@ -242,7 +242,7 @@ const fitPickup:PlateFit=(node,camera,viewport)=>{
   node.scale.setScalar(screenFit(anchor,camera,viewport,1,.05,.1));
   if(node.parent){node.parent.getWorldQuaternion(parentQuat);node.quaternion.premultiply(parentQuat.invert());}
 };
-const SLOT_ANGLES=[Math.PI/2,Math.PI*7/6,Math.PI*11/6];
+const SLOT_ANGLES=[Math.PI/2,Math.PI*7/6,Math.PI*11/6,Math.PI];
 // One soft radial falloff, shared by the gauge's bloom, the leading spark and the cells' glow.
 let haloGlow:THREE.Texture|null=null;
 function haloGlowTexture(){
@@ -312,7 +312,7 @@ export function PickupHud({id,feed,hidden}:{id:string;feed:MutableRefObject<Rend
       head.current.scale.setScalar(.38*(.88+.12*Math.sin(t*16)));
       materials.spark.opacity=.85*pulse;
     }
-    const units=(r.carried_units||0)+(carrying&&!s.from_bay?1:0),lit=Math.max(1,Math.min(3,units));
+    const units=unitsOnBoard(r),lit=Math.max(1,Math.min(r.dual_cargo?4:3,units));
     slots.current.forEach((mesh,i)=>{if(!mesh)return;mesh.visible=i<lit;mesh.rotation.z+=dt*(carrying?1.6:3.2);});
     halos.current.forEach((mesh,i)=>{if(!mesh)return;mesh.visible=i<lit;});
   });

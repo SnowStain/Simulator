@@ -258,7 +258,7 @@ export function CommanderStation({gimbal,frame,hangar,matchId,events,paused,enve
         e.preventDefault();e.stopPropagation();chooseMode(Number(e.code.slice(5))-1);return;
       }
       switch(e.code){
-        case 'Tab':menu();break;
+        case 'KeyV':if(e.isComposing)return;menu();break;
         case 'KeyQ':cycleView(-1);break;
         case 'KeyE':cycleView(1);break;
         case 'KeyM':switchView('map');break;
@@ -326,6 +326,7 @@ export function CommanderStation({gimbal,frame,hangar,matchId,events,paused,enve
           <small>{deck?'H 返回云台':'Q / E 切换　·　滚轮换侧'}</small>
         </div>}
         {!panel&&!deck&&<aside className="command-shortcuts" aria-label="指挥快捷键">
+          <span><kbd>Tab</kbd>按住查看战况</span>
           <span><kbd>M</kbd>战术地图</span>{!lost&&<span><kbd>N</kbd>四分屏</span>}
           {!!sentries.length&&<span><kbd>J</kbd>哨兵指挥</span>}{d&&<span><kbd>I</kbd>飞镖控制</span>}
         </aside>}
@@ -363,7 +364,7 @@ export function CommanderStation({gimbal,frame,hangar,matchId,events,paused,enve
     {d&&!hangar.red_card&&blind<=0&&<DartMonitor gimbal={gimbal} team={team} flights={d.flights} time={frame.time}/>}
     {panel&&<div className="command-dismiss" onClick={close}/>}
     {!panel&&<button className="command-toggle" onClick={menu} aria-label="指挥菜单" aria-haspopup="dialog">
-      <Menu size={16}/><span>指挥</span><kbd>Tab</kbd>
+      <Menu size={16}/><span>指挥</span><kbd>V</kbd>
     </button>}
     {panel==='orders'&&<section className="command-drawer command-orders" role="dialog" aria-label="指挥菜单">
       <header><RadioTower size={19}/><b>指挥台</b><span><Coins size={14}/>{Math.floor(frame.teams[team].resources)}</span>
@@ -398,7 +399,7 @@ export function CommanderStation({gimbal,frame,hangar,matchId,events,paused,enve
         <button data-command onClick={onFullscreen}><Maximize2 size={14}/>全屏<kbd>F</kbd></button>
         <button data-command onClick={onPause}><Pause size={14}/>暂停<kbd>P</kbd></button>
       </div>
-      <footer>{pointer.locked?'滚轮选择　左键确认　右键收起':'按快捷键或点击选择　·　Tab 收起'}</footer>
+      <footer>{pointer.locked?'滚轮选择　左键确认　V / 右键收起':'按快捷键或点击选择　·　V 收起'}</footer>
     </section>}
     {d&&<DartCommander {...common} station={{team,envelope,open:panel==='dart',focusTarget:setFocus,toggle:()=>toggle('dart'),locked:pointer.locked,back:()=>toggle('orders')}}/>}
     <SentryCommander {...common} station={{team,envelope,open:panel==='sentry',close,destination}}/>

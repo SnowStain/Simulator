@@ -41,8 +41,11 @@
 .operator-board .bc-card-hp{top:57px;left:13px;right:13px;transform:skew(22deg)}
 .operator-board .bc-card-meta{top:66px;left:12px;right:12px;background:#030711ca;justify-content:space-evenly;align-items:center;font-size:15px;font-weight:bold}
 .operator-board .bc-card-meta.muted{display:none}
+.operator-board .bc-card-meta.bc-intel{color:#99f3e2;font-size:14px;left:6px;right:6px;white-space:nowrap}
+.operator-board .bc-exposure{position:absolute;top:5px;left:50%;transform:translateX(-50%);background:#ffc668;color:#23190b;font-size:15px;font-weight:800;padding:1px 8px;white-space:nowrap}
 .operator-board .bc-card.player .bc-card-id{border-color:#ffeb98;color:#ffeb98}
 .operator-board .bc-card.player .bc-card-meta{color:#ffeb98}
+.operator-board .bc-card.bc-pinned .bc-card-id{border:2px solid #ffda82;background:#402a0cea;color:#ffda82}
 .operator-board .bc-tickers{top:243px}
 .viewport.pilot-active .operator-board .bc-mini{width:400px;height:215px;bottom:94px;right:60px;border:1px solid #cfebf598;background:#09111cf2;box-shadow:0 1px 10px #0008}
 .operator-board .bc-minimap>[fill="#0d1218"]{fill:#071019}
@@ -100,6 +103,7 @@
 .operator-keys{bottom:11px;left:50px;display:flex;gap:42px;font-size:16px;color:white}
 .operator-keys span{display:flex;gap:8px;align-items:center}
 .operator-ground .operator-keys kbd{width:24px;height:24px;font-size:16px}
+.operator-ground .operator-keys span:last-child kbd{width:39px}
 .operator-input{right:60px;bottom:14px;width:400px;display:grid;grid-template-columns:auto 1fr;gap:10px 12px;align-items:center;font-size:14px;font-weight:bold;color:#fff}
 .operator-input small{padding:2px 10px;border:1px solid #a9c1c788;background:#07121ac7;border-radius:3px;font-size:14px}
 .operator-log{bottom:255px;left:47px;width:427px;color:#f3fbff;font-size:15px;font-weight:600;white-space:nowrap}

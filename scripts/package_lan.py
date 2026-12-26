@@ -15,7 +15,7 @@ def files():
         "docs/WORKLOG.md", "docs/ARTINX_VIS.md", "docs/menu.png", "docs/ready.png",
         "pyproject.toml", "uv.lock", "bun.lock", "simulation/Cargo.toml", "simulation/Cargo.lock",
         "scripts/play_lan.py", "scripts/serve_lan.sh", "scripts/play_local.py",
-        "tests/test_lan_discovery.py", "tests/test_local_hosting.py", "tests/test_referee_training.py",
+        "tests/test_player_intel.py", "tests/test_lan_discovery.py", "tests/test_local_hosting.py", "tests/test_referee_training.py",
         "tests/__init__.py", "tests/test_driving.py", "tests/test_lan.py", "tests/test_lan_host.py",
     ):
         yield root / item

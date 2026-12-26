@@ -77,6 +77,21 @@ class GroundPolicyTests(unittest.TestCase):
         self.obs["controlled_ids"] = ["1"]
         return heavy
 
+    def test_escort_counts_either_hand_even_after_the_last_bay_is_empty(self):
+        from rmuc_arena.ground_policy import _mission
+        obs = self.obs
+        lead, guard = sorted((m for m in obs["robots"] if m["role"] == "infantry"),
+                             key=lambda m: (not m["transform_allowed"], m["slot"]))
+        home = obs["positions"]["red_outpost"]
+        home["controller"] = None
+        obs["zones"][home["zones"][0]]["occupants"] = [lead["id"]]
+        guard["x"], guard["y"] = lead["x"], lead["y"]
+        heavy = self.robots[1]
+        heavy.update(carried_units=0, unit_pickup=None)
+        for hands in ([None, 4056286], [4056286, None], [None, None]):
+            heavy["dual_cargo"] = {"bays": [None, None], "hands": hands}
+            self.assertEqual(_mission(obs, guard, [], False)[0], "escort" if any(hands) else "flank")
+
     def test_loaded_heavy_climbs_without_spinning_and_returns_to_workbench(self):
         arena = self.obs["arena"]
         heavy = self.heavy_controller()

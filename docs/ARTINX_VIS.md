@@ -58,6 +58,7 @@
 | [队伍信息](../frontend/src/types.ts) 的 `TEAM_COLORS` | `#e27c6d` | `#77bce2` | 常规界面用色。`PLAYER_TEAM_NAMES` 分别为 ARTINX、BRTINX |
 | [驾驶](../frontend/src/pilot.css) 的 `--hud-accent` | `#ff5b4d` | `#4f9dff` | `.viewport.pilot-team-red` / `.viewport.pilot-team-blue` |
 | [指挥席](../frontend/src/commanderStation.css) 的 `--side` | `#ff8981` | `#79c3ff` | `.command-station.red` / `.command-station.blue` |
+| [双方战况](../frontend/src/player/battleReport.css) 的 `--br-side` | `#ff8981` | `#79c3ff` | 左红右蓝固定，标注我方和对方。当前机位用 `#89ecd8`，关注目标用 `#ffda82`，缺报显示横线 |
 | [裁判灯](../frontend/src/teamMaterials.ts) 的 `LED_COLORS` | `#ff3b30` | `#2f8cff` | 装甲、灯带、飞镖镖头等使用此常量的对象 |
 
 **应用规则**　读变量时连同选择器一起看。`.command-station` 的 `--signal` 为 `#adff72`，[操作界面](../frontend/src/operatorHud.css)里 `.operator-air .command-station` 覆盖为 `#60ffeb`，`.command-ordnance.armed` 内则为 `#ffcc79`。保留这三个层次。红牌、黄牌、引导灯、装配锁定和命中反馈由各自状态驱动，不能用菜单焦点色代替。

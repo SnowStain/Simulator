@@ -19,7 +19,8 @@ function UnitArt({asset,team,slot}:{asset:string;team:TeamId;slot:number}){
 function Controls({model,season}:{model:RobotHardware;season:Season}){
   if(model.role==='aerial')return <div className="bay-guide">
     <div className="bay-caption">指挥手操作 · 开局在库待命</div>
-    <div><kbd>Tab / 右键</kbd>呼出指挥菜单 · ← → 选机</div>
+    <div><kbd>V / 右键</kbd>呼出指挥菜单 · ← → 选机</div>
+    <div><kbd>按住 Tab</kbd>双方战况与雷达情报</div>
     <div><kbd>1 至 4</kbd>进攻 / 侦察 / 反导 / 召回</div>
     <div><kbd>Q / E</kbd>轮切三路云台与四分屏</div>
     <div><kbd>H / M</kbd>甲板近景 / 战术地图</div>
@@ -31,6 +32,7 @@ function Controls({model,season}:{model:RobotHardware;season:Season}){
   return <div className="bay-guide">
     <div className="bay-caption">驾驶操作</div>
     <div><kbd>W A S D</kbd>底盘移动</div>
+    <div><kbd>按住 Tab</kbd>双方战况与雷达情报</div>
     <div><kbd>鼠标</kbd>转动视角</div>
     {heavy&&<><div><kbd>I</kbd>矿区长按取矿，装配区选级</div><div><kbd>J</kbd>工位长按安装</div></>}
     {!engineer&&<div><kbd>左键</kbd>开火{ammo!==undefined&&ammo>0?'　·　初始 '+ammo+' 发':''}</div>}

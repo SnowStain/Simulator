@@ -64,6 +64,52 @@ test('live chassis retains its joints, two handle frames, four team lamps and po
     }
   }
 });
+test('four distinct slots travel folded, including playback, yaw and fitted or idle states',()=>{
+  for(const team of ['red','blue']){
+    const bot=cloneForTeam(model,team),rig=bindDualHeavy(bot);
+    const pos=n=>bot.getObjectByName(n).getWorldPosition(V());
+    const wheels=[0,1,2,3].map(i=>pos('Wheel_'+i));
+    const frame={time:30,arena:{width:28,height:15},teams:{[team]:{resource_units:[]}}};
+    const r={team,alive:true,vx:1,vy:0,arm_mode:'stow',carried_units:2,
+      dual_cargo:{bays:[1,2],hands:[3,4],extension:0}};
+    const stow=()=>near(bot.getObjectByName('SpinePitch').rotation.z,80*Math.PI/180);
+    const inspect=()=>{
+      const centres=[];
+      for(const a of rig.arms){
+        assert.ok(a.unit.visible&&a.parked.visible);
+        const centre=obj=>obj.getObjectByName('HeavyEnergyUnit').localToWorld(V(.075,0,0));
+        near(centre(a.unit).distanceTo(a.tcp.getWorldPosition(V())),0);
+        near(centre(a.parked).distanceTo(V(.19,.431,a.s*.108)),0);
+        centres.push(centre(a.unit),centre(a.parked));
+        const side=name(a.s);
+        near(pos(side+'J1').distanceTo(pos(side+'J4')),upper);
+        near(pos(side+'J4').distanceTo(pos(side+'J5')),fore);
+      }
+      wheels.forEach((v,i)=>near(pos('Wheel_'+i).distanceTo(v),0));
+      return centres;
+    };
+    for(const launcher of ['locked','unlocked','fitted','installed']){
+      const travelling={...r,launcher};
+      rig.live(frame,null,travelling,travelling,1,.3,.04,false);
+      stow();
+      const centres=inspect();
+      for(let i=0;i<4;i++)for(const other of centres.slice(i+1))assert.ok(centres[i].distanceTo(other)>.095);
+    }
+    const reach={...r,arm_mode:'assembly',last_raw_zones:[team+'_assembly'],arm_tip:[14.53,7.02,.86],
+      arm2_tip:[14.45,7.92,.64],dual_cargo:{...r.dual_cargo,extension:1}};
+    const work={...frame,assemblies:{[team]:{difficulty:4,stage:'moving',second:{}}}};
+    for(const alpha of [0,.25,.5,.75,1,.5,0,1]){
+      rig.live(work,frame,reach,r,alpha,0,0,false);
+      inspect();
+      const angle=bot.getObjectByName('SpinePitch').rotation.z;
+      assert.ok(angle>=-Math.PI/6-1e-7);
+      if(alpha===1)assert.ok(angle<0);
+    }
+    rig.live(frame,work,r,reach,1,0,0,false);
+    stow();inspect();
+  }
+});
+
 test('live left and right grippers follow their respective inclined sockets after a team switch',()=>{
   for(const team of ['red','blue']){
     const bot=cloneForTeam(model,team),rig=bindDualHeavy(bot);

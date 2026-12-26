@@ -482,6 +482,93 @@ fn all_assembly_grades_accept_aligned_sequential_operations() {
 }
 
 #[test]
+fn four_real_units_reject_overflow_return_reload_and_recover_once() {
+    for model in [2711, 2712, 2713] {
+        let list = vec![Deployment { slot: 1, model }];
+        let lineups = Some([("red".into(), list.clone()), ("blue".into(), list)].into());
+        let mut m = Engine::new_with_lineups(42, 420.0, "rmuc2027", lineups).unwrap();
+        let h = m.robots.iter().position(|r| r.id == "red-1").unwrap();
+        assert_eq!(m.robots[h].unit_capacity(), if model == 2712 { 4 } else { 3 });
+        if model != 2712 {
+            assert!(m.robots[h].dual_cargo.is_none());
+            continue;
+        }
+        let station = m.arena.field_geometry["fixtures"].as_array().unwrap().iter()
+            .find(|f| f["kind"] == "resource" && f["team"] == "red").unwrap();
+        let (point, dir) = (&station["pick_point"], &station["pick_dir"]);
+        let (dx, dy) = (dir[0].as_f64().unwrap(), dir[1].as_f64().unwrap());
+        let r = &mut m.robots[h];
+        r.x = point[0].as_f64().unwrap() - dx * 0.48;
+        r.y = point[1].as_f64().unwrap() - dy * 0.48;
+        r.z = height_at(&m.arena, r.x, r.y);
+        r.heading = dy.atan2(dx);
+        r.aim = r.heading;
+        r.quaternion = [0., 0., (r.heading / 2.).sin(), (r.heading / 2.).cos()];
+        m.physics = Some(physics::PhysicsWorld::new(&m.arena, &m.robots, &config().robot_designs));
+        let cmd = json!({"red":{"1":{"pick_unit":true,"brake":true,"heading":dy.atan2(dx)}}});
+        for count in 1..=4 {
+            for _ in 0..350 {
+                m.advance(&cmd);
+                if m.robots[h].units_on_board() == count { break; }
+            }
+            assert_eq!(m.robots[h].units_on_board(), count);
+            assert_eq!(m.teams["red"].energy_units_left, Some(6-count));
+        }
+        for _ in 0..60 { m.advance(&cmd); }
+        assert!(m.robots[h].unit_pickup.is_none());
+        let cargo = m.robots[h].dual_cargo.clone().unwrap();
+        assert_eq!(cargo.extension, 0.);
+        assert_eq!(m.snapshot()["robots"][h]["dual_cargo"], json!(cargo));
+        for id in [cargo.bays[0].unwrap(), cargo.hands[1].unwrap()] {
+            for _ in 0..2 { m.request_pickup(h, &json!({"return_unit":id})); }
+            assert_eq!(m.robots[h].units_on_board(), 3);
+            assert_eq!(m.teams["red"].energy_units_left, Some(3));
+            assert!(!m.collected["red"].contains(&id));
+            assert!(m.robots[h].dual_cargo.as_ref().unwrap().next_arm().is_some());
+            for _ in 0..350 {
+                m.advance(&cmd);
+                if m.robots[h].units_on_board() == 4 { break; }
+            }
+            assert_eq!(m.robots[h].units_on_board(), 4);
+            assert_eq!(m.teams["red"].energy_units_left, Some(2));
+        }
+        let c = m.robots[h].dual_cargo.clone().unwrap();
+        let mut ids = m.collected["red"].clone();
+        ids.sort(); ids.dedup();
+        assert_eq!(ids.len(), 4);
+        assert!(c.hands.iter().chain(&c.bays).all(|id| ids.contains(&id.unwrap())));
+        let z = m.arena.zones.iter().find(|z| z.id == "red_assembly").unwrap();
+        let r = &mut m.robots[h];
+        r.x=z.x; r.y=z.y; r.z=height_at(&m.arena,z.x,z.y);
+        r.quaternion=[0.,0.,0.,1.]; r.upright=1.; r.vx=0.; r.vy=0.;
+        m.tick=3600;
+        m.teams.get_mut("red").unwrap().completed_difficulties=vec![1,2,3];
+        m.assembly_rpc_2027(h, &json!({"assembly":4}));
+        ready(&mut m);
+        m.assemblies.get_mut("red").unwrap().started=m.time();
+        for side in [1, 1, 0, 0] {
+            align(&mut m, h, side);
+            m.assembly_rpc_2027(h, &json!({"assembly_core":side,"assembly_insert":true}));
+            assert_eq!(m.assemblies["red"].core_sources.unwrap()[side], c.hands[side]);
+            assert_eq!(m.robots[h].units_on_board(), 2+side as u32);
+        }
+        assert_eq!(m.assemblies["red"].core_units, 2);
+        align(&mut m, h, 1);
+        m.assembly_rpc_2027(h, &json!({"assembly_core":1,"assembly_extract":true}));
+        assert_eq!(m.robots[h].dual_cargo.as_ref().unwrap().hands, [None, c.hands[1]]);
+        m.tick += 80;
+        for _ in 0..2 { m.salvage_core_units("red"); }
+        assert_eq!(m.teams["red"].energy_units_left, Some(3));
+        assert!(!m.collected["red"].contains(&c.hands[0].unwrap()));
+        m.ground_death_2027(h);
+        assert_eq!(m.teams["red"].energy_units_left, Some(4));
+        assert_eq!(m.robots[h].units_on_board(), 2);
+        assert_eq!(m.robots[h].dual_cargo.as_ref().unwrap().bays, c.bays);
+        assert!(c.bays.iter().all(|id| m.collected["red"].contains(&id.unwrap())));
+    }
+}
+
+#[test]
 fn dual_arms_use_independent_physical_poses_and_target_rotations() {
     let list = vec![Deployment {slot:1, model:2712}];
     let lineups = Some([("red".to_string(), list.clone()), ("blue".to_string(), list)].into());
@@ -490,7 +577,9 @@ fn dual_arms_use_independent_physical_poses_and_target_rotations() {
     let z = m.arena.zones.iter().find(|z| z.id == "red_assembly").unwrap();
     let r = &mut m.robots[h];
     r.x=z.x; r.y=z.y; r.z=height_at(&m.arena,z.x,z.y);
-    r.quaternion=[0.0,0.0,0.0,1.0];r.upright=1.0;r.carried_units=2;
+    r.quaternion=[0.0,0.0,0.0,1.0];r.upright=1.0;
+    let ids = resource_2027::seats("red");
+    r.dual_cargo.as_mut().unwrap().hands = [Some(ids[0].instance), Some(ids[1].instance)];
     m.tick=3600;
     m.teams.get_mut("red").unwrap().completed_difficulties=vec![1,2,3];
     m.assembly_rpc_2027(h,&json!({"assembly":4}));
@@ -590,8 +679,15 @@ fn borrowed_unit_stays_in_its_own_pose_until_salvage() {
 }
 
 #[test]
-fn player_pose_bias_preserves_both_seeded_q_targets_and_pin_coordinates() {
-    let (mut m,h) = setup(4);
+fn player_pose_bias_preserves_both_seeded_q_targets_and_legal_positions() {
+    let mut m = Engine::new_with_terrain(42, 420., "rmuc2027", None, None, true).unwrap();
+    let h = m.robots.iter().position(|r| r.id == "red-1").unwrap();
+    let z = m.arena.zones.iter().find(|z| z.id == "red_assembly").unwrap();
+    let r = &mut m.robots[h];
+    r.x=z.x; r.y=z.y; r.z=height_at(&m.arena,z.x,z.y);
+    r.carried_units=2;
+    m.tick=3600;
+    m.teams.get_mut("red").unwrap().completed_difficulties=vec![1,2,3];
     let mut draw = |seed: i64, grade: u32, player: bool| {
         m.seed = seed;
         m.player_field = player;
@@ -613,10 +709,13 @@ fn player_pose_bias_preserves_both_seeded_q_targets_and_pin_coordinates() {
             let original = draw(seed, grade, false);
             let result = draw(seed, grade, true);
             assert_eq!(result, draw(seed, grade, true));
-            assert_eq!(&result.0[..3], &original.0[..3]);
+            assert!((-0.1..=0.).contains(&result.0[0]));
+            assert!((0.1..=0.3).contains(&result.0[1]));
+            assert!((0.5..=0.7).contains(&result.0[2]));
+            if grade==4 { assert_eq!(result.0[1], 0.2); }
             assert_eq!((result.1,result.2), (original.1,original.2));
             assert_eq!(result.2.is_some(), grade==4);
-            if grade==1 { assert_eq!(original, result); }
+            if grade==1 { assert_eq!(&original.0[3..], &result.0[3..]); }
             assert!(result.0[3].abs() <= original.0[3].abs());
             assert!((original.0[4]..=90.).contains(&result.0[4]));
             assert!(result.0[5].abs() <= original.0[5].abs());
@@ -638,6 +737,60 @@ fn player_pose_bias_preserves_both_seeded_q_targets_and_pin_coordinates() {
 }
 
 #[test]
+fn single_arm_can_visit_both_player_pins_with_panel_steps() {
+    for team in ["red","blue"] {
+        let list = vec![Deployment { slot: 1, model: 2711 }];
+        let lineups = Some([("red".into(), list.clone()), ("blue".into(), list)].into());
+        let mut m = Engine::new_with_terrain(42, 420., "rmuc2027", lineups, None, true).unwrap();
+        let h=m.robots.iter().position(|r|r.team==team).unwrap();
+        let zone=m.arena.zones.iter().find(|z|z.id==format!("{team}_assembly")).unwrap();
+        let r=&mut m.robots[h];
+        let heading=if team=="red" {std::f64::consts::FRAC_PI_2} else {-std::f64::consts::FRAC_PI_2};
+        r.x=zone.x; r.y=zone.y; r.z=height_at(&m.arena,r.x,r.y);
+        r.quaternion=[0.,0.,(heading/2.).sin(),(heading/2.).cos()];
+        r.heading=heading;
+        r.carried_units=2;
+        m.teams.get_mut(team).unwrap().completed_difficulties=vec![1,2,3];
+        m.physics=Some(physics::PhysicsWorld::new(&m.arena,&m.robots,&config().robot_designs));
+        m.player_field=true;
+        m.tick=4000;
+        for tick in 0..1100 {
+            let mut action=json!({"heading":heading,"brake":true});
+            let s=&m.assemblies[team];
+            if tick==20 {action["assembly"]=json!(4);}
+            if s.stage=="inserting" {
+                let (a,b)=(s.core(0),s.core(1));
+                let side=if a.inserted<0.095-1e-8 {0}
+                    else if b.inserted<0.1-1e-8 || b.lifted<0.05 {1}
+                    else if a.lifted<0.1-1e-8 {0}
+                    else if b.flipped<81. {1}
+                    else {usize::from(a.confirmed)};
+                let c=s.core(side);
+                action["assembly_core"]=json!(side);
+                if c.inserted<0.1-1e-8 {action["assembly_insert"]=json!(true);}
+                else if c.lifted<0.1-1e-8 {action["assembly_lift"]=json!(true);}
+                else if c.flipped<90. {action["assembly_flip"]=json!(true);}
+                else if c.step_times[3].is_none() {action["assembly_rotate"]=json!(c.target_rotation);}
+                else {action["assembly_confirm"]=json!(true);}
+            }
+            if s.stage=="complete" || s.stage=="failed" {break;}
+            m.advance(&json!({(team):{"1":action}}));
+        }
+        let s=&m.assemblies[team];
+        assert_eq!(s.stage,"complete","{team}: {}",m.assembly_snapshots()[team]);
+        assert_eq!(m.assembly_snapshots()[team]["core_spacing_m"],0.4);
+        let (home,_,_)=m.core_entry_2027(team,0).unwrap();
+        let (other,_,_)=m.core_entry_2027(team,1).unwrap();
+        assert!(((home[0]-other[0]).hypot(home[1]-other[1])-0.4).abs()<1e-9);
+        assert_eq!(home[2],other[2]);
+        for step in [0,1,3,4] {
+            let (a,b)=(s.step_times[step].unwrap(),s.core(1).step_times[step].unwrap());
+            assert!((a-b).abs() <= 5. && a.max(b) - s.started < 45.);
+        }
+    }
+}
+
+#[test]
 fn player_dual_arm_can_turn_positive_q_at_lift_stop() {
     // Seed 7, red at the plinth. At Q=+6 degrees the old controller kept
     // asking the lift to move past its stop and the tip stayed 23.5 mm low.
@@ -649,7 +802,9 @@ fn player_dual_arm_can_turn_positive_q_at_lift_stop() {
     let heading = std::f64::consts::FRAC_PI_2;
     (r.x, r.y, r.z, r.heading) = (13.522781012629414, 6.625295991537119, 0.5779418158807083, heading);
     r.quaternion = [0.008263995887219404, -0.013526519309855125, -0.7069773923368146, -0.7070584886499659];
-    r.carried_units = 2;
+    let ids = resource_2027::seats("red");
+    r.dual_cargo.as_mut().unwrap().bays = [Some(ids[0].instance), Some(ids[1].instance)];
+    r.sync_bays();
     m.teams.get_mut("red").unwrap().completed_difficulties = vec![1, 2];
     m.physics = Some(physics::PhysicsWorld::new(&m.arena, &m.robots, &config().robot_designs));
     m.player_field = true;

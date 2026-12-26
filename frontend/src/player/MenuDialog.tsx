@@ -37,7 +37,8 @@ export function MenuDialog({kind,model,close,onSound,sound,hud,setHud}:{
       {help?<><div className="bay-caption">{model.name}　/　{roleTitle(model)}</div>
         {model.role==='aerial'?<>
           <div className="bay-bindings">
-            <span><kbd>Tab / 右键</kbd>指挥菜单</span><span><kbd>Q / E</kbd>三侧云台与四分屏轮切</span>
+            <span><kbd>V / 右键</kbd>指挥菜单</span><span><kbd>Q / E</kbd>三侧云台与四分屏轮切</span>
+            <span><kbd>按住 Tab</kbd>双方战况与雷达情报</span>
             <span><kbd>H</kbd>甲板近景</span><span><kbd>M / N</kbd>战术地图 / 四机图传</span>
             <span><kbd>J</kbd>哨兵指挥</span><span><kbd>I</kbd>飞镖选靶</span>
             <span><kbd>L</kbd>开舱 / 发射</span><span><kbd>P / Esc</kbd>暂停与菜单</span>
@@ -55,6 +56,7 @@ export function MenuDialog({kind,model,close,onSound,sound,hud,setHud}:{
             <span><kbd>O</kbd>本地购弹</span>
           </>}
           <span><kbd>H</kbd>远程补给</span>
+          <span><kbd>按住 Tab</kbd>双方战况与雷达情报</span>
           {model.slot===2733&&model.transform_allowed&&<span><kbd>E</kbd>折叠 / 展开云台</span>}
           {model.leg_type&&<span><kbd>空格</kbd>跳跃</span>}
           {model.slot===305&&<span><kbd>Z</kbd>大跳 · 松开可再跳</span>}

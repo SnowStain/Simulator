@@ -62,6 +62,17 @@ impl Engine {
             .filter(|u|physics::reachable_grip(r,model,u.centre(),feed)&&physics::reachable_grip(r,model,u.exit(),feed))
             .min_by(|a,b|error(a).total_cmp(&error(b)))
     }
+    // The HUD, docking assist and grab RPC must agree on a reachable, empty hand.
+    pub(super) fn free_pickup_arm(&self, r: &Robot) -> u32 {
+        let Some(cargo) = &r.dual_cargo else {
+            return if r.arm_count == 2 { r.carried_units % 2 } else { 0 };
+        };
+        let Some(first) = cargo.next_arm() else { return r.arm_count };
+        if self.player_field && cargo.hands[1-first].is_none() && self.seat_for(r, first as u32).is_none() {
+            return (1-first) as u32;
+        }
+        first as u32
+    }
     pub(super) fn resource_snapshot(&self,frame:&mut Value){
         for team in ["red","blue"] {
             let Some(r)=self.robots.iter().find(|r|r.team==team&&r.role=="heavy") else{continue};
@@ -71,7 +82,8 @@ impl Engine {
             let available=|u:&Unit| !taken.is_some_and(|v|v.contains(&u.instance))&&held!=Some(u.instance);
             let target=if let Some(p)=&r.unit_pickup {p.instance}
                 else if r.alive && r.units_on_board()<r.unit_capacity() {
-                    self.seat_for(r,if r.arm_count==2 {r.carried_units%2}else{0}).map(|u|u.instance)
+                    let arm = self.free_pickup_arm(r);
+                    self.seat_for(r, arm).map(|u| u.instance)
                 } else {None};
             frame["teams"][team]["resource_target"]=json!(target.map(|id|id.to_string()));
             frame["teams"][team]["resource_units"]=Value::Array(seats(team).iter().map(|u|json!({

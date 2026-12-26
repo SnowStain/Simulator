@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from .paths import data_path
 from .engine import DT, Match, arena_map, SLOT_IDS, RULES_PROFILE, STATIC_FRAME_KEYS, _config as rules_config
 from .runner import Battle
+from .player_intel import RadarRelay
 from .commander import sentry_options, validate_commander_action
 from .store import Store
 from .strategy_names import canonical_key
@@ -761,7 +762,12 @@ class DriveRoom(ArenaService):
         self.custom_models, self.strategy_library = host.custom_models, host.strategy_library
         self.catalog = host.catalog
         self._init_session(host.frame, host.test_mode)
+        self.radar_relay = RadarRelay(rules_config["rulebook_2027"])
         self.prematch_stages = () if host.test_mode else (("lineup", None), ("self_check", 15.), ("countdown", 5.))
+
+    def _publish(self, frame):
+        self.radar_relay.publish(frame)
+        return super()._publish(frame)
 
     def state(self, since=-1, slim=False, viewer=None):
         with self.lock:
@@ -792,6 +798,11 @@ class DriveRoom(ArenaService):
                     else:
                         stage["selection"] = self.battle.driver_profiles.get((seat.team, str(seat.slot)))
                         stage["confirmed"] = seat.confirmed
+            # The observer stream has no LAN subscription. Do not use the
+            # primary driver from metadata to identify a network recipient.
+            if viewer or not self.lobby:
+                recipient = (seat if self.busy else None) if viewer else self.seat
+                self.radar_relay.project(state, recipient)
             return state
 
     def expire_abandoned_seat(self):

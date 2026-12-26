@@ -56,6 +56,7 @@ class Action(TypedDict, total=False):
     deploy: bool
     support: bool
     pick_unit: bool
+    return_unit: int
     assembly: int
     assembly_insert: bool
     assembly_translate: bool
@@ -168,7 +169,7 @@ def action(move=(0.0, 0.0), aim=None, fire=False, skill=False, pitch=0.04, upgra
     """
     if skill or upgrade is not None:
         raise ValueError("Unsupported action; use the documented game operations")
-    allowed = {"profile", "power", "altitude", "buy_ammo", "remote_heal", "revive", "deploy", "support", "pick_unit", "assembly", "assembly_insert", "assembly_translate", "assembly_rotate", "assembly_confirm", "rune_start", "heading", "crouch", "rescue", "yaw_rate", "brake", "leg_height", "jump", "lean", "arm", "arm2", "pickup_arm", "transform", "messages",
+    allowed = {"profile", "power", "altitude", "buy_ammo", "remote_heal", "revive", "deploy", "support", "pick_unit", "assembly", "assembly_insert", "assembly_translate", "assembly_rotate", "assembly_confirm", "rune_start", "heading", "crouch", "rescue", "yaw_rate", "brake", "leg_height", "jump", "lean", "arm", "arm2", "pickup_arm", "return_unit", "transform", "messages",
                "install_launcher", "assembly_core", "assembly_lift", "assembly_flip", "assembly_rotate2", "assembly_extract", "assembly_cancel", "posture", "posture_enhanced", "drones", "climb", "confirm_revive"}
     if not set(operations) <= allowed:
         raise ValueError("Unknown action operation")

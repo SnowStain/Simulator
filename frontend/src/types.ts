@@ -22,7 +22,17 @@ export type Role='hero'|'engineer'|'infantry'|'sentry'|'scout'|'aerial'|'heavy';
 export const is42=(role?:Role)=>role==='hero'||role==='heavy';
 export type FlightTask='attack'|'scout'|'intercept'|'dock';
 export interface Drone{id:string;index:number;assignment?:FlightTask|null;lift_drop_m?:number;state:'docked'|'flying'|'down'|'disabled';grounded?:boolean;angular_velocity?:number[];x:number;y:number;z:number;vx:number;vy:number;vz:number;quaternion:number[];battery_wh:number;integrity:number;strikes:number;power_w:number;dock:number[];flight_phase?:string;phase_until?:number;land_at?:number}
-export interface Robot {id:string;slot:number;model_slot?:number;team:TeamId;role:Role;x:number;y:number;z:number;vx:number;vy:number;vz:number;hp:number;max_hp:number;ammo:number;aim:number;pitch:number;heading:number;radius:number;cooldown:number;skill_cooldown:number;shield:number;energy:number;heat:number;overheated:boolean;dash:number;armor:number;level:number;kills:number;damage:number;alive:boolean;upgrades:Record<string,number>;max_heat:number;cooling_rate:number;experience:number;power_limit:number;power_w:number;buffer_energy_j:number;deployed:boolean;weak:boolean;invulnerable:boolean;support_active:boolean;support_time:number;carried_units:number;unit_pickup?:{instance?:string;stage:string;elapsed:number;progress:number;held:boolean;arm?:number;point:number[];direction:number[];from_bay?:boolean};respawn_progress:number;respawn_required:number;fortress_hold?:number;fortress_last_contact?:number;last_raw_zones?:string[];last_shot_time?:number;last_damage_time?:number;design_name?:string;design_focus?:string;model_asset?:string;mass_kg?:number;bare_mass_kg?:number;chassis_size_m?:number[];quaternion?:number[];angular_velocity?:number[];suspension?:number[];wheel_loads_n?:number[];wheel_angular_velocity?:number[];grounded?:boolean;motor_power_w?:number;battery_remaining_wh?:number;supercap_energy_j?:number;charging_power_w?:number;arm_extension?:number;arm_joints?:number[];arm_tip?:number[];arm_mode?:string;arm2_joints?:number[];arm2_tip?:number[];arm2_mode?:string;arm_count?:number;steering_angles?:number[];chassis_type?:string;deploy_allowed?:boolean;transform_allowed?:boolean;transform_progress?:number;rescue_target?:string|null;rescue_contact?:boolean;legs?:number[];hip_angle?:number;self_righting?:boolean;armor_side_center_z_m?:number;armor_side_hit_center_m?:[number,number];armor_hit_centers_m?:[number,number,number][];step_climb_m?:number;powered?:boolean;tipped?:boolean;upright?:number;crouched?:boolean;muzzle_height_m?:number;muzzle_reach_m?:number;speed_reference_mps?:number;armor_center_z_m?:number;armor_inset_m?:number;armor_mount_offset_m?:number;armor_hit_face_offset_m?:number;yellow_cards?:number;red_card?:boolean;fpv_blocked_until?:number;assembly_clear_until?:number;overspeed_locked?:boolean;overspeed_permanent_lock?:boolean;heat_permanent_lock?:boolean;launcher_fault?:boolean;launcher?:'locked'|'unlocked'|'installing'|'fitted'|'installed';launcher_progress?:number;posture?:'attack'|'defense'|'move';posture_enhanced?:boolean;posture_time?:number[];posture_enhanced_time?:number[];posture_ready_at?:number;drones?:Drone[];
+export type DualCargo={extension:number;bays:[number|null,number|null];hands:[number|null,number|null]};
+export function unitsOnBoard(r?:Robot|null){
+  if(!r)return 0;
+  if(r.dual_cargo)return r.carried_units+Number(r.dual_cargo.hands[0]!=null)+Number(r.dual_cargo.hands[1]!=null);
+  return (r.carried_units??0)+Number(r.unit_pickup?.stage==='carrying'&&!r.unit_pickup.from_bay);
+}
+export function cargoLabel(r:Robot){
+  const c=r.dual_cargo;
+  return c?`车仓 ${r.carried_units}/2　左${c.hands[0]!=null?'持矿':'空'}　右${c.hands[1]!=null?'持矿':'空'}`:'';
+}
+export interface Robot {dual_cargo?:DualCargo;id:string;slot:number;model_slot?:number;team:TeamId;role:Role;x:number;y:number;z:number;vx:number;vy:number;vz:number;hp:number;max_hp:number;ammo:number;aim:number;pitch:number;heading:number;radius:number;cooldown:number;skill_cooldown:number;shield:number;energy:number;heat:number;overheated:boolean;dash:number;armor:number;level:number;kills:number;damage:number;alive:boolean;upgrades:Record<string,number>;max_heat:number;cooling_rate:number;experience:number;power_limit:number;power_w:number;buffer_energy_j:number;deployed:boolean;weak:boolean;invulnerable:boolean;support_active:boolean;support_time:number;carried_units:number;unit_pickup?:{instance?:string;stage:string;elapsed:number;progress:number;held:boolean;arm?:number;point:number[];direction:number[];from_bay?:boolean};respawn_progress:number;respawn_required:number;fortress_hold?:number;fortress_last_contact?:number;last_raw_zones?:string[];last_shot_time?:number;last_damage_time?:number;design_name?:string;design_focus?:string;model_asset?:string;mass_kg?:number;bare_mass_kg?:number;chassis_size_m?:number[];quaternion?:number[];angular_velocity?:number[];suspension?:number[];wheel_loads_n?:number[];wheel_angular_velocity?:number[];grounded?:boolean;motor_power_w?:number;battery_remaining_wh?:number;supercap_energy_j?:number;charging_power_w?:number;arm_extension?:number;arm_joints?:number[];arm_tip?:number[];arm_mode?:string;arm2_joints?:number[];arm2_tip?:number[];arm2_mode?:string;arm_count?:number;steering_angles?:number[];chassis_type?:string;deploy_allowed?:boolean;transform_allowed?:boolean;transform_progress?:number;rescue_target?:string|null;rescue_contact?:boolean;legs?:number[];hip_angle?:number;self_righting?:boolean;armor_side_center_z_m?:number;armor_side_hit_center_m?:[number,number];armor_hit_centers_m?:[number,number,number][];step_climb_m?:number;powered?:boolean;tipped?:boolean;upright?:number;crouched?:boolean;muzzle_height_m?:number;muzzle_reach_m?:number;speed_reference_mps?:number;armor_center_z_m?:number;armor_inset_m?:number;armor_mount_offset_m?:number;armor_hit_face_offset_m?:number;yellow_cards?:number;red_card?:boolean;fpv_blocked_until?:number;assembly_clear_until?:number;overspeed_locked?:boolean;overspeed_permanent_lock?:boolean;heat_permanent_lock?:boolean;launcher_fault?:boolean;launcher?:'locked'|'unlocked'|'installing'|'fitted'|'installed';launcher_progress?:number;posture?:'attack'|'defense'|'move';posture_enhanced?:boolean;posture_time?:number[];posture_enhanced_time?:number[];posture_ready_at?:number;drones?:Drone[];
   sentry_mode?:SentryMode;sentry_manual_confirmation?:boolean;
   commander_marker?:{point:[number,number];time:number}|null;
   pending_heal?:number|null;
@@ -31,6 +41,7 @@ export interface Robot {id:string;slot:number;model_slot?:number;team:TeamId;rol
   // Final buff values the engine applied this tick (same-kind gains already took the maximum).
   attack_multiplier?:number;defense_buff?:number;vulnerability?:number;cooling_multiplier?:number;cooling_bonus?:number}
 export interface MatchEvent {
+  total?:number;
   coins?:number;amount?:number;remote?:boolean;
   fired?:number;
   armor?:import('./player/armorState').ArmorImpact;
@@ -57,9 +68,25 @@ export const baseProtected=(f:{season?:string;arena?:{name:string};positions?:Re
 };
 // 2027 outposts change hands when destroyed (5.6.1): the team that holds the one on `team`'s half.
 export const outpostHolder=(f:{outposts?:Record<TeamId,Structure>},team:TeamId):TeamId=>f.outposts?.[team]?.owner??team;
+export interface RadarContact {
+  hp:number;point?:[number,number];ammo?:number;state?:'down'|'immune'|'weak'|'alive';
+  attack?:number;defense?:number;vulnerability?:number;cooling?:number;regen?:number;
+  posture?:Robot['posture'];enhanced?:boolean;
+}
+export interface RadarWave {
+  tick:number;robots:Record<string,RadarContact>;coins:number;total:number;zones:string[];
+  control:Record<string,ControlPosition['control']>;
+  armor?:{center_mm:[number,number];radius_mm:number};
+  hit?:{tick:number;point_mm:[number,number];region:'default'|'reinforced'|'unreinforced'};
+}
+export interface RadarStation {
+  online:boolean;sent_off:boolean;blocked:boolean;level:number;until:number;used:number;seconds:number;
+  automatic:boolean;double:number;wave?:RadarWave|null;
+  tracks:Record<string,{p?:number;point:[number,number]|null;marked:boolean;vulnerability:number}>;
+}
 export interface Frame {
   darts?:Record<TeamId,import('./dartScene').DartState>;
-  radar?:Record<TeamId,{online:boolean;sent_off:boolean;blocked:boolean;level:number;until:number;used:number;seconds:number;tracks:Record<string,{p:number;point:[number,number]|null;marked:boolean;vulnerability:number}>}>;
+  radar?:Partial<Record<TeamId,RadarStation>>;
   adaptive_armor?:import('./player/armorState').ArmorState;
   api_version:number;engine:string;rules:string;season?:Season;positions?:Record<string,ControlPosition>;tick:number;time:number;dt:number;remaining:number;duration:number;seed:number;outposts:Frame['bases'];runes:Record<TeamId,any>;assemblies:Record<TeamId,any>;rulebook_rules:any;roster?:number[]|Record<TeamId,number[]>;status:'ready'|'running'|'finished';winner:TeamId|null;reason:string|null;arena:Arena;robots:Robot[];robot_models?:Record<string,RobotHardware>;bases:Record<TeamId,Structure>;teams:Record<TeamId,{resource_units?:ResourceUnit[];resource_target?:string|null;score:number;resources:number;kills:number;captured_seconds:number;control?:number|null;attack_damage?:number;launcher_unlock_s?:number|null;completed_difficulties?:number[];next_tech_income?:number;tech_income?:number;purchased_17?:number;purchased_42?:number}>;zones:Record<string,{owner:TeamId|null;progress:number;contested:boolean;occupants?:string[]}>;projectiles:Projectile[];events:MatchEvent[]}
 export interface Metadata {driver?:{season:Season;team:TeamId;slot:number;lineup:TeamLineup};battle_settings?:Record<string,number>;save_mp4?:boolean;match_mode?:'standard'|'deck';season?:Season;roster?:number[]|Record<TeamId,number[]>;lineups?:Record<TeamId,{slot:number;model:number}[]>;team_lineup?:TeamLineup;red_lineup?:TeamLineup;blue_lineup?:TeamLineup;seed:number;duration:number;map:string;dt?:number;match_id?:string;engine?:string;rules?:string;teams:Record<TeamId,{name:string;version:string;mode:ControlMode;agent?:AgentInfo|null;display_name?:string;cards?:{name:string;version:string;model:number;agent?:AgentInfo|null}[]}>;

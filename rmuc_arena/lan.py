@@ -157,25 +157,29 @@ class Lobby:
         self._revision = None
 
     def encode_live(self, state, since, baseline=None):
-        """Share the public body per event window. Only the recipient gets the receipt."""
+        """Share each event window only within one radar audience. Receipts stay private."""
         public = state.copy()
+        audience = public.pop("radar_side", None)
         ack = public.pop("input_ack", None)
         current = public["frame"]
         identity = (public["match_id"], public["revision"])
         if self._revision != identity:
             self._packets.clear()
             self._revision = identity
-            self._history[identity] = current, public["metadata"]
+        if (*identity, audience) not in self._history:
+            self._history[(*identity, audience)] = current, public["metadata"]
             # A 6 Hz consumer on the 20 Hz clock skips 3 or 4 ticks, and a
             # control event can also advance the revision between ticks.
-            if len(self._history) > 10:
+            if len(self._history) > 30:
                 del self._history[next(iter(self._history))]
-        previous = self._history.get((public["match_id"], baseline))
-        if (not previous or previous[0]["tick"] != since or not public["busy"] or
+        previous = self._history.get((public["match_id"], baseline, audience))
+        # A newly disqualified seat may have received an authorized baseline,
+        # even if a different seat was already disqualified at that revision.
+        if (audience is None or not previous or previous[0]["tick"] != since or not public["busy"] or
                 not 0 < current["tick"] - since <= 7 or current["tick"] // 40 != since // 40 or
                 previous[1] is not public["metadata"]):
             baseline = None
-        key = (since, baseline)
+        key = (since, baseline, audience)
         if key not in self._packets:
             if baseline is not None:
                 patch = frame_delta(previous[0], current)
@@ -184,7 +188,7 @@ class Lobby:
                     public["frame"] = patch
                     public["base_revision"] = baseline
             self._packets[key] = json.dumps(public, ensure_ascii=False, separators=(",", ":"))
-        # The JSON body is encoded once for all peers on the same revision.
+        # Different sides can receive different snapshots of the same revision.
         prefix = '{"type":"snapshot",'
         if ack:
             prefix += '"input_ack":' + json.dumps(ack, separators=(",", ":")) + ','

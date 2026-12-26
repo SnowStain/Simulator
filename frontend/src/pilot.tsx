@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState,type MutableRefObject,type ReactNode} from 'react';
 import {Coins,Layers,Sword,ShieldCheck,Swords,Shield,Move} from 'lucide-react';
-import {frameSeason,ROLE_NAMES,is42,type RenderFeed,type Arena,type Frame,type MatchEvent,type PilotView,type Robot,type TeamId} from './types';
+import {unitsOnBoard,frameSeason,ROLE_NAMES,is42,type RenderFeed,type Arena,type Frame,type MatchEvent,type PilotView,type Robot,type TeamId} from './types';
 import {CoreConsole,DriveMenu,DriveStart,FoldStatus,RuneProgress} from './DriveHud';
 import {RunePress,runeAvailability} from './pilotRune';
 import {assemblyActive,canExtractCore,coreInput,jobActive,onAssemblyCard,pairDeadlines,coreName,type AssemblySnapshot,type CoreJob} from './pilotHud';
@@ -84,7 +84,7 @@ function serialJumpKey(model:number|undefined,e:Pick<KeyboardEvent,'code'|'repea
 const EXIT_KEYS=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 const HELD_KEYS=['Space','KeyF','KeyI','KeyJ','KeyW','KeyA','KeyS','KeyD','KeyX','KeyC','ShiftLeft','ShiftRight','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
 
-type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;pick_unit?:boolean;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
+type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;pick_unit?:boolean;return_unit?:number;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
 // The 2027 sentry fights from one of three stances; the engine switches them through the same
 // per-robot action channel the rest of the pilot's commands use.
 export type Posture='attack'|'defense'|'move';
@@ -212,11 +212,6 @@ function lockLabel(id:string,frame:Frame,side?:TeamId){
 const lobPoint=(robot:Robot,frame:Frame,yaw:number,pitch:number)=>lobPointAt(robot,frame,yaw,pitch,FPV_EYE_LIFT);
 
 
-// The heavy robot's third energy unit rides in the gripper once both storage bays are full, so the
-// cockpit counts it as carried: the model shows it clamped in the jaws. A unit the jaws only borrowed
-// out of a bay for an assembly is already inside `carried_units` and must not be counted twice.
-const unitsOnBoard=(robot:Robot|null|undefined)=>
-  !robot?0:(robot.carried_units??0)+(robot.unit_pickup?.stage==='carrying'&&!robot.unit_pickup?.from_bay?1:0);
 
 // The team's resource dispenser: the pickup point the arm has to reach, so the cockpit can tell a
 // pilot where to park and refuse a grab that the arm could never reach. The wrist only arrives
@@ -585,6 +580,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
   // Rule 89's two one-shot commands, sent on the next tick: pull the unit out, or acknowledge a
   // failure so the core can salvage it.
   const coreAction=useRef<'assembly_extract'|'assembly_cancel'|null>(null);
+  const returnUnit=useRef<number|null>(null);
   const heavyHold=useRef({pick:false,install:false});
   const pickNotice=useRef('');
   // R flips the mechanical sight up on a heavy that has its 42 mm on: a 2.5× lens in the aperture,
@@ -634,7 +630,7 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
     runePress.current.clear();runeLock.current=null;runeShot.current=null;
     keys.current.clear();held.current=0;tapFire.current=false;
     jump.current={stage:'idle',at:0,seen:false};
-    heavyHold.current={pick:false,install:false};
+    heavyHold.current={pick:false,install:false};returnUnit.current=null;
     lobShot.current=null;lockId.current=null;
     setLockInfo(null);setClimbHeld(false);setClimbPulse(0);
     // Cancel any unconsumed mouse delta so opening a dialog stops the turret.
@@ -778,7 +774,8 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         if(e.type==='respawn')setNotice(e.instant?`已满血复活 · 花费 ${e.cost} 金币`:'已免费复活 · 返回己方补给区或基地解除虚弱');
         if(e.type==='step_climb')setClimbPulse(performance.now());
         if(e.type==='unit_pickup_cancelled')setNotice(e.reason==='unreachable'?'机械臂够不到能量单元，请开到取矿位并正对取矿口':'取矿中断 · 停稳后按住 I 重试');
-        if(e.type==='unit_pickup')setNotice(e.gripper?'夹爪已带矿 · 松开 I，前往己方装配区':'能量单元已入仓 · 松开 I 停止取矿');
+        if(e.type==='unit_returned'){returnUnit.current=null;setNotice('能量单元已归还原矿位');}
+        if(e.type==='unit_pickup')setNotice(e.total===4?'四矿满载 · 两仓及左右手均已占用':e.total===3?'夹爪已带矿 · 继续按住 I 取第 4 枚':e.gripper?'夹爪已带矿 · 松开 I，前往己方装配区':'能量单元已入仓 · 松开 I 停止取矿');
         if(e.type==='unit_pickup_restowed')setNotice('夹爪中的能量单元已归仓');
         if(e.type==='launcher_installed')setNotice('42 mm 发射机构已定装');
       }
@@ -1107,7 +1104,13 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         // and cancels the sequence, so re-qualifying the request per tick made the grab restart from
         // 0 % whenever the chassis crept a few centimetres — a prompt that never became an animation.
         // The engine still decides: it refuses outside the zone and ends an unreachable grab itself.
-        const grabbing=robot.unit_pickup?.stage==='carrying'||!!robot.unit_pickup;
+        if(returnUnit.current!=null){
+          const c=robot.dual_cargo,id=returnUnit.current;
+          if(c&&inZone&&!robot.weak&&!robot.unit_pickup&&(c.hands.includes(id)||c.bays.includes(id)))action.return_unit=id;
+          else returnUnit.current=null;
+        }
+        if(robot.dual_cargo&&unitsOnBoard(robot)>=4)heavyHold.current.pick=false;
+        const grabbing=!!robot.unit_pickup;
         if(heavyHold.current.pick&&!robot.weak&&(grabbing||inPlace)&&Math.hypot(robot.vx||0,robot.vy||0)<1.4)action.pick_unit=true;
         const grab=robot.unit_pickup;
         if(!grab&&heavyHold.current.pick&&!robot.weak){
@@ -1300,8 +1303,17 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
           const stock=(frameRef.current.teams[robot.team] as {energy_units_left?:number}).energy_units_left;
           if(inResource&&!assemblyActive(frameRef.current.assemblies?.[robot.team])){
             if(robot.weak){setNotice('虚弱时无法取矿 · 返回己方补给区或基地');return;}
+            if(event.shiftKey&&robot.dual_cargo){
+              // Shift belongs to the return chord until released. Keep the parked hull still.
+              keys.current.delete('ShiftLeft');keys.current.delete('ShiftRight');
+              if(robot.unit_pickup){setNotice('请先松开 I，等待取矿停止');return;}
+              const {hands,bays}=robot.dual_cargo;
+              returnUnit.current=hands[1]??hands[0]??bays[1]??bays[0];
+              if(returnUnit.current==null)setNotice('当前没有可归还的能量单元');
+              nudgeNow(performance.now());return;
+            }
+            if(unitsOnBoard(robot)>=(robot.dual_cargo?4:3)){setNotice(robot.dual_cargo?'四矿满载 · Shift + I 归还一枚':'携带已满 · 前往己方装配区');return;}
             if(stock===0){setNotice('己方资源站已无能量单元');return;}
-            if(unitsOnBoard(robot)>=3){setNotice('携带已满 · 前往己方装配区');return;}
             if(!spot){setNotice('未收到己方资源站取矿位置');return;}
             // Hold I while driving the last metre in: the send loop starts the grab on the first
             // tick the arm can actually reach, so parking slightly off no longer needs another press.
@@ -1334,6 +1346,9 @@ function DriveSession({frame,feed,active,view,open,onOpen,paused,onError,fullscr
         if(robot.launcher==='fitted'||robot.launcher==='installed'){
           setNotice('42 mm 发射机构已经装好');
           return;
+        }
+        if(robot.dual_cargo&&(robot.unit_pickup||unitsOnBoard(robot)>2)){
+          setNotice('安装需要双手空闲 · 先兑矿或在资源站按 Shift + I 归还');return;
         }
         heavyHold.current.install=true;
         setNotice((robot.last_raw_zones??[]).includes(`${robot.team}_workbench`)

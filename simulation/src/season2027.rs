@@ -1068,6 +1068,11 @@ impl Engine {
             }
             return;
         }
+        if let Some(cargo) = &mut self.robots[i].dual_cargo {
+            if r.unit_pickup.is_some() || r.units_on_board() > 2 { return; }
+            cargo.restow();
+            self.robots[i].sync_bays();
+        }
         let duration = self.robot_models[&r.design_slot().to_string()]["launcher_install_s"]
             .as_f64().unwrap_or(n(&self.sim["launcher_install"], "stationary_s")).max(0.5);
         let actor = &mut self.robots[i];
@@ -1669,6 +1674,7 @@ impl Engine {
         if r.unit_pickup.take().is_some() {
             self.event("unit_pickup_cancelled", json!({"robot":self.robots[index].id}));
         }
+        self.release_hands(index);
     }
     fn record_damage_2027(&mut self, source: Option<usize>, team: &str, amount: f64, xp_rate: f64, caliber: Option<&str>) {
         if let Some(i) = source.filter(|i| self.robots[*i].team == team) {
@@ -2006,7 +2012,7 @@ impl Engine {
                 // Table 5-10 defines an envelope, not a probability distribution.
                 // On the player field keep oblique travel within one tip tolerance
                 // over the whole grip travel. Standard matches keep the full envelope.
-                // This changes only the head frame, never E, Q, or contact tests.
+                // Position is set independently below. Q and the contact gates stay unchanged.
                 if self.player_field && d >= 2 {
                     let rules = &self.rules["assembly"];
                     let insert = n(rules, "insert_depth_m");
@@ -2027,13 +2033,36 @@ impl Engine {
                         pose[k] = zero + (pose[k] - zero) * (limit / span).min(1.0);
                     }
                 }
+                if self.player_plinth_2027() {
+                    // Table 5-10. The swept pin projects 41.20 mm past E at
+                    // P=36 deg. Round out to the next mm at the plinth face.
+                    // The upper stop is hardest to reach after the 352 mm flip.
+                    let face = if d >= 3 { 0.042 } else { 0.001 };
+                    pose[0] = ranges["x"][1].as_f64().unwrap() - face;
+                    if d >= 3 { pose[2] = ranges["z"][0].as_f64().unwrap(); }
+                    if d == 4 {
+                        // Keep both pins symmetric about the middle of the card.
+                        pose[1] = self.core_spacing_2027() * 0.5;
+                    }
+                }
                 let state = self.assemblies.get_mut(&team).unwrap();
                 state.difficulty = d;
                 state.assembly_core = 0;
                 // The ore comes out of the robot before the core moves: unless the gripper already
                 // holds one (a third unit carried in from the resource hub), the attempt opens with
                 // the unload pre-stage. Everything below the stage name is already reset here.
-                state.stage = if r.gripper_unit() || r.carried_units == 0 { "moving".into() } else { "unloading".into() };
+                state.core_sources = None;
+                let prepared = if let Some(cargo) = &mut self.robots[i].dual_cargo {
+                    // The home pin uses the left arm. A lone right-hand unit can
+                    // first be parked in a free bay for the left to retrieve.
+                    if d != 4 && cargo.hands[0].is_none() && r.carried_units == 0 {
+                        cargo.restow();
+                    }
+                    let ready = cargo.hands[0].is_some() && (d != 4 || cargo.hands[1].is_some());
+                    self.robots[i].sync_bays();
+                    ready
+                } else { r.gripper_unit() || r.carried_units == 0 };
+                state.stage = if prepared { "moving".into() } else { "unloading".into() };
                 state.unload_step = 0;
                 state.unload_elapsed = 0.0;
                 state.ready_at = if state.stage == "moving" { now + n(&self.sim, "core_move_delay_s") } else { now };
@@ -2129,11 +2158,20 @@ impl Engine {
             || progress.inserted <= 0.0 || progress.confirmed || self.assembly_alignment_error_2027(i, core).is_some() {
             return;
         }
+        if let Some(cargo) = &r.dual_cargo {
+            if cargo.hands[core].is_some() || self.assemblies[&team].core_sources.is_none_or(|ids| ids[core].is_none()) {
+                return;
+            }
+        }
         progress.inserted = 0.0;
         let state = self.assemblies.get_mut(&team).unwrap();
         state.set_core(core, progress);
         state.core_units -= 1;
-        if r.carried_units < 2 {
+        if let Some(cargo) = &mut self.robots[i].dual_cargo {
+            let source = state.core_sources.as_mut().unwrap()[core].take().unwrap();
+            debug_assert!(cargo.hands[core].is_none());
+            cargo.hands[core] = Some(source);
+        } else if r.carried_units < 2 {
             self.robots[i].carried_units += 1;
         } else if let Some(left) = self.teams.get_mut(&team).unwrap().energy_units_left.as_mut() {
             *left += 1;
@@ -2179,7 +2217,11 @@ impl Engine {
                     // The unit leaves the robot's storage for the core's pillar. A unit clamped in
                     // the gripper is already at the core, so it goes in before the stowed bays; when
                     // the jaws only borrowed it from a bay, that bay is settled here.
-                    if r.gripper_unit() {
+                    if let Some(cargo) = &mut self.robots[i].dual_cargo {
+                        let Some(source) = cargo.hands[core].take() else { return true };
+                        let state = self.assemblies.get_mut(&team).unwrap();
+                        state.core_sources.get_or_insert([None; 2])[core] = Some(source);
+                    } else if r.gripper_unit() {
                         if r.gripper_borrowed() {
                             self.robots[i].carried_units = self.robots[i].carried_units.saturating_sub(1);
                         }
@@ -2341,6 +2383,7 @@ impl Engine {
             .filter(|(idx,_)| s.assembly_core==2 || *idx==s.assembly_core as usize)
             .find_map(|(_,core)|core["blocked_reason"].as_str());
         out["assembly_core"] = json!(s.assembly_core);
+        if s.difficulty == 4 { out["core_spacing_m"] = json!(self.core_spacing_2027()); }
         out["cores"] = json!(cores);
         out["operation"] = json!(operation);
         out["operation_progress"] = json!(progress);
@@ -2458,6 +2501,9 @@ impl Engine {
         let secondary = core == 1 && r.arm_count == 2;
         let tip = if secondary { r.arm2_tip } else { r.arm_tip };
         let error = tip.iter().zip(point).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+        let error = if self.player_plinth_2027() && r.dual_cargo.is_some() {
+            error.max(physics::assembly_grip::dual_reach_error(r, point))
+        } else { error };
         let direction = physics::arm_direction_for(r, secondary);
         let length = dir.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-9);
         let cosine = direction.iter().zip(dir).map(|(a, b)| a * b / length).sum::<f64>().clamp(-1.0, 1.0);
@@ -2465,7 +2511,15 @@ impl Engine {
         let roll_error = (actual_roll - roll + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
         Some((error, cosine.acos().to_degrees(), roll_error.abs().to_degrees()))
     }
-    /// Core entry for the own core, or the borrowed core set beside it (y' = y - 0.35 m).
+    // The measured STEP plinth and the legacy arena have different stops.
+    pub(super) fn player_plinth_2027(&self) -> bool {
+        self.player_field && self.arena.field_geometry["player_terrain"] == true
+    }
+    fn core_spacing_2027(&self) -> f64 {
+        if self.player_plinth_2027() { n(&self.rules["assembly"], "difficulty_4_borrowed_core_max_offset_m") }
+        else { 0.35 }
+    }
+    /// Core entry for the home pin or the paired head at the same depth and height.
     pub(super) fn core_entry_2027(&self, team: &str, core: usize) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
         let (entry, mut normal, mut slide) = self.core_entry(team)?;
         if self.assemblies[team].difficulty==4 {
@@ -2482,7 +2536,8 @@ impl Engine {
         }
         let frame = &self.arena.assembly_frames[team];
         let (yx, yy) = (frame["y_axis"][0].as_f64()?, frame["y_axis"][1].as_f64()?);
-        Some(([entry[0] - 0.35 * yx, entry[1] - 0.35 * yy, entry[2]], normal, slide))
+        let spacing = self.core_spacing_2027();
+        Some(([entry[0] - spacing * yx, entry[1] - spacing * yy, entry[2]], normal, slide))
     }
     fn complete_assembly_2027(&mut self, team: &str, i: usize, difficulty: u32) {
         let now = self.time();
@@ -2529,6 +2584,7 @@ impl Engine {
         // The core re-initialises for a few seconds before it accepts the next unit.
         s.repeat_ready_at = now + n(&self.rules["assembly"], "core_reinit_s");
         s.core_units = 0;
+        s.core_sources = None;
         s.recover_at = None;
         s.fail_reason = None;
         *s.successes_by_difficulty.entry(difficulty).or_default() += 1;
@@ -2587,7 +2643,10 @@ impl Engine {
                                 let r = &self.robots[i];
                                 (r.x, r.y, r.z, r.heading)
                             };
-                            if self.robots[i].unit_pickup.is_none() {
+                            if let Some(cargo) = &mut self.robots[i].dual_cargo {
+                                cargo.unload(s.difficulty == 4);
+                                self.robots[i].sync_bays();
+                            } else if self.robots[i].unit_pickup.is_none() {
                                 self.robots[i].unit_pickup = Some(pickup::PickupState {
                                     instance:None,withdrawn:false,
                                     stage: "carrying".into(),

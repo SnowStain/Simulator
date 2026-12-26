@@ -396,7 +396,13 @@ def revive_fields(robot, ctx, reserve=150):
 UNLOCK = {1: 0, 2: 60, 3: 120, 4: 180}
 
 
+def inventory(robot):
+    cargo = robot.get('dual_cargo')
+    return robot['carried_units'] + (sum(v is not None for v in cargo['hands']) if cargo else 0)
+
+
 def heavy(robot, ctx):
+    count = inventory(robot)
     obs, team = ctx.obs, ctx.team
     memory = ctx.state.setdefault('heavy', {})
     done = ctx.economy.get('completed_difficulties', [])
@@ -419,15 +425,21 @@ def heavy(robot, ctx):
             if core['difficulty'] == 4 and ctx.arena['field_geometry'].get('player_terrain'):
                 return paired_assembly(robot, ctx, core, heading)
             if core['difficulty'] == 3 and ctx.arena['field_geometry'].get('player_terrain'):
-                # Track the diagonal of the actual chassis. Against the rim
-                # its heading can lag the order while the wrist turns on Q.
-                tx, ty = grip_xy(ctx, core)
-                arm = design(robot)['arm']
-                margin = core['requirements']['tip_tolerance_m']/2
-                diagonal = math.sqrt(2) * (arm['workspace_half_m'] - margin)
-                bearing = robot['heading'] - math.pi/4
-                work = tx-diagonal*math.cos(bearing), ty-diagonal*math.sin(bearing)
-                if core['blocked_reason'] == 'arm_out_of_reach' and distance(robot, work) > margin:
+                # Stay on the same measured card depth as for two pins.
+                # Follow the grip sideways through Q without backing away
+                # from the high point of the flip.
+                frame = ctx.arena['assembly_frames'][ctx.team]
+                grip = grip_xy(ctx, core)
+                offset = sum((grip[i] - frame['origin'][i]) * frame['y_axis'][i] for i in range(2))
+                work = paired_stop(ctx, offset)
+                if core['operation'] in ('rotating', 'verifying', 'complete'):
+                    # Once the pin swings sideways, align the chassis diagonal
+                    # with the grip instead of pushing a wheel into the lip.
+                    heading = wrap(math.atan2(grip[1]-robot['y'], grip[0]-robot['x']) + math.pi/4)
+                    if distance(robot, grip) <= math.dist(work, grip) + core['requirements']['tip_tolerance_m']:
+                        return assemble(robot, ctx, core, heading)
+                margin = core['requirements']['tip_tolerance_m']
+                if (core['blocked_reason'] == 'arm_out_of_reach' or core['operation'] == 'flipping') and distance(robot, work) > margin:
                     return approach_core(robot, ctx, work, heading)
                 return assemble(robot, ctx, core, heading)
             correction = realign(robot, ctx, core, work, heading)
@@ -448,7 +460,7 @@ def heavy(robot, ctx):
             del attempts[key]
     tipped = [t for t in tipped_teammates(obs) if t['role'] != 'aerial' and t['slot'] != robot['slot']
               and distance(robot, (t['x'], t['y'])) < 7 and ctx.time - attempts.get(t['id'], ctx.time) < 15]
-    if tipped and launcher != 'installing' and not robot['carried_units']:
+    if tipped and launcher != 'installing' and not count:
         target = min(tipped, key=lambda t: distance(robot, (t['x'], t['y'])))
         attempts.setdefault(target['id'], ctx.time)
         far = distance(robot, (target['x'], target['y'])) > .8
@@ -456,6 +468,18 @@ def heavy(robot, ctx):
         fields['rescue'] = target['slot']
         return fields
     if launcher in ('unlocked', 'installing'):
+        if 3 in done and not memory.get('clear_of_plinth') and ctx.arena['field_geometry'].get('player_terrain'):
+            # Back away from the rim before letting navigation turn towards the bench.
+            frame = ctx.arena['assembly_frames'][team]
+            axis = frame['x_axis']
+            centre = zone_center(ctx.arena, team + '_assembly')
+            clearance = design(robot)['chassis_size_m'][0]/2
+            if sum((robot[k] - centre[j])*axis[j] for j,k in enumerate(('x','y'))) < clearance:
+                # Back straight off the lip before steering the four modules.
+                # A diagonal command at rest can pin a wheel against the raised edge.
+                reverse = (-math.cos(heading), -math.sin(heading))
+                return {'move': reverse, 'heading': heading, '_busy': True}
+            memory['clear_of_plinth'] = True
         bench = workbench_point(robot, ctx.arena)
         if distance(robot, bench) <= .25:
             fields = {'move': (0, 0), 'brake': True, 'install_launcher': True}
@@ -473,10 +497,10 @@ def heavy(robot, ctx):
         other_core = obs['assemblies'][ctx.enemy]
         if other_core['stage'] in ('unloading', 'moving', 'inserting') or other_core['repeat_cooldown_s'] > 0:
             return heavy_combat(robot, ctx)
-    if level_four and robot['carried_units'] < 2 and ctx.economy.get('energy_units_left', 0) > 0 \
+    if level_four and count < 2 and ctx.economy.get('energy_units_left', 0) > 0 \
             and distance(robot, resource_pickup_point(robot, ctx.arena)) < 3:
         return pick(robot, ctx)                      # the hub stands beside the workbench
-    if level_four and robot['carried_units'] >= 2:
+    if level_four and count >= 2:
         return start_assembly(robot, ctx, 4, core, work, heading)
     if armed:
         return heavy_combat(robot, ctx)
@@ -485,10 +509,10 @@ def heavy(robot, ctx):
     if wanted is None:
         return heavy_combat(robot, ctx)
     units_left = ctx.economy.get('energy_units_left', 0)
-    load = 1 if wanted == 3 and not dual_arm else 2
-    if robot['carried_units'] == 0 or (robot['carried_units'] < load and units_left > 0
+    load = 4 if wanted == 1 and robot.get('dual_cargo') else 2
+    if count == 0 or (count < load and units_left > 0
                                       and distance(robot, resource_pickup_point(robot, ctx.arena)) < 1.0):
-        if units_left <= 0 and robot['carried_units'] == 0:
+        if units_left <= 0 and count == 0:
             return heavy_combat(robot, ctx)
         return pick(robot, ctx)
     return start_assembly(robot, ctx, wanted, core, work, heading)
@@ -500,8 +524,7 @@ def pick(robot, ctx):
     A two-arm heavy parks square to the dispenser: its arms sit at ±0.21 m off the centreline,
     so a chassis that arrives at an angle leaves the second arm outside the unit's reach and
     the grab stalls until the engine times it out. The heading is squared up during the
-    approach (not only at the station), and the grabbing arm is named explicitly so the two
-    arms take turns instead of both reaching for the same unit.
+    approach. The four-slot engine chooses a reachable free arm and locks it for the grab.
 
     The grab request must stay asserted for the whole sequence: releasing `pick_unit` reads as
     an abandoned grab and cancels it mid-way. Recovery therefore keys off the engine dropping
@@ -522,17 +545,18 @@ def pick(robot, ctx):
     facing = math.atan2(station['pick_dir'][1], station['pick_dir'][0])
     arms = robot['arm_count']
     arm = robot['carried_units'] % 2 if arms >= 2 else 0
+    selector = {} if robot.get('dual_cargo') else {'pickup_arm': arm}
     gap = distance(robot, goal)
     # A private memory slot: `unstick` owns the plain slot key and expects its own fields there.
     memory = ctx.memory.setdefault('grab-' + str(robot['slot']), {})
     state = robot.get('unit_pickup') or {}
     # A grab the engine cancelled (unreachable, wrong side, chassis drifted out of the zone)
     # needs a new pose: back off the dispenser lane once, then drive in again.
-    if memory.get('grab_stage') and not state and robot['carried_units'] <= memory.get('grab_carry', 0) \
+    if memory.get('grab_stage') and not state and inventory(robot) <= memory.get('grab_carry', 0) \
             and ctx.time >= memory.get('retry_until', -1):
         memory['retry_until'] = ctx.time + .8
     memory['grab_stage'] = state.get('stage')
-    memory['grab_carry'] = robot['carried_units']
+    memory['grab_carry'] = inventory(robot)
     if ctx.time < memory.get('retry_until', -1):
         back = (goal[0] + station['pick_dir'][0] * -.4, goal[1] + station['pick_dir'][1] * -.4)
         fields = drive(robot, back, ctx.obs, ctx.memory, .1)
@@ -544,14 +568,14 @@ def pick(robot, ctx):
     lateral = abs((robot['x'] - goal[0]) * math.sin(facing) - (robot['y'] - goal[1]) * math.cos(facing))
     on_lane = lateral <= .05
     if gap <= .12 and on_lane:
-        return {'move': (0, 0), 'brake': True, 'pick_unit': True, 'pickup_arm': arm, 'heading': facing}
+        return {'move': (0, 0), 'brake': True, 'pick_unit': True, **selector, 'heading': facing}
     fields = drive(robot, goal, ctx.obs, ctx.memory, .03)
     if fields.get('_busy'):
         return fields
     # Square up while still approaching: a chassis that only aligns once it has stopped needs a
     # second pass, and a two-arm heavy cannot reach across its own deck.
     fields['heading'] = facing
-    fields['pickup_arm'] = arm
+    fields.update(selector)
     fields['pick_unit'] = gap <= .3 and on_lane
     return fields
 
@@ -566,15 +590,13 @@ def core_dock(robot, ctx, done):
     # the card with the right-hand mast towards the pin, leaving room for
     # the wrist to turn through insertion and lift on a tilted socket.
     fx, fy = frame['x_axis']
-    sx, sy = frame['y_axis']
     # The 2712 tool has a square 0.54 m workspace. Approach on its diagonal
     # for a single pin, keeping room for the last 100 mm of insertion.
     shift = frame['initial_pose'][1]
-    work = (x - .08*fx + shift*sx, y - .08*fy + shift*sy)
+    # Stay on the card centreline in depth. An extra 80 mm towards
+    # the head places a blue front wheel inside the plinth lip.
     facing = math.atan2(-fy, -fx) + math.pi/4
-    if 3 in done:
-        work = paired_stop(ctx, shift)
-    return work, wrap(facing)
+    return paired_stop(ctx, shift), wrap(facing)
 
 
 def paired_stop(ctx, offset):
@@ -607,7 +629,7 @@ def paired_assembly(robot, ctx, core, heading):
     else:
         side = int(a['confirmed'])
     c = core['cores'][side]
-    offset = core['current_pose'][1] - .35*side
+    offset = core['current_pose'][1] - core.get('core_spacing_m', .35)*side
     if c['operation'] not in ('inserting', 'lifting') and abs(c['target_rotation']) > 2*tolerance:
         # Centre the usable diagonal on the lateral arc of Q (figure 5-7).
         lever = .169 - .100 + .075 - .015

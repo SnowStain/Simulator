@@ -8,7 +8,7 @@ ACTION_FIELDS = frozenset({
     "move", "aim", "pitch", "fire", "power", "profile", "buy_ammo", "remote_heal", "revive", "deploy", "support",
     "altitude", "pick_unit", "assembly", "assembly_insert", "assembly_translate", "assembly_rotate", "assembly_confirm",
     "rune_start", "heading", "crouch", "rescue", "yaw_rate", "yaw_boost", "brake", "leg_height", "jump", "climb", "lean", "arm", "arm2",
-    "pickup_arm", "transform",
+    "pickup_arm", "return_unit", "transform",
     # 2027: heavy launcher and assembly steps, sentry posture, aerial system.
     "install_launcher", "assembly_core", "assembly_lift", "assembly_flip", "assembly_rotate2", "assembly_extract",
     "assembly_cancel", "posture",

@@ -1,6 +1,7 @@
 import {memo,useEffect,useRef,useState} from 'react';
 import {outpostHolder,type Frame,type Robot,type TeamId} from './types';
 import {TEAMS} from './matchStats';
+import {readRadar} from './radarIntel';
 
 // One chassis as the pilot's map may draw it: identity, side and a position that can be a little stale.
 type GhostBot=Pick<Robot,'id'|'slot'|'team'|'x'|'y'|'alive'|'role'>;
@@ -12,13 +13,13 @@ export function useEnemyGhosts(frame:Frame,team:TeamId|null){
   latest.current=frame;
   const [ghosts,setGhosts]=useState<GhostBot[]>([]);
   useEffect(()=>{
-    if(!team||frame.radar){setGhosts([]);return;}
+    if(!team||frame.season==='2027'||frame.radar){setGhosts([]);return;}
     const sample=()=>setGhosts(latest.current.robots.filter(r=>r.team!==team)
       .map(({id,slot,team,x,y,alive,role})=>({id,slot,team,x,y,alive,role})));
     sample();
     const timer=window.setInterval(sample,500);
     return()=>window.clearInterval(timer);
-  },[team,!!frame.radar]);
+  },[team,frame.season,!!frame.radar]);
   return ghosts;
 }
 
@@ -26,11 +27,12 @@ export function mapRobots(frame:Frame,team?:TeamId,ghosts?:GhostBot[]):GhostBot[
   // Keep the old replay and 2026 ghost feed. The 2027 referee supplies the
   // last report or a precise position once the corresponding threshold is met.
   const radar=team&&ghosts?frame.radar?.[team]:undefined;
-  return radar?frame.robots.flatMap(r=>{
-    if(r.role==='aerial'||!radar.online)return r.team===team?[r]:[];
+  return radar?frame.robots.flatMap<GhostBot>(r=>{
+    if(r.team===team)return [r];
+    if(r.role==='aerial'||!radar.online||radar.sent_off)return [];
     const point=radar.tracks[r.id]?.point;
-    return point?[{...r,x:point[0],y:point[1]}]:[];
-  }):team?[...frame.robots.filter(r=>r.team===team),...(ghosts||[])]:frame.robots;
+    return point?[{id:r.id,slot:r.slot,team:r.team,role:r.role,alive:true,x:point[0],y:point[1]}]:[];
+  }):team?[...frame.robots.filter(r=>r.team===team),...(frame.season==='2027'||frame.radar?[]:ghosts||[])]:frame.robots;
 }
 
 const W=420,H=225;
@@ -44,18 +46,19 @@ const MapSurface=memo(function MapSurface({arena:a}:{arena:Frame['arena']}){
   </>;
 });
 
-export function MiniMap({frame,selected,team,ghosts}:{frame:Frame;selected:string;team?:TeamId;ghosts?:GhostBot[]}){
+export function MiniMap({frame,selected,team,ghosts,pin}:{frame:Frame;selected:string;team?:TeamId;ghosts?:GhostBot[];pin?:string|null}){
   const a=frame.arena,x=(v:number)=>v/a.width*W,y=(v:number)=>v/a.height*H;
   const radar=team&&ghosts?frame.radar?.[team]:undefined;
   const bots=mapRobots(frame,team,ghosts);
-  const boost=radar?Math.ceil(radar.until-frame.time):0;
-  const status=radar&&(!radar.online?(radar.sent_off?'雷达红牌':'雷达离线')
-    :radar.blocked?'受到干扰 · 易伤暂停':boost>0?'双倍易伤 '+boost+' s':null);
+  const status=team&&ghosts&&frame.status==='running'&&(radar||frame.season==='2027')?readRadar(frame,team):null;
+  const focus=pin&&team?frame.robots.find(r=>r.team!==team&&r.id===pin):undefined;
+  const point=focus&&status?.contact(focus.id,focus.slot)?.point;
   return <><svg className="bc-minimap" viewBox={`0 0 ${W} ${H}`} aria-label="战术小地图">
     <MapSurface arena={a}/>
     {TEAMS.map(t=>{const b=frame.bases[t],o=frame.outposts?.[t];return <g key={t}><polygon points={[0,1,2,3,4,5].map(k=>`${x(b.x)+11*Math.cos(k*Math.PI/3)},${y(b.y)+11*Math.sin(k*Math.PI/3)}`).join(' ')} className={`mm-base ${t}`}/>{o&&<rect x={x(o.x)-4} y={y(o.y)-4} width="8" height="8" className={`mm-outpost ${outpostHolder(frame,t)} ${o.hp<=0?'down':''}`}/>}</g>;})}
     {bots.filter(r=>r.alive||r.role==='aerial').map(r=><g key={r.id} transform={`translate(${x(r.x)},${y(r.y)})`} className={`mm-bot ${r.team} ${r.id===selected?'sel':''}`}><circle r={r.id===selected?9:7.5}/>{radar?.online&&radar.tracks[r.id]?.marked&&<path d="M-11 -5V-11H-5 M5 -11H11V-5 M11 5V11H5 M-5 11H-11V5" stroke={radar.tracks[r.id].vulnerability?'#ffca57':'#90f6eb'} strokeWidth="2" fill="none"/>}<text y="3.6" textAnchor="middle">{r.slot}</text></g>)}
+    {point&&<circle className="mm-pin" cx={x(point[0])} cy={y(point[1])} r="14" stroke="#ffda82" strokeWidth="2.5" fill="none" strokeDasharray="16 6"/>}
   </svg>
-    {status&&<span className="radar-effect">{status}</span>}
+    {status&&<span className="radar-effect" data-ready={!!status.wave&&!status.blocked&&!status.boost}>{point&&focus?'关注 '+focus.slot+' 号':'Tab 战况'}　·　{status.effect}</span>}
   </>;
 }

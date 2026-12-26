@@ -42,7 +42,28 @@ pub(crate) fn feed(
     best.into()
 }
 
-/// Aim the 2712 wrist at the moving grip, allowing for the slope under the chassis.
+/// Minimum residual for the measured 2712 rig at the active pin. The
+/// shoulder yoke stays level as the 286 mm spine pitches. Waist yaw aligns
+/// the active shoulder, and the wrist turns about the two jaw pads.
+pub(crate) fn dual_reach_error(r: &Robot, point: [f64; 3]) -> f64 {
+    let local = q(r).inverse() * (Vector3::from(point) - Vector3::new(r.x, r.y, r.z));
+    let radius = (local.x - 0.117).hypot(local.y);
+    let height = local.z - 0.373;
+    let pitch = std::f64::consts::FRAC_PI_6;
+    let (s, c) = pitch.sin_cos();
+    let shoulder_radius = (0.286 * s).hypot(0.128);
+    let shoulder_height = 0.286 * c;
+    // For a very high target the nearest shoulder may be inside the arc.
+    let sphere = 0.286_f64.hypot(0.128);
+    let distance = if height > 0.0 && radius * shoulder_height < height * shoulder_radius {
+        (radius.hypot(height) - sphere).abs()
+    } else {
+        (radius - shoulder_radius).hypot(height - shoulder_height)
+    };
+    (distance - (0.212 + 0.201 + 0.121 - 0.0001)).max(0.)
+}
+
+/// Aim the heavy wrist at the moving grip, allowing for the slope under the chassis.
 /// Only the feed direction is steered. The pin, grip centre, roll and all servo
 /// limits remain those used by the referee and the physical arm.
 pub(crate) fn wrist_feed(
@@ -88,5 +109,25 @@ pub(crate) fn wrist_feed(
     let delta = (dir.y.atan2(dir.x) - bearing + PI).rem_euclid(TAU) - PI;
     let (s, c) = (bearing + delta.clamp(-turn, turn)).sin_cos();
     let adjusted = Vector3::new(horizontal * c, horizontal * s, pitch);
-    if miss(adjusted) < error { (chassis * adjusted).into() } else { nominal }
+    let adjusted_error = miss(adjusted);
+    if r.design_slot() == 2711 && adjusted_error > 1e-12 {
+        // At the near stop the wrist must bend farther to leave the
+        // minimum boom length. Solve the inner radius of the same annulus.
+        let (short, _) = arm_limit(arm, 2);
+        if tool > 1e-9 && reach < short + tool {
+            let cos_min = (reach * reach + tool * tool - short * short) / (2.0 * reach * tool);
+            let min_turn = cos_min.clamp(-1., 1.).acos();
+            if min_turn <= turn {
+                let (sn, cs) = (bearing + delta.signum() * min_turn).sin_cos();
+                let near = Vector3::new(horizontal * cs, horizontal * sn, pitch);
+                if miss(near) < adjusted_error.min(error) { return (chassis * near).into(); }
+            }
+            // A vertical feed can also leave the boom above its short stop.
+            if reach >= short {
+                let vertical = Vector3::new(0., 0., if height >= length { 1. } else { -1. });
+                if miss(vertical) < adjusted_error.min(error) { return (chassis * vertical).into(); }
+            }
+        }
+    }
+    if adjusted_error < error { (chassis * adjusted).into() } else { nominal }
 }
