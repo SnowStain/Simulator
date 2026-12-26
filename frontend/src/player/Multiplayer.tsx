@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowRight,Check,Network,X} from 'lucide-react';
+import {RoomFinder} from './RoomFinder';
+import {ArrowRight,Check,X} from 'lucide-react';
 import {request} from './transport';
 import './multiplayer.css';
 
@@ -33,9 +34,9 @@ function Command({value}:{value:string}){
   }}>{status==='已复制'&&<Check size={16}/>}{status}</button></div>;
 }
 
-export function Multiplayer({mode,close}:{mode:'legacy'|'local'|'host';close:()=>void}){
+export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'legacy'|'local'|'host';close:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null);
-  const [tab,setTab]=useState(0),[address,setAddress]=useState(''),[error,setError]=useState('');
+  const [tab,setTab]=useState(0),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[options,setOptions]=useState<Options>(),[ip,setIp]=useState('');
   useEffect(()=>{
     const el=dialog.current!,previous=document.activeElement;
@@ -64,13 +65,7 @@ export function Multiplayer({mode,close}:{mode:'legacy'|'local'|'host';close:()=
         <h2 id="room-title">多人联机</h2></div><button aria-label="关闭" onClick={close} disabled={busy}><X size={19}/></button></div>
       <nav aria-label="联机方式">{tabs.map((label,i)=><button key={i} disabled={busy} aria-pressed={i===tab}
         onClick={()=>{setTab(i);setError('');}}>{label}</button>)}</nav>
-      {tab===0?<form onSubmit={e=>{e.preventDefault();try{location.assign(roomAddress(address));}catch(err){setError((err as Error).message);}}}>
-        <label htmlFor="room-address">玩家地址</label>
-        <div className="room-field"><Network size={20}/><input id="room-address" autoFocus autoComplete="off" spellCheck={false}
-          placeholder="粘贴房间网址，或输入 IP:端口" value={address} onChange={e=>{setAddress(e.target.value);setError('');}}/></div>
-        <p>输入 Linux 服务器或 Windows 房主给出的玩家地址。只填 IP 时使用 62716 端口。入场后选择阵营和机位。</p>
-        <button className="bay-action" disabled={!address.trim()}>加入房间<ArrowRight size={20}/></button>
-      </form>:tab===1?<section>
+      {tab===0?<RoomFinder discovery={discovery} parse={roomAddress}/>:tab===1?<section>
         <strong>本机专职主持</strong>
         <p>本机负责仿真和开赛，可选观众或裁判。其他电脑通过玩家地址入座，本机不能驾驶。仅在可信局域网开房，比赛期间请保留主持窗口。</p>
         {mode==='host'?options?.running?<a className="room-panel" href={panel}>返回正在运行的主持台 →</a>:<>

@@ -18,12 +18,13 @@ const HistoryPage=lazy(()=>import('./player/HistoryPage'));
 const PlayerMatch=lazy(()=>import('./player/PlayerMatch'));
 type Route='home'|'drive'|'seat'|'history';
 type Session={connection:DriverConnection;config:Formation};
-type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{lan?:boolean;local_hosting?:boolean};
+type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{lan?:boolean;local_hosting?:boolean;local_discovery?:boolean};
 const entry=():Route=>location.hash==='#drive'?'seat':location.hash==='#history'?'history':'home';
 
 export function Launcher(){
   const [route,setRoute]=useState<Route>(entry),[catalog,setCatalog]=useState<Catalog>(),[plan,setPlan]=useState<Plan>();
   const [lan,setLan]=useState(false);
+  const [discovery,setDiscovery]=useState(false);
   const [localMode,setLocalMode]=useState<'legacy'|'local'|'host'>('local');
   const [multiplayer,setMultiplayer]=useState(()=>location.hash==='#multiplayer');
   const [editing,setEditing]=useState<TeamId>();
@@ -77,6 +78,7 @@ export function Launcher(){
       if(signal.aborted)return;
       const {duration,simulation_hz,engine,version}=health;
       const data={...playerHardware(hardware),duration,simulation_hz,engine,version,skins:[...(hardware.builtin_skins??[]),...uploaded]};
+      setDiscovery(health.local_discovery===true);
       setLocalMode(health.lan===undefined?'legacy':health.local_hosting?'host':'local');
       setLan(health.lan===true);setCatalog(data);setPlan(previous=>previous??savedPlan(data));
       if(inHistory||health.lan)return;
@@ -211,7 +213,7 @@ export function Launcher(){
       onAnimationEnd={event=>{if(event.target===event.currentTarget)setArrival(false);}}>
       <Backdrop/><span className="soul-load-brand"><Mark/><Signature/></span>
     </button>}
-    {wide&&multiplayer&&<Multiplayer mode={localMode} close={()=>{setMultiplayer(false);history.replaceState(null,'',location.pathname+location.search);}}/>}
+    {wide&&multiplayer&&<Multiplayer mode={localMode} discovery={discovery} close={()=>{setMultiplayer(false);history.replaceState(null,'',location.pathname+location.search);}}/>}
     {dialog&&<MenuDialog kind={dialog} model={route==='drive'?catalog.models[pilot.lineup[pilot.seat]]:model} close={()=>setDialog(undefined)}
       sound={sound} onSound={toggleSound} hud={hud} setHud={setHud}/>}
   </div>;

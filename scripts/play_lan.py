@@ -56,6 +56,7 @@ def open_panel(port, scheme):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=IPv4Address, help="Local private IPv4 address of the server")
+    parser.add_argument("--no-discovery", action="store_true", help="Do not announce the room on the LAN")
     parser.add_argument("--dedicated", action="store_true", help="Reserve this computer for room management")
     parser.add_argument("--open", action="store_true", help="Open the local host panel")
     parser.add_argument("--port", type=int)
@@ -104,6 +105,9 @@ def main():
         app = create_app("trusted-local", data / "submissions", data / "cup-data",
                          workspace_registry=data / "workspaces.json", lan_host=host,
                          dedicated_host=args.dedicated, frontend_dir=assets, room_code=code)
+        if not args.no_discovery and not tls and private(args.host):
+            from rmuc_arena.discovery import advertise
+            advertise(stack, app.state.drive.lobby, host, args.port)
         print(f"ARTINX-Soul LAN  {scheme}://{host}:{args.port}/  |  {data}", flush=True)
         if code:
             print(f"本次训练房间口令  {code}", flush=True)
