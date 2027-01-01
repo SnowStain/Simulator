@@ -220,7 +220,7 @@ test('the cockpit uses the active hardware, posture timers and inventory',()=>{
   assert.match(heavy,/能量单元<\/span><b>2 \/ 3<\/b>.*双臂/);
   assert.doesNotMatch(heavy,/装甲板自瞄|起跳线|姿态轮盘/);
   const sentry=render({role:'sentry',model_slot:2771,posture:'attack',posture_enhanced_time:[3,4,5]});
-  assert.match(sentry,/进攻 <b>12.0 s.*防御 <b>11.0 s.*移动 <b>10.0 s/);
+  assert.match(sentry,/进攻<b>12\.0 s<\/b>.*防御<b>11\.0 s<\/b>.*移动<b>10\.0 s<\/b>/);
   assert.match(sentry,/<kbd>按住 Y<\/kbd>姿态轮盘/);
   assert.doesNotMatch(sentry,/取矿|大跳|折叠云台/);
 });
