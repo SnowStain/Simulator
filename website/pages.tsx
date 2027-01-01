@@ -93,7 +93,7 @@ function Page(){return <html lang="zh-CN"><head>
   <meta name="theme-color" content="#0f091f"/><meta name="description" content={description}/>
   <meta property="og:title" content="ARTINX-Soul · 机器人对抗模拟器"/><meta property="og:description" content={description}/>
   <meta property="og:image" content={home+mediaFile('game0.png')}/><link rel="canonical" href={home}/>
-  <link rel="icon" href="favicon.svg"/><link rel="stylesheet" href="site.css?v=1.3.5"/><script defer src="site.js"/>
+  <link rel="icon" href="favicon.svg"/><link rel="stylesheet" href="site.css?v=1.4.0"/><script defer src="site.js"/>
 </head><body id="top">
   <Header/>
   <main>
@@ -145,7 +145,7 @@ function Page(){return <html lang="zh-CN"><head>
     <section id="download"><div className="wrap">
       <div className="eyebrow"><i/>DOWNLOAD</div>
       <div className="title-row"><h2>下载游戏</h2><a href={repo+'/releases'}>版本记录<ArrowUpRight size={16}/></a></div>
-      <p>V1.3.5 支持同时开放 10 间云房。直接选择房间，或自定义房间名、赛制和加入方式。开启邀请后，把系统生成的六位邀请码分享给队友。</p>
+      <p>V1.4.0 支持同时开放 10 间云房。直接选择房间，或自定义房间名、赛制和加入方式。开启邀请后，把系统生成的六位邀请码分享给队友。</p>
       <p>Windows 两种格式都包含完整游戏，支持单人训练、局域网和云房间。任选一个下载即可。</p><div className="downloads">{packages.map(([name,os,note,file,version,type],i)=>{
         const {size,hash,href}=assets[i];
         return <article key={file}>
