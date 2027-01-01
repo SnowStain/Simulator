@@ -3,6 +3,7 @@ import {useEffect,useMemo,useRef} from 'react';
 import * as THREE from 'three';
 import {lobScope} from './scope';
 import {sightSlope} from './lobSight';
+import {renderDriveFrame} from './driveMatrices';
 
 // Advance once before posing the selected robot. Hold the glass on axis
 // until the zoom has run down, including when R is tapped twice.
@@ -95,7 +96,7 @@ export function useSightRenderer(piloting:boolean) {
     return ()=>pass.dispose();
   },[gl,pass,piloting]);
   const optics=useRef({mix:0,at:0});
-  return (scene:THREE.Scene,camera:THREE.PerspectiveCamera,fov:number,enabled:boolean)=>{
+  return (scene:THREE.Scene,camera:THREE.PerspectiveCamera,fov:number,enabled:boolean,drive=false)=>{
     // The glass has to be square on the eye before the glass can magnify, so the optics run their own
     // 0.18 s ramp once the flip has landed, and fold out before the carrier leaves.
     const o = optics.current;
@@ -107,7 +108,8 @@ export function useSightRenderer(piloting:boolean) {
     lobScope.optic = o.mix;
     const mix = o.mix * o.mix * (3 - 2 * o.mix);
     gl.setRenderTarget(null);
-    gl.render(scene,camera);
+    if(drive)renderDriveFrame(gl,scene,camera);
+    else gl.render(scene,camera);
     if(mix>.002)pass.draw(gl,fov,mix);
   };
 }

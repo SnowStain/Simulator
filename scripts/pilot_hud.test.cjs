@@ -13,6 +13,7 @@ function load(file,globals={}){
   vm.runInNewContext(code,scope);
   return scope.exports;
 }
+imports['./leagueStep.json']={default:require('../frontend/src/leagueStep.json')};
 imports['./player/options']=load('player/options.ts');
 imports['./types']=load('types.ts');
 imports['./assemblyNotes']=load('assemblyNotes.ts');
@@ -101,6 +102,7 @@ test('2027 verdict follows the referee for control, damage, remaining HP and dra
 });
 imports['./fortressAlert']=load('fortressAlert.ts');
 imports['./radarIntel']=load('radarIntel.ts');
+imports['./leagueStep.json']={default:require('../frontend/src/leagueStep.json')};
 imports['./leagueField']=load('leagueField.ts');
 imports['./MiniMap']=load('MiniMap.tsx');
 imports['./pilotRune']=load('pilotRune.ts');
@@ -120,6 +122,8 @@ imports['./driverA.css']={};
 imports['../broadcast']=imports['./broadcast']={TeamCrest:({team})=>React.createElement('svg',{'data-crest':team})};
 imports['./options']=imports['./player/options'];
 imports['./player/PerformanceSettings']=load('player/PerformanceSettings.tsx');
+imports['../../../config/player_models_2027.json']={default:require('../config/player_models_2027.json')};
+imports['./player/lineupNames']=load('player/lineupNames.ts');
 imports['./DriveHud']=load('DriveHud.tsx');
 test('2733 pending fold identifies the wheel alignment phase',()=>{
   const pending=model_slot=>renderToStaticMarkup(React.createElement(imports['./DriveHud'].FoldStatus,

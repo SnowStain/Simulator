@@ -100,3 +100,59 @@ test('ORIGIN and NJUST use the same national pitch arms and guide meshes',async(
   }
  }
 },{timeout:60000})
+test('NJUST provincial pods steer independently through travel and reverse without flipping',async()=>{
+ const {bindProvincialDrive}=require('../frontend/src/allianceSuspension.ts')
+ const root=await load(skins.find(s=>s.id==='njust-provincial').asset)
+ const fold=bindFoldingOmni(root),drive=bindProvincialDrive(root)
+ const get=n=>root.getObjectByName(n)
+ const pods=[0,1,2,3].map(i=>{
+  const steer=get('ProvincialSteer'+i),wheel=get('Wheel_'+i)
+  assert.equal(steer.parent,get('Fork'+i))
+  assert.equal(get('NjustGuard'+i).parent,steer.parent)
+  assert.equal(wheel.parent.parent,steer)
+  return {steer,wheel,axis:()=>new T.Vector3(0,0,1).transformDirection(wheel.matrixWorld)}
+ })
+ const dt=1/60
+ function step(x,z,h,f,reset=false){
+  fold(f)
+  const prev=pods.map(p=>p.steer.rotation.y)
+  drive(x,z,h,dt,reset)
+  root.updateMatrixWorld(true)
+  pods.forEach(({steer},i)=>assert.ok(reset||Math.abs(steer.rotation.y-prev[i])<=5*dt+1e-8))
+ }
+ step(0,0,0,0,true)
+ step(.055,0,0,0)
+ for(const {wheel,axis} of pods){
+  assert.ok(axis().z>.99999)
+  assert.ok(Math.abs(wheel.rotation.z+1)<1e-6)
+ }
+ step(0,0,0,0)
+ for(const {wheel} of pods)assert.ok(Math.abs(wheel.rotation.z)<1e-6)
+ for(let j=1;j<=30;j++)step(0,j*.01,0,0)
+ for(const {axis} of pods)assert.ok(Math.abs(axis().x)>.99999)
+ step(0,0,0,0,true)
+ for(let j=1;j<=60;j++)step(0,0,j*.02,j/60)
+ for(const {wheel,axis} of pods){
+  const pos=wheel.getWorldPosition(new T.Vector3()).setY(0).normalize()
+  assert.ok(Math.abs(axis().dot(pos))>.99)
+  assert.ok(Math.abs(new T.Box3().setFromObject(wheel,true).min.y)<.0002)
+ }
+ step(0,0,0,0,true)
+ for(let j=1;j<=60;j++)step(0,0,0,j/60)
+ for(const {wheel,axis} of pods){
+  const pos=wheel.getWorldPosition(new T.Vector3()).setY(0).normalize()
+  assert.ok(Math.abs(axis().dot(pos))<.015)
+  assert.ok(Math.abs(wheel.rotation.z)>.5)
+ }
+ const stopped=pods.map(p=>p.steer.rotation.y)
+ step(0,0,0,1)
+ assert.deepEqual(pods.map(p=>p.steer.rotation.y),stopped)
+},{timeout:60000})
+test('only provincial NJUST exposes steering in the hangar',()=>{
+ const {clipsFor}=require('../frontend/src/player/showMotion.ts')
+ for(const variant of [catalog.models[2734],...skins]){
+  const clips=clipsFor({...catalog.models[2734],asset:variant.asset})
+  assert.equal(clips.some(c=>c.label==='舵轮转向'),variant.id==='njust-provincial')
+  assert.ok(clips.some(c=>c.label==='过洞收展'))
+ }
+})

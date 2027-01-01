@@ -10,10 +10,45 @@ pub(crate) fn balance_pilot(model: &V) -> bool {
     model == 305 || model == 2735
 }
 
+// Game-only SP25 observation adapter. The simulator already supplies world
+// velocity and yaw rate, so no image detector or pose estimation is required.
+#[derive(Default)]
+struct PlateTrack {
+    id:String,
+    time:f64,
+    motion:[f64;4],
+    last_yaw:Option<f64>,
+}
+impl PlateTrack {
+    fn update(&mut self,id:&str,time:f64,motion:[f64;4]){
+        let dt=time-self.time;
+        if self.id!=id || !(0.0..=0.100001).contains(&dt) {
+            *self=Self{id:id.into(),time,motion,last_yaw:None};
+        } else if dt>0. {
+            let gain=1.-(-dt/rmuc_sim::DT).exp();
+            for (v,m) in self.motion.iter_mut().zip(motion){*v+=gain*(m-*v);}
+            self.time=time;
+        }
+    }
+    fn predict(&self,p:[f64;3],center:[f64;3],flight:f64)->[f64;3] {
+        let [vx,vy,vz,omega]=self.motion;
+        let t=flight+0.050;
+        let (s,c)=(omega*t).sin_cos();
+        let dx=p[0]-center[0];let dy=p[1]-center[1];
+        [center[0]+vx*t+c*dx-s*dy,center[1]+vy*t+s*dx+c*dy,p[2]+vz*t]
+    }
+    fn ready(&mut self,d:f64,aim:f64,yaw:f64)->bool{
+        let tolerance=if d>2. {2_f64}else{3_f64}.to_radians();
+        self.last_yaw.replace(yaw).is_some_and(|prev|
+            wrap(prev-yaw).abs()<2.*tolerance && wrap(aim-prev).abs()<tolerance)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Pilot {
     held: Option<(V, Instant)>,
     assist: Option<(String,usize)>,
+    track: PlateTrack,
     jump: Option<V>,
     fire: bool,
     order: Option<(V, Instant)>,
@@ -91,16 +126,39 @@ impl Pilot {
             }
             if let Some((id, face)) = &self.assist {
                 if let Some(p) = engine.assist_plate(r["id"].as_str().unwrap(), id, *face) {
-                    let [x, y] = xy(r);
-                    let d = (p[0] - x).hypot(p[1] - y);
-                    let (yaw, pitch, _) = solve(r, p, speed);
-                    a["aim"] = json!(yaw);
-                    a["pitch"] = json!(pitch * if d > 10. { 0.8 } else { 1. });
+                    let [x,y]=xy(r);
+                    let d=(p[0]-x).hypot(p[1]-y);
+                    let target=engine.robots.iter().find(|t|t.id==*id);
+                    let center=target.map_or(p,|t|[t.x,t.y,t.z]);
+                    self.track.update(id,engine.time(),target.map_or([0.;4],|t|
+                        [t.vx,t.vy,t.vz,t.angular_velocity[2]]));
+                    // Iterate with the game's drag, barrel offset and inherited velocity.
+                    let mut flight=d/speed;
+                    let mut result=None;
+                    for _ in 0..4 {
+                        let point=self.track.predict(p,center,flight);
+                        let (yaw,pitch,ok,next)=super::weapon::timed_solution(r,point,speed);
+                        if !ok {result=None;break;}
+                        result=Some((yaw,pitch));
+                        if (next-flight).abs()<0.001 {break;}
+                        flight=next;
+                    }
+                    if let Some((yaw,pitch))=result {
+                        a["aim"]=json!(yaw);
+                        a["pitch"]=json!(pitch);
+                        if !self.track.ready(d,n(&r["aim"]),yaw){a["fire"]=json!(false);}
+                    }else{
+                        self.track.last_yaw=None;
+                        a["fire"]=json!(false);
+                    }
                 } else {
                     // A held packet cannot reacquire after the plate disappeared.
-                    self.assist = None;
+                    self.assist=None;
+                    self.track=PlateTrack::default();
+                    a["fire"]=json!(false);
+                    if let Some((held,_))=&mut self.held {held["fire"]=json!(false);}
                 }
-            }
+            }else{self.track=PlateTrack::default();}
             if let Some(p) = a.as_object_mut().unwrap().remove("aim_point") {
                 if let Ok(point) = serde_json::from_value::<[f64; 3]>(p) {
                     let (yaw, pitch, ok) = solve(r, point, speed);
@@ -130,6 +188,7 @@ impl Pilot {
                 }
             }
         } else {
+            self.track=PlateTrack::default();
             self.jump = None;
             self.fire = false;
         }
@@ -206,7 +265,7 @@ fn tdt_detector_edges_follow_the_rotated_head() {
     let eye_y=8.-0.040+0.176+0.155;
     let eye_z=3.+0.078+0.056+0.052+0.076+0.1-0.029;
     let [x,y,z]=e.robots[1].armor_hit_centers_m.unwrap()[3];
-    for (h,v,inside) in [(29.99_f64,29.99_f64,true),(-30.01,0.,false),(0.,30.01,false),(0.,-30.01,false)] {
+    for (h,v,inside) in [(29.99_f64,29.99_f64,false),(29.99,0.,true),(-30.01,0.,false),(0.,30.01,false),(0.,-30.01,false)] {
         e.robots[1].x=6.+2.*h.to_radians().tan()-x;
         e.robots[1].y=eye_y+2.-y;
         e.robots[1].z=eye_z+2.*v.to_radians().tan()-z;
@@ -237,4 +296,18 @@ fn dual_trigger_never_deploys_and_heat_guard_respects_stand_toggle() {
         assert_eq!(a["fire"], fired);
         assert_eq!(a["track_launcher"] == true, stand);
     }
+}
+
+#[test]
+fn plate_track_leads_and_requires_a_stable_trigger_window(){
+    let mut t=PlateTrack::default();
+    t.update("a",0.,[0.,2.,0.,0.]);
+    let p=t.predict([4.8,0.,0.3],[5.,0.,0.],0.2);
+    assert!((p[1]-0.5).abs()<1e-9);
+    assert!(!t.ready(5.,0.,0.1));
+    assert!(!t.ready(5.,0.,0.1));
+    assert!(t.ready(5.,0.1,0.1));
+    t.update("b",0.05,[0.;4]);
+    assert!(!t.ready(5.,0.,0.));
+    assert_eq!(t.predict(p,p,0.2),p);
 }

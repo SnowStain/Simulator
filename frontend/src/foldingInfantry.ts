@@ -8,23 +8,33 @@ export type WheelGround={court:Court;position:Vector3;rotation:Quaternion;old:Ro
 
 // Chassis position is cubic between packets, leg lengths are linear. Resolve
 // the small difference in the leg linkage, without moving the hull or camera.
-// Sample the bottom arc of the 55 mm tyre at both tread shoulders.
+// 3.0 tyre profile, from the axial section of the supplied solid.
 const tread=[-60,-30,0,30,60].map(degrees=>{
   const a=degrees*Math.PI/180;
-  return [.055*Math.sin(a),.055*Math.cos(a)];
+  return [Math.sin(a),Math.cos(a)];
 });
+const shoulders=[-.0125,-.00422,.00422,.0125];
 function treadRise(ground:WheelGround,hub:Vector3,side:number,sample:Vector3){
   const {court,rotation,position,old,now}=ground;
   const up=1-2*(rotation.x**2+rotation.z**2);
   if(up<.8||now.self_righting)return 0;
   let rise=-Infinity;
-  for(const [dx,depth] of tread)for(const dz of [-.01365,.01365]){
-    sample.set(hub.x+dx,hub.y-depth,hub.z+dz).applyQuaternion(rotation).add(position);
-    const surface=terrainHeight(court,sample.x+court.width/2,sample.z+court.height/2);
-    const d=surface-sample.y;
-    // An uncompressed first snapshot can put the axle below the chassis
-    // ground datum. Still reject risers above both the axle and that datum.
-    if(d<=depth||surface<=position.y)rise=Math.max(rise,d);
+  // Include the vertical support of the rotated tyre. At a lip the
+  // lowest point moves between the fixed samples as the deck pitches.
+  const forwardY=2*(rotation.x*rotation.y+rotation.z*rotation.w);
+  const plane=Math.hypot(forwardY,up);
+  for(let i=0;i<=tread.length;i++){
+    const sn=i<tread.length?tread[i][0]:-forwardY/plane;
+    const cs=i<tread.length?tread[i][1]:up/plane;
+    for(const dz of shoulders){
+      const radius=Math.abs(dz)>.01?.058:.061,dx=radius*sn,depth=radius*cs;
+      sample.set(hub.x+dx,hub.y-depth,hub.z+dz).applyQuaternion(rotation).add(position);
+      const surface=terrainHeight(court,sample.x+court.width/2,sample.z+court.height/2);
+      const d=surface-sample.y;
+      // An uncompressed first snapshot can put the axle below the chassis
+      // ground datum. Still reject risers above both the axle and that datum.
+      if(d<=depth||surface<=position.y)rise=Math.max(rise,d);
+    }
   }
   // Never pull an airborne or tucked wheel down onto the next tread.
   const planted=(old.wheel_loads_n?.[side]??0)>0&&(now.wheel_loads_n?.[side]??0)>0;
@@ -60,8 +70,6 @@ export function bindFoldingInfantry(asset:Object3D){
   const data=cad?.userData.originLeg;
   const rig=cad?legRig(asset,data):null;
   const wheels=cad?[joint('Wheel_0'),joint('Wheel_1')]:[],lengths=[0,0];
-  // ORIGIN's exported wheel radius is 53 mm. Preserve the axial width.
-  for(const wheel of wheels)wheel.scale.set(55/53,55/53,1);
   const angles=[0,0],hub=new Vector3(),sample=new Vector3();
   return (progress:number,legs?:number[],hip=0,fine?:number,dead=false,ground?:WheelGround)=>{
     const t=Math.max(0,Math.min(1,progress)),u=t*count,i=Math.min(count-1,Math.floor(u)),f=u-i;
@@ -113,7 +121,7 @@ export function bindFoldingInfantry(asset:Object3D){
         // offset from the stopped deck track, even when fully folded.
         let reach=dead&&legs?legs[side]/cad.scale.x:span+shift*(1-t);
         angles[side]=swing+hip*(dead?1:1-t);
-        if(dead&&ground&&(ground.old.alive||ground.old.powered===true)&&ground.old.legs&&t>0){
+        if(dead&&ground&&(ground.old.powered??ground.old.alive)&&ground.old.legs&&t>0){
           // Blend the last displayed axle, not its standing suspension reading.
           const previous=ground.old.legs[side];
           const shown=span*cad.scale.x+(previous-rest)*(1-t);

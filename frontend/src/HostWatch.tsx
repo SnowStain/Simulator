@@ -1,9 +1,10 @@
+import {HomeButton} from './player/MenuBar';
 import {useCallback,useEffect,useRef,useState,type CSSProperties} from 'react';
 import {CourtScene} from './CourtScene';
 import {WatchScore,BroadcastDirector} from './broadcast';
 import {applySkins} from './customModels';
 import {liveSnapshotFeed,subscribeSnapshots,type PaceMark} from './liveSnapshot';
-import {applyPlayerModels,roleTitle,teamTitle} from './player/formation';
+import {applyPlayerModels,watchTarget} from './player/formation';
 import {PLAYER_TEAM_NAMES,isLeague,formatControl,type CameraMode,type Frame,type RenderFeed} from './types';
 import {views,WatchControls} from './WatchControls';
 import {touch} from './mobile/device';
@@ -96,15 +97,15 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
     setPortrait(undefined);
     if(touch||!fpv?.model_asset||air)return;
     let active=true;
-    void robotImage(fpv.model_asset,fpv.team,'card',fpv.slot).then(src=>{if(active)setPortrait(src);}).catch(noop);
+    void robotImage(fpv.model_asset,fpv.team,'card',fpv.slot,frame?.armor_style==='matrix').then(src=>{if(active)setPortrait(src);}).catch(noop);
     return ()=>{active=false;};
-  },[fpv?.id,fpv?.model_asset,air]);
+  },[fpv?.id,fpv?.model_asset,air,frame?.armor_style]);
   useEffect(()=>{gimbal.current.team=fpv?.team;},[fpv?.team]);
   const stage=feed.current.prematch;
   return <section ref={section} className={'watch'+(remote?' watch-remote':'')}>
     <nav aria-label="观战视角">{views.map(([id,title])=><button key={id} aria-pressed={mode===id} onClick={()=>setMode(id)}>{title}</button>)}
       <select aria-label="观战目标" value={selected} onChange={e=>{setFocus(e.target.value);setMode("fpv");e.currentTarget.blur();}}>
-        {frame?.robots.map(r=><option key={r.id} value={r.id}>{teamTitle(r.team)} {r.slot} 号{roleTitle(r)}</option>)}
+        {frame?.robots.map(r=><option key={r.id} value={r.id}>{watchTarget(r)}</option>)}
       </select>
       {air&&fpv.model_slot!==2764&&<select aria-label="机库云台" value={side} onChange={e=>{
         const next=Number(e.target.value);gimbal.current.side=next;setSide(next);e.currentTarget.blur();
@@ -117,12 +118,12 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
       </div>}
       {touch&&frame&&!stage&&<Hold label="战况" code="Tab"/>}
       {document.fullscreenEnabled&&<button onClick={()=>void (full?document.exitFullscreen():section.current!.requestFullscreen()).catch(noop)}>{full?'退出全屏':'全屏'}</button>}
-      {onHome&&<button onClick={onHome}>回到主页</button>}
+      {onHome&&<HomeButton onHome={onHome}/>}
       {onExit&&<button className="watch-exit" onClick={onExit}>返回房间</button>}
     </nav>
     <div ref={viewport} className={'viewport'+(fpv?' pilot-active pilot-team-'+fpv.team+(air?' operator-air':' operator-ground')+(!fpv.alive&&!air?' pilot-dead':''):'')} id="viewport"
       style={{'--operator-scale':scale,'--instrument-scale':scale,'--hud-zoom':scale} as CSSProperties}>
-      {frame&&<CourtScene frame={post.shot?.frame??frame} feed={post.shot?.feed??feed} shot={post.camera} mode={post.phase?'orbit':mode} selected={post.phase?'':selected} pilot={fpv?.id}
+      {frame&&<CourtScene matchId={match} frame={post.shot?.frame??frame} feed={post.shot?.feed??feed} shot={post.camera} mode={post.phase?'orbit':mode} selected={post.phase?'':selected} pilot={fpv?.id}
         onSelect={mode==='ghost'||fpv?noop:setFocus} onCanvas={mount} onRender={noop} onReady={onReady}/>}
       {post.overlay}
       {frame&&!stage&&!post.phase&&<WatchScore frame={frame} director={director} fpvId={fpv?.id}/>}

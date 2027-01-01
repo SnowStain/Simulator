@@ -4,6 +4,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 
+const matrix=process.argv.includes("--matrix");
 const hardware=JSON.parse(readFileSync('player/catalog.json','utf8'))['drive/models'];
 const server=await createServer({configFile:false,root:'frontend',server:{host:'127.0.0.1',port:0,hmr:false,open:false}});
 let browser;
@@ -13,7 +14,7 @@ try{
   const page=await browser.newPage();
   await page.route('**/portraits.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Portraits</title>'}));
   await page.goto(server.resolvedUrls.local[0]+'portraits.html');
-  const {index,webp,cards}=await page.evaluate(async hardware=>{
+  const {index,webp,cards}=await page.evaluate(async ({hardware,matrix})=>{
     const {playerHardware,modelsFor,sides}=await import('/src/player/formation.ts');
     const {renderPortrait}=await import('/src/thumbnails.ts');
     const catalog=playerHardware(hardware),season=catalog.default_season;
@@ -32,7 +33,7 @@ try{
     const pixels=tile.getContext('2d',{willReadFrequently:true});
     for(const {team,asset,slot} of poses){
       const image=new Image();
-      image.src=await renderPortrait(asset,team,'card',slot);
+      image.src=await renderPortrait(asset,team,'card',slot,matrix);
       cards.push(image.src.split(',')[1]);
       await image.decode();
       const {width,height}=image;
@@ -49,16 +50,19 @@ try{
       keys.push([team,slot,asset].join('|'));
     }
     return {index:{columns,rows,keys},cards,webp:canvas.toDataURL('image/webp',.92).split(',')[1]};
-  },hardware);
-  if(process.argv.includes('--cards-only')){
+  },{hardware,matrix});
+  if(matrix||process.argv.includes('--cards-only')){
     const atlas=JSON.parse(readFileSync('frontend/src/player/lineupArt.json','utf8'));
     if(JSON.stringify(atlas)!==JSON.stringify(index))throw Error('Roster changed. Regenerate the full lineup.');
+    if(matrix)writeFileSync('frontend/src/player/lineupMatrix.webp',Buffer.from(webp,'base64'));
   }else{
     writeFileSync('frontend/src/player/lineupArt.webp',Buffer.from(webp,'base64'));
     writeFileSync('frontend/src/player/lineupArt.json',JSON.stringify(index,null,2)+'\n');
   }
-  mkdirSync('frontend/src/player/cards',{recursive:true});
-  cards.forEach((png,i)=>writeFileSync('frontend/src/player/cards/'+i+'.png',Buffer.from(png,'base64')));
+  if(!matrix){
+    mkdirSync('frontend/src/player/cards',{recursive:true});
+    cards.forEach((png,i)=>writeFileSync('frontend/src/player/cards/'+i+'.png',Buffer.from(png,'base64')));
+  }
   console.log(index.keys.length,'lineup portraits');
 }finally{
   await browser?.close();

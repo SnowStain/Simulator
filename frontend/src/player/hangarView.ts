@@ -18,6 +18,7 @@ export function createStage(air:boolean,clips:Clip[]=[]){
     pick:undefined as ReturnType<typeof partPicker>|undefined,
     hover:undefined as Handle|undefined,
     inspect:()=>{},
+    control:(_source:string,_label?:string)=>{},
     swap:undefined as ReturnType<typeof bindHeadSwap>|undefined,
     pulse:0,coverOff:false,
     detail:undefined as {node:Object3D;point:Vector3}|undefined,

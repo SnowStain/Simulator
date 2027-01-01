@@ -1,3 +1,4 @@
+import {robotTeam} from './player/lineupNames';
 import {formatControl,frameSeason,type Drone,type Robot,type Frame,type Metadata,type MatchEvent} from './types';
 import {soundBuffer,type InterfaceCue} from './interactionSound';
 import {strategyDisplayName} from './strategyIdentity';
@@ -936,7 +937,7 @@ export class BroadcastRecorder {
     c.fillStyle='#08111aee';c.fillRect(-320,-98,640,196);c.strokeStyle=color;c.lineWidth=2;c.beginPath();c.moveTo(-320,-98);c.lineTo(320,-98);c.moveTo(-320,98);c.lineTo(320,98);c.stroke();
     c.shadowColor=color;c.shadowBlur=24;c.fillStyle=color;c.textAlign='center';c.textBaseline='middle';c.font='800 22px sans-serif';c.fillText(cue.subtitle,0,-62);
     c.fillStyle='#fff';c.font='italic 900 76px sans-serif';c.fillText(cue.title,0,-5);c.shadowBlur=0;c.fillStyle='#cbd8e5';c.font='22px sans-serif';
-    c.fillText(h.cue==='aced'?`${h.team==='red'?'蓝':'红'}方地面机器人全部阵亡`:`${h.team==='red'?'红':'蓝'}方 ${r?.slot??'?'}号 · ${r?.design_name||r?.role||''}`,0,62);
+    c.fillText(h.cue==='aced'?`${h.team==='red'?'蓝':'红'}方地面机器人全部阵亡`:`${h.team==='red'?'红':'蓝'}方 ${r?.slot??'?'}号 · ${r?robotTeam(r)||r.role:''}`,0,62);
     c.fillStyle=color;c.fillRect(-320,98,640*Math.max(0,1-h.age/h.life),3);
     if(h.age<850){c.globalAlpha*=1-h.age/850;for(let i=0;i<12;i++){const angle=i*Math.PI/6,distance=100+h.age*.2;c.save();c.rotate(angle);c.fillRect(-2,-distance,4,16);c.restore();}}
     c.restore();

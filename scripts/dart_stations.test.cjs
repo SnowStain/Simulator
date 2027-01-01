@@ -13,7 +13,7 @@ const dartScene=loadModule('dartScene.ts',{'./teamMaterials':team});
 const {updateDartFlights,isGuidedDart,dartFeeds}=dartScene;
 const utils='three/examples/jsm/utils/BufferGeometryUtils.js';
 const guided=loadModule('guidedDart.ts',{[utils]:require(utils)});
-const {BASE_STICKER,DETECTOR_STICKER,installBaseStickers}=loadModule('baseStickers.ts',{});
+const {BASE_STICKER,DETECTOR_STICKER,installBaseStickers,installBaseFinish}=loadModule('baseStickers.ts',{});
 const {withSidePlates}=loadModule('sidePlate.ts',{'./sidePlate.json':{default:require('../frontend/src/sidePlate.json')}});
 const {DartCamera}=loadModule('dartCamera.ts',{});
 const {BASE_RECEIVER,restoreBaseCrown,bindDartDetector}=loadModule('baseCrown.ts',{'./teamMaterials':team});
@@ -370,6 +370,38 @@ test('the box tracks the opposing armour and sensor pair independently of the gr
   carriage.position.z=0;base.position.set(5,5,0);assert.equal(draw(),null);
 });
 
+test('both base finishes follow local covers and receiver without touching lamps or loader materials',async()=>{
+  const [source,field]=await Promise.all([load(BASE_RECEIVER),load('/assets/map-rmuc2027-terrain.glb')]);
+  const grain={value:new THREE.Texture()};
+  for(const side of ['red','blue']){
+    const template=field.getObjectByName('StepBase_'+side);
+    const skin=team.cloneForTeam(template,side);
+    restoreBaseCrown(new THREE.Group(),skin,source,side);
+    const before=new Map();
+    skin.traverse(o=>{if(o.isMesh)before.set(o.material,o.material.onBeforeCompile);});
+    const reset=installBaseFinish(skin,grain);
+    let count=0;
+    skin.traverse(o=>{
+      if(!o.isMesh)return;
+      const m=o.material;
+      if(!['Step27_Mechanism','ReceiverMetal'].includes(m.name)){
+        assert.equal(m.onBeforeCompile,before.get(m));return;
+      }
+      count++;
+      const s={...THREE.ShaderLib.standard,uniforms:{}};
+      m.onBeforeCompile(s);
+      assert.equal(s.uniforms.uBaseGrain,grain);
+      assert.equal(s.vertexShader.split('vBasePosition=position;').length,2);
+      assert.ok(s.fragmentShader.includes('texture2D(uBaseGrain'));
+    });
+    assert.equal(count,7);
+    assert.equal(template.getObjectByName('BaseHousing_'+side).material.onBeforeCompile,THREE.Material.prototype.onBeforeCompile);
+    reset();
+    for(const [material,fn] of before)assert.equal(material.onBeforeCompile,fn);
+  }
+  grain.value.dispose();
+});
+
 test('only the detector carriage follows the incoming dart offset in field coordinates',async()=>{
   const [source,field]=await Promise.all([load(BASE_RECEIVER),load('/assets/map-rmuc2027-terrain.glb')]);
   const frame=(red,blue)=>({darts:{red:{offset:red},blue:{offset:blue}}});
@@ -433,6 +465,26 @@ test('each base has six fixed small stickers, plus the moving four-hole detector
     lower.visible=false;
     const visible=[];asset.traverseVisible(n=>{if(n.isInstancedMesh)visible.push(n);});
     assert.deepEqual(visible,[top]);
+    lower.name='StepLowerArmour';
+    const mask={value:1<<4};
+    const release=require('../frontend/src/matrixArmor.ts').mountBaseMatrix(asset,mask);
+    assert.equal(detector.visible,true);
+    assert.ok(!bottom.visible&&!top.parent.visible);
+    for(let i=0;i<6;i++){
+      const plate=asset.getObjectByName('MatrixArmor'+i);
+      assert.equal(plate.parent,i<3?lower:top.parent.parent);
+      assert.equal(plate.userData.stepSolidId,4846161);
+      const pos=new THREE.Vector3().setFromMatrixPosition(plate.matrix);
+      assert.ok(pos.x*Math.cos(i*2*Math.PI/3)+pos.z*Math.sin(i*2*Math.PI/3)>.13);
+      if(i<3){
+        plate.updateMatrixWorld();
+        assert.ok(Math.abs(new THREE.Box3().setFromObject(plate,true).min.y-(i===0?.281109:.278))<1e-6);
+      }else assert.ok(Math.abs(pos.y-.88390245)<1e-6);
+      plate.onBeforeRender();
+      assert.equal(plate.material.emissiveIntensity===0,i===4);
+    }
+    release();
+    assert.ok(bottom.visible&&top.visible&&top.parent.visible&&detector.visible);
     dispose();
     assert.ok(!top.parent&&!bottom.parent&&!detector.parent);
   }

@@ -535,7 +535,9 @@ impl PhysicsWorld {
             let desired_rates = vector![error.x * 24., error.y * 24., (turn * 4.).clamp(-3., 3.)];
             let torque = (desired_rates - rates).component_mul(&moments(mass, radius)) * 54.;
             let limit = max_force * radius * 0.26;
-            let collective = (force.z / up.z.max(tilt.cos())).min(max_force) * (up.z * 2.).clamp(0., 1.);
+            // Zero collective also removes all differential roll/pitch authority
+            // in mix_rotors. Keep thrust available to right a tumbling aircraft.
+            let collective = (force.z / up.z.max(tilt.cos())).min(max_force) * (up.z * 2.).clamp(0.25, 1.);
             dr.motor_thrust += (collective - dr.motor_thrust) * (1. - (-PHYSICS_DT / MOTOR_TAU).exp());
             let blade = n(design,"rotor_radius_m");
 

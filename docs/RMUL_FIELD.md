@@ -2,7 +2,13 @@
 
 [高校联盟赛规则资料页](https://bbs.robomaster.com/wiki/20204847/1969150)中的《RoboMaster 2027 机甲大师高校联盟赛比赛规则手册》V1.0.0，第 3.2 节，第 21–28 页。页码按手册印刷页编号。高校赛务的[场地图纸公告](https://bbs.robomaster.com/article/1970956)说明，模型与手册或现场有出入时，以手册和现场为准。
 
-测量用 [RMUL2027_3V3_V1.0.0.stp](https://hz-rm-bbs-web-prod.oss-cn-hangzhou.aliyuncs.com/12d6225c83984f00a0cc27628ecea74b1791994867597/RMUL2027_3V3_V1.0.0.stp)，1,989,786 字节，MD5 为 `d00a4553faea81c49ba1598a75eccec0`，与公告附件一致。公告作者为 RoboMaster 高校赛务，标注 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。项目没有打包原始 STEP、手册插图或外部游戏美术。赛场几何由量测数据构造，地胶、标线、交叉剑、工具和边板图案均在项目内绘制。
+测量和渲染使用 [RMUL2027_3V3_V1.0.0.stp](https://hz-rm-bbs-web-prod.oss-cn-hangzhou.aliyuncs.com/12d6225c83984f00a0cc27628ecea74b1791994867597/RMUL2027_3V3_V1.0.0.stp)，1,989,786 字节，MD5 为 `d00a4553faea81c49ba1598a75eccec0`，与公告附件一致。原图由 RoboMaster 高校赛务发布，采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。由该图转制的 [彩色网格](../frontend/src/leagueStep.json)及[遮蔽图集](../frontend/src/leagueBake.bin)沿用相同许可，改动见下文。项目没有打包原始 STEP、手册插图或比赛视频。
+
+## 场地转制和光照
+
+1. 在项目根目录运行 `bun scripts/bake_league_step.cjs RMUL2027_3V3_V1.0.0.stp`，最后一项填原图路径。[转制脚本](../scripts/bake_league_step.cjs)校验文件摘要，读取外表面、孔环和面色，三角化并逐面核对面积。省去围板内部空腔，顶面用 #44674 封盖。工作台按手册取高 400 mm，补给区、中央区、高地的印刷面分别与 3、10、201.2 mm 台面齐平。八种原图面色随顶点一同加载，保留交叉剑和工具轮廓，地胶颗粒和占领状态另行着色。
+2. 运行 `bun scripts/bake_field.ts --rmul`。场地分成顶面和侧面两批，按每米 80 个采样点、每点 72 条半球射线、0.68 m 遮蔽半径烘焙。板顶、板底和隧道地面分别展开。几何、法线、三角索引或变换变化后应重烘，加载时校验不符就回退到高度图。省略 `--rmul` 会生成 RMUC 的图集。
+3. [场地光照](../frontend/src/courtLighting.tsx)把主光阴影范围收至 16 × 13 m，保留各画质档的阴影贴图尺寸和更新频率。中、高特效对地胶、金属板、工作台和围板分别计算柔和高光。大屏仅采样低分辨率的平均色，地面与金属板上不应读到比分。复用本局大屏纹理，未为倒影重绘场馆。低特效保留烘焙遮蔽和车底接触阴影。
 
 ## 坐标和实体
 
@@ -31,14 +37,17 @@
 
 | 视频与时刻 | 可见信息和游戏采用范围 |
 | --- | --- |
-| 华南站第 30 场 [00:19](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=19)、[01:19](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=79)、[02:37](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=157)、[08:26](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=506) | 全景中能辨认出浅色场馆地面、黑色围网、暖色墙板、左侧红色座椅、正面大屏和两侧音箱。车载画面可见地胶质感、台面边缘和桁架。联盟赛使用独立的[华南站场馆](../frontend/src/leagueVenue.tsx)。自由视角移至场外后隐藏镜头与赛场之间的近侧网片。 |
-| 重庆站第 44 场 [00:20](https://www.bilibili.com/video/BV18jXjBcEXh/?t=20)、[06:51](https://www.bilibili.com/video/BV18jXjBcEXh/?t=411)、[07:51](https://www.bilibili.com/video/BV18jXjBcEXh/?t=471) | 从场边及机载低角度比对高地侧边、浅灰地面、轮下阴影和深色围板。只复核明暗关系，围墙、隧道和高地按 2027 版本绘制。 |
-| 东北站第 22 场 [00:20](https://www.bilibili.com/video/BV1aPXGBXE22/?t=20)、[01:15](https://www.bilibili.com/video/BV1aPXGBXE22/?t=75)、[03:54](https://www.bilibili.com/video/BV1aPXGBXE22/?t=234) | 实战时两端为大数字，中间为时钟，队徽靠近时钟，双方长条随局势缩短。03:54 处在局间，比分移到底部。游戏只采用实战位置关系。 |
-| 华北站第 10 场 [00:18](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=18)、[01:11](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=71)、[03:38](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=218) | 复核实战长条、居中时间与下方分队的三台车。03:38 是局间统计。游戏[顶部战况](../frontend/src/LeagueHud.tsx)使用 2027 剩余控制度、三处独立归属、争夺及双方各五格进度。驾驶只展示己方金币。 |
+| 华南站第 30 场 [00:19](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=19)、[01:19](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=79)、[02:37](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=157)、[08:26](https://www.bilibili.com/video/BV1yuAPzCEAZ/?t=506) | 全景中能辨认出浅色场馆地面、黑色围网、暖色墙板、左侧红色座椅、正面大屏和两侧音箱。车载画面可见地胶质感、台面边缘和桁架。自由视角移至场外后隐藏镜头与赛场之间的近侧网片。 |
+| 重庆站第 44 场 [00:20](https://www.bilibili.com/video/BV18jXjBcEXh/?t=20)、[03:34](https://www.bilibili.com/video/BV18jXjBcEXh/?t=214)、[06:51](https://www.bilibili.com/video/BV18jXjBcEXh/?t=411)、[07:51](https://www.bilibili.com/video/BV18jXjBcEXh/?t=471) | 从场边及机载低角度比对高地侧边、浅灰地面、轮下阴影和深色围板。03:34 可见上层蓝色观众席、后方舞台和中间留通道的两块操作间黑板。 |
+| 东北站第 22 场 [00:20](https://www.bilibili.com/video/BV1aPXGBXE22/?t=20)、[01:15](https://www.bilibili.com/video/BV1aPXGBXE22/?t=75)、[03:54](https://www.bilibili.com/video/BV1aPXGBXE22/?t=234) | 00:20 可见远侧围网后并排的红蓝操作间和场外红地毯。实战时两端为大数字，中间为时钟，队徽靠近时钟，双方长条随局势缩短。03:54 处在局间，比分移到底部。游戏采用实战位置关系，场外地面统一参考华南站。 |
+| 华北站第 10 场 [00:18](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=18)、[01:11](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=71)、[03:38](https://www.bilibili.com/video/BV1HN9MB8ERM/?t=218) | 红白墙板、分色高看台和前排场务席按全景布置。复核实战长条、居中时间与下方分队的三台车。03:38 是局间统计。游戏[顶部战况](../frontend/src/LeagueHud.tsx)使用 2027 剩余控制度、三处独立归属、争夺及双方各五格进度。驾驶只展示己方金币。 |
+
+[场馆](../frontend/src/leagueHall.ts)按对局编号选择四套看台、墙板和场务布置，场馆内统一显示「XX站」。四套场景共用华南站的浅米灰场外地面和低反光浅灰地胶，保留 2027 图纸的颜色分区。[大屏](../frontend/src/leagueVenue.tsx)位于中轴，随比赛时钟和控制度刷新透视战况图、六车位置和血条。战况图由本局数据绘制。重庆站和东北站的操作间沿远侧围网左右排开，华南站和华北站按游戏布局分居两条短边。各有三席，前板、侧板和顶板遮挡视线，外侧留入口。看台、裁判席、导播台、摄像位和观众合批绘制，场外地面阴影和反射色写入顶点，镜头外的两侧看台可单独跳过。
 
 ## 可复核测试
 
 - `bun test scripts/rmul_field.test.cjs scripts/jump_approach.test.cjs scripts/pilot_hud.test.cjs` 检查场地卡区、布车范围、三维射线、跳跃线、仪表与旧地图。
+- `bun test scripts/league_venue.test.cjs scripts/field_bake.test.cjs scripts/court_lighting.test.cjs` 检查四种场馆、操作间遮挡、场地烘焙校验及光照分档。
 - `cargo test --manifest-path simulation/Cargo.toml -j 2 rmul_field_solids_and_clearances` 检查两侧工作台、隧道顶板上下、台阶、挡墙、围墙、中央的实际 Rapier 射线。
 - `node scripts/test_rmul_match.cjs` 使用 release 仿真程序跑完一场六车对抗，检查开火、占区、复活、安装和胜负。
 - `node scripts/test_rmul_player.cjs` 使用相同版本的桌面程序与 release 仿真程序，检查准备、技术暂停、倒计时、人工操作、两人局域网房间、回放及返回原模式。

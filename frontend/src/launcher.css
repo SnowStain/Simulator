@@ -127,9 +127,9 @@
 .bay-dossier dd{margin:8px 0 0;font:700 clamp(18px,1.8vw,38px) var(--mono)}
 .bay-dossier small{color:var(--soft);font-size:.6em}
 .bay-rotator{position:absolute;bottom:8.3vh;left:68.5%;width:min(41vw,880px);transform:translateX(-50%);display:grid;align-items:center;grid-template-columns:auto 1fr auto;text-align:center;column-gap:2vw}
-.bay-unit{min-width:0;text-shadow:0 2px 10px #100823;animation:soul-enter .33s ease-out}
+.bay-unit{min-width:0;container-type:inline-size;text-shadow:0 2px 10px #100823;animation:soul-enter .33s ease-out}
 .bay-rotator:before{content:"";position:absolute;inset:-40% -20%;background:radial-gradient(ellipse,#0b061cc7,transparent 69%);z-index:-1;pointer-events:none}
-.bay-unit strong{font:italic 900 clamp(21px,1.8vw,38px)/1.25 var(--display);letter-spacing:.04em;display:block;margin-top:4px;white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
+.bay-unit strong{font:italic 900 min(clamp(21px,1.8vw,38px),7.5cqw)/1.25 var(--display);letter-spacing:.04em;display:block;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bay-unit small{font:600 clamp(12px,.94vw,18px) var(--mono);letter-spacing:.16em;color:var(--soft)}
 .bay-rotator>button{border:1px solid #d7c0ff55;background:#2a1c4966;padding:8px}
 .bay-pages{display:flex;justify-content:center;grid-column:1/-1;gap:5px}
@@ -160,41 +160,51 @@
 .bay-dialog button{border-radius:0}
 .bay-dialog .bay-action{height:48px;justify-content:center;font-size:17px;font-weight:700}
 .bay-dialog p{color:var(--soft);font-size:14px;line-height:1.65}
-.competition-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(8px,2vw,16px)}
-.bay-dialog:has(.competition-options){width:min(94vw,820px)}
+/* Keep the broadcast score and playing field in the frame at all menu scales. */
+.bay-dialog:has(.competition-options){width:min(94vw,calc(1140px * var(--menu-scale,1)),calc(250dvh - 200px))}
+.competition-options{
+  --inset:clamp(14px,1.65vw,22px);
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(10px,1.5vw,18px)
+}
 .bay-dialog .competition-options button{
-  position:relative;isolation:isolate;overflow:hidden;
-  display:grid;justify-content:stretch;text-align:left;padding:clamp(14px,3vw,24px);
-  gap:clamp(10px,1.6vh,18px);background:linear-gradient(122deg,#41277866,transparent),var(--panel);
-  border:1px solid #9675dc91;color:var(--glow);font-size:clamp(14px,1.2vw,18px);
+  display:grid;grid-template-columns:minmax(0,1fr);align-content:start;
+  min-width:0;padding:0;text-align:left;overflow:hidden;
+  background:var(--menu-surface);border:1px solid var(--menu-border);color:var(--glow);
 }
 .bay-dialog .competition-options button:enabled:is(:hover,:focus-visible){
-  background-color:var(--iris);border-color:var(--signal);box-shadow:inset 3px 0 var(--signal);
+  background:linear-gradient(118deg,#5635ac,#221345);border-color:var(--signal);outline-offset:2px;
 }
-.competition-driver{display:grid;justify-items:center;gap:12px;min-width:0}
-.competition-driver small{width:100%;font-size:14px;border-top:1px solid var(--edge);padding-top:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.competition-driver i{display:block;aspect-ratio:8/5;height:clamp(90px,18vh,185px);max-width:100%;filter:brightness(1.32) drop-shadow(0 10px 6px #08051188)}
-.competition-driver:before{
-  content:"";position:absolute;inset:0;z-index:-1;
-  background:radial-gradient(ellipse 72% 45% at 50% 65%,#8654ffb0,transparent),
-    repeating-linear-gradient(120deg,transparent 0 26px,#e3dbfc09 26px 27px)
+.competition-label{display:flex;align-items:center;gap:var(--inset);padding:var(--inset);color:white}
+.competition-label strong{font:italic 900 clamp(34px,min(5vw,7.4vh),64px)/1 var(--display);letter-spacing:.02em}
+.competition-label>span{display:grid;gap:.22em;font:700 clamp(14px,1.24vw,19px)/1.2 var(--display)}
+.competition-label b{font:700 .85em/1 var(--mono);letter-spacing:.15em;color:var(--signal)}
+.competition-label svg{margin-left:auto;color:var(--signal);flex:none}
+.competition-view{display:block;overflow:hidden;background:var(--night);border-block:1px solid var(--edge)}
+.competition-view img{display:block;width:100%;height:auto}
+.competition-driver{min-width:0;padding:calc(.8 * var(--inset)) var(--inset)}
+.competition-driver small{display:block;font-size:clamp(12px,1.08vw,16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-height:640px),(max-width:810px){
+  .bay-dialog:has(.competition-options)>div{gap:10px;padding:12px 16px}
+  .competition-options{--inset:10px}
+  .competition-label{padding-block:7px}
+  .competition-label strong{font-size:32px}
+  .competition-label>span{font-size:13px}
+  .competition-label svg{width:17px}
 }
-.competition-options button:last-child .competition-driver:before{transform:scaleX(-1)}
-.competition-options button>span:first-child{color:var(--signal)}
-.competition-options button>span:nth-child(3){color:white}
-.competition-options span:first-child{display:flex;align-items:center;justify-content:space-between;letter-spacing:.16em;font:700 15px var(--mono)}
-.competition-options svg{color:var(--signal)}
-.competition-options strong{font:italic 900 clamp(36px,min(10vw,12vh),72px)/1 var(--display);color:white;letter-spacing:.025em}
-@media(max-height:640px),(max-width:540px){
-  .competition-driver i{display:none}
+@media(max-height:440px){
+  .bay-dialog:has(.competition-options){width:min(94vw,calc(330dvh - 480px * var(--menu-scale,1)))}
+  .competition-label>span{display:flex;align-items:center;gap:7px}
+  .competition-label strong{font-size:26px}
+  .competition-driver{padding-block:6px}
 }
-@media(max-height:440px),(max-width:480px){
-  .competition-driver{display:none}
+@media(max-height:350px){
+  .bay-dialog:has(.competition-options)>div{padding:8px 12px;gap:7px}
+  .competition-options{--inset:7px}
+  .competition-label{padding-block:5px}
+  .competition-label>span{flex-wrap:wrap;gap:2px 6px}
 }
-@media(max-width:480px){
-  .competition-options{grid-template-columns:1fr}
-  .bay-dialog .competition-options button{grid-template-columns:auto 1fr;column-gap:18px;row-gap:4px}
-  .competition-options strong{grid-area:1/1/3/2}
+@media(max-width:480px) and (orientation:portrait){
+  .competition-options{grid-template-columns:minmax(0,1fr)}
 }
 .bay-setting{border-bottom:1px solid var(--edge);padding-bottom:16px;flex-wrap:wrap}
 .bay-setting.room-method{justify-content:start;gap:5px;border:0;padding:0}
@@ -276,19 +286,22 @@
 }
 
 /* Keep the tabs and actions in place while the active pane scrolls. */
-.bay-dialog:has(.prefs-tabs)>div,.bay-dialog.multiplayer>div{
+.bay-dialog:has(.menu-help)>div{
+  max-height:calc((90dvh - 6px) / var(--menu-scale,1));grid-template-rows:auto minmax(0,1fr) auto
+}
+.bay-dialog .menu-help{display:grid;gap:12px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bay-dialog:has(.prefs-tabs)>div{
   height:min(744px,calc((90dvh - 6px) / var(--menu-scale,1)));grid-template-columns:minmax(0,1fr);
   grid-template-rows:auto auto minmax(0,1fr) auto;gap:clamp(10px,2vh,18px)
 }
-.bay-dialog.multiplayer>div{height:min(660px,calc((90dvh - 6px) / var(--menu-scale,1)))}
-.prefs-body,.room-body{
+.prefs-body{
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#856abd transparent;
   padding:4px 8px 4px 4px;animation:menu-pane .2s ease-out
 }
 .room-body>p{margin-top:12px}
 @keyframes menu-pane{from{opacity:.45;translate:0 6px}}
 @media(max-height:590px){
-  .bay-dialog:has(.prefs-tabs)>div,.bay-dialog.multiplayer>div{padding:10px 16px;gap:8px}
+  .bay-dialog:has(.prefs-tabs)>div{padding:10px 16px;gap:8px}
   .bay-dialog .bay-overline{display:none}
   .bay-dialog .bay-dialog-head h2{font-size:20px;margin:0}
   .bay-dialog .bay-action{height:38px}
@@ -341,3 +354,5 @@
 .bay:lang(en) .bay-modes strong,.bay:lang(ja) .bay-modes strong{letter-spacing:.02em}
 .bay:lang(en) .bay-modes,.bay:lang(ja) .bay-modes{width:90%}
 .bay:lang(en) .bay-modes .bay-action strong,.bay:lang(ja) .bay-modes .bay-action strong{font-size:clamp(17px,min(1.55vw,3vh),32px)}
+
+.bay-dialog .bay-caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

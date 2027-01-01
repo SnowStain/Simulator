@@ -124,22 +124,26 @@ async function run(browser){
     await snap('transfer');
     if(jump){
       await driveTo('jump');await page.waitForTimeout(850);
-      await turnTo(Math.PI);await page.waitForTimeout(600);
+      await turnTo(0);await page.waitForTimeout(600);
       await snap('runup');
       for(const key of ['Space','z']){
         await page.keyboard.press(key);await page.waitForTimeout(1300);
         assert.equal((await state()).scene,'jump');
       }
+      const lane=await page.evaluate(()=>window.soulMotion.frame.court.zones.find(z=>z.id==='red_far_tunnel_0'));
+      const start=await state();
+      await turnTo(Math.atan2(lane.y-start.y,lane.x-start.x));
       console.log('Run-up',await state());
       await hold(['w'],async()=>{
-        await page.waitForFunction(()=>window.soulMotion.frame.robots.find(r=>r.id==='red-4').x<8.2,null,{timeout:4500});
+        await page.waitForFunction(()=>window.soulMotion.frame.robots.find(r=>r.id==='red-4').x>=window.soulMotion.frame.court.obstacles.find(w=>w.id==='red_far_tunnel_roof').x-1.4,null,{timeout:4500});
         await page.keyboard.press('z');
         await page.waitForTimeout(280);await snap('air');
         await page.locator('.guide-live[data-scene="transfer"]').waitFor({state:'attached',timeout:2500});
       });
       const landed=await state();
       console.log('Landing',landed.x,landed.y);
-      assert(landed.x<7.66521);
+      const exit=await page.evaluate(()=>{const w=window.soulMotion.frame.court.obstacles.find(w=>w.id==='red_far_tunnel_roof');return w.x+w.w;});
+      assert(landed.x>exit);
       await stage('ore',false);await snap('heavy');
       assert.deepEqual(errors,[]);return;
     }

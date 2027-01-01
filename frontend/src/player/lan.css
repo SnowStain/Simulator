@@ -5,9 +5,15 @@
 .lan-queue span{display:block;color:var(--soft);font-size:13px;margin-top:4px}
 .lan-queue button{min-height:40px;padding:8px 15px}
 .lan .soul-sky{position:fixed;--cx:68%;--cy:25%;opacity:.52}
-.lan main{position:relative;max-width:1480px;margin:auto;padding:0 var(--pad) 24px}
+.lan main{position:relative;max-width:1480px;margin:auto;padding:0 var(--menu-gutter) 24px}
+.lan main:has(.room-layout){max-width:none}
+.lan main:has(.room-layout) .lan-head{
+  padding-inline:var(--menu-gutter);margin-inline:calc(-1 * var(--menu-gutter));background:var(--menu-bar)
+}
+.lan main:has(.room-layout) .lan-head:after{right:var(--menu-gutter)}
+@media(max-width:760px){.lan .lan-head .lan-server{display:none}}
 .lan-head,.lan-title,.lan-title label,.lan-server,.lan-teams header,.lan-seat,.lan-actions,.lan button{display:flex;align-items:center;gap:12px}
-.lan-head{height:clamp(58px,9vh,98px);border-bottom:1px solid var(--edge)}
+.lan-head{height:var(--menu-head);border-bottom:1px solid var(--edge)}
 .lan-server{padding-left:20px;margin-left:12px;border-left:1px solid var(--edge);font:14px var(--mono);color:var(--glow)}
 .lan-server svg,.lan-title small,.lan-owner .ok{color:var(--signal)}
 .lan-title{justify-content:space-between;margin:clamp(14px,3vh,36px) 0}
@@ -72,3 +78,5 @@
 .desk-rulings .ruling-log>div>div{display:flex;flex-wrap:wrap;gap:12px;padding:8px;border-top:1px solid var(--edge)}
 .desk-rulings [role=alert]{color:#ffacaa}
 @media(max-width:880px){.lan-desk{grid-template-columns:1fr}.lan-desk button{font-size:13px;padding:8px}}
+
+.lan .lan-seat small,.lan .lan-seat select{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

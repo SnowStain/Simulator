@@ -4,6 +4,7 @@
   padding:0;border:0;color:white;background:var(--night);user-select:none
 }
 .pilot-guide::backdrop{background:var(--night)}
+.guide-screen{width:100%;height:100%;background:var(--night)}
 .guide-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:18px;color:var(--glow);background:radial-gradient(ellipse at bottom,#2c175d,#0e081c)}
 .guide-head{
   display:flex;align-items:center;color:white;top:2.8dvh;height:46px;background:#100922d4;border-radius:8px;

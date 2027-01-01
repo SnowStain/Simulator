@@ -91,7 +91,7 @@ impl Robot {
         if r.drones.iter().any(|d| {
             (d.state == "docked" && (matches!(d.mission, Mission::Dispatch { .. }) || d.captured_at.is_some()))
                 || (d.state == "flying" && (active_until(d.launch_until, now)
-                    || d.approach.as_ref().is_some_and(|h| h.align <= clear_by)
+                    || d.blocks_launch(clear_by)
                     || ((d.x - r.x).hypot(d.y - r.y) < 0.34 && d.z >= r.z)))
         }) {
             return;

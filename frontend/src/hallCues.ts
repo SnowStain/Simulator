@@ -12,15 +12,32 @@ export function hallCues(){
     uFinalWash:{value:new Vector4(0,0,0,0)},
     // Only the robot lens sees the onboard camera's white balance.
     uDriverView:{value:0},
+    // Travel in metres of each half of the two sliding safety gates.
+    uGateTravel:{value:0},
   };
 }
 export type HallCues=ReturnType<typeof hallCues>;
 const smooth=MathUtils.smoothstep;
+export const gateStroke=1.321;
+
+// The inspection clock starts over when the lineup ends. Do not reopen
+// twice on that transition. A paused frame or replay seek has no wall clock.
+export function gateTravel(frame:Pick<Frame,'status'|'time'>,stage:Prematch|null|undefined,reduced:boolean,drawTime=frame.time){
+  if(frame.status==='finished')return 0;
+  if(stage){
+    if(reduced||stage.stage==='countdown'||stage.lineup===false)return gateStroke;
+    return gateStroke*smooth(stage.duration-stage.remaining,0,1.15);
+  }
+  // The server can clear countdown one snapshot before the first live tick.
+  if(frame.status==='ready')return gateStroke;
+  return reduced?0:gateStroke*(1-smooth(drawTime,0,.9));
+}
 
 export function setHallCues(cues:HallCues,frame:Pick<Frame,'status'|'winner'|'reason'|'time'>,
                             stage:Prematch|null|undefined,segment:IntroSegment|undefined,
-                            reduced:boolean,finishAge=Infinity){
+                            reduced:boolean,finishAge=Infinity,drawTime=frame.time){
   const cue=cues.uHallCue.value,wash=cues.uFinalWash.value;
+  cues.uGateTravel.value=gateTravel(frame,stage,reduced,drawTime);
   wash.set(0,0,0,0);
   cue.set(reduced?0:frame.time,0,0,0);
   if(frame.status==='finished'){

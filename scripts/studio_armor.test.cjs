@@ -37,9 +37,9 @@ for(const asset of assets)test('studio film and digit alignment '+asset,async()=
       for(let i=0;i<p.count;i++){
         const displacement=Math.hypot(p.getX(i)-q.getX(i),p.getY(i)-q.getY(i),p.getZ(i)-q.getZ(i));
         assert.ok(displacement<.006,'H01 digit escaped its film at '+i);
-        if(i<49540)assert.equal(displacement,0);
+        if(i<49355)assert.equal(displacement,0);
       }
-      for(const d of [49547,49589,49631,49673]){
+      for(const d of [49362,49404,49446,49488]){
         const depth=i=>p.getX(i)*n.getX(d)+p.getY(i)*n.getY(d)+p.getZ(i)*n.getZ(d);
         for(let i=0;i<7;i++){
           assert.ok(Math.abs(depth(d+i)-depth(d))<1e-6);

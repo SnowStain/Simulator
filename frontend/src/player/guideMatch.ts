@@ -46,6 +46,12 @@ export function checkpoint(f:Frame,scene:Scene){
 }
 
 export type Destination={x:number;y:number;radius:number;label:string;heading?:number};
+export function jumpGate(f:Frame){
+  const roof=f.court.obstacles.find(w=>w.id==='red_far_tunnel_roof')!;
+  const lane=f.court.zones.find(z=>z.id==='red_far_tunnel_0')!;
+  return {entry:roof.x,exit:roof.x+roof.w,y:lane.y};
+}
+
 function destination(s:Scene,f:Frame):Destination{
   const l=isLeague(f),zone=(id:string)=>f.court.zones.find(z=>z.id===id)!;
   const stop=(x:number,y:number,radius:number,label:string,heading?:number)=>({x,y,radius,label,heading});
@@ -63,7 +69,10 @@ function destination(s:Scene,f:Frame):Destination{
       return stop(hub.x-9*Math.cos(hub.axis_yaw),hub.y-9*Math.sin(hub.axis_yaw),.92,'能量机关正面射位');
     }
     case 'climb':return stop(8.316,10.25,.64,'公路助跑区');
-    case 'jump':return stop(8.65,13.96,.33,'公路起跳区');
+    case 'jump':{
+      const gate=jumpGate(f);
+      return stop(gate.entry-2.05,gate.y,.18,'远高地隧道助跑区');
+    }
     case 'ore':{
       // Match resource_2027.rs and navigation/traffic.rs. The diagram's
       // pick_point is behind the physical rack. The referee selects an
@@ -127,7 +136,8 @@ export class Drill {
   jumped=false;
   airborne=false;
   retryJump=false;
-  private crossedLip=false;
+  jumpQueued=false;
+  private crossedRoof=false;
   private previousX:number;
   boosted=false;
   turning=0;
@@ -198,7 +208,18 @@ export class Drill {
     const dist=this.distance(r),toward=(g.x-r.x)*dx+(g.y-r.y)*dy;
     // Throttle limiting only on the final approach. A driver can pull out
     // in any direction. Both gripper stations require fine alignment at rest.
-    if(!this.arrived&&dist<.98&&toward>0&&s!=='drive'){
+    if(s==='jump'){
+      const speed=this.arrived?1.8:Math.min(1.8,Math.max(.18,dist*1.35));
+      const limit=Math.min(1,speed/(r.speed_reference_mps??2));
+      action.move=[dx*limit,dy*limit];
+      // Buffer the driver's press during the approach. Releasing forward cancels it.
+      if(!this.arrived||dx<=0||this.jumped||action.jump===.25)this.jumpQueued=false;
+      else if(action.jump===.5&&r.vx>.55)this.jumpQueued=true;
+      if(this.jumpQueued){
+        if(jumpGate(f).entry-r.x>.70)delete action.jump;
+        else {action.jump=.5;this.jumpQueued=false;}
+      }
+    }else if(!this.arrived&&dist<.98&&toward>0&&s!=='drive'){
       const limit=Math.min(1,Math.max(.18,dist*1.35)/(r.speed_reference_mps??2));
       action.move=[dx*limit,dy*limit];
     }
@@ -268,25 +289,24 @@ export class Drill {
       return;
     }
     if(s==='jump'){
-      const bumps=f.court.terrain.find(t=>t.id==='red_road_bumps')!;
-      const edge=bumps.x+bumps.w;
-      const inside=r.y>=bumps.y&&r.y<=bumps.y+bumps.h;
+      const gate=jumpGate(f);
+      const inside=Math.abs(r.y-gate.y)<=.23;
       const launch=f.events.find(e=>e.type==='jump'&&e.robot===r.id);
       if(launch){
-        this.jumped=launch.strength===.5&&inside&&r.x>edge;
-        this.airborne=this.crossedLip=false;
+        this.jumped=launch.strength===.5&&inside&&r.x<gate.entry;
+        this.airborne=this.crossedRoof=false;
       }
       if(this.jumped){
         if(r.grounded===false)this.airborne=true;
-        if(this.airborne&&inside&&this.previousX>=edge&&r.x<edge)this.crossedLip=true;
-        if(this.airborne&&r.grounded===true){
-          // The first crest is half a pitch beyond the leading edge.
-          this.done=this.crossedLip&&inside&&r.x<=edge-(bumps.bump_pitch??0)/2;
+        if(this.airborne&&inside&&this.previousX<gate.entry&&r.x>=gate.entry)this.crossedRoof=true;
+        // Tyres can touch the beam briefly before dropping onto the road.
+        if(!inside||this.airborne&&r.grounded===true&&(!this.crossedRoof||r.x<gate.entry||r.x>gate.exit+.25)){
+          this.done=this.crossedRoof&&inside&&r.x>gate.exit+.25;
           if(!this.done)this.jumped=this.airborne=false;
         }
       }
       this.previousX=r.x;
-      if(!this.jumped&&this.arrived&&(r.x<edge+.22||!inside||r.x>this.destination.x+.65)){
+      if(!this.jumped&&this.arrived&&(r.x>gate.entry-.22||!inside||r.x<this.destination.x-.65)){
         this.arrived=false;this.retryJump=true;
       }else if(this.arrived)this.retryJump=false;
       return;

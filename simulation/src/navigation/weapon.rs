@@ -89,7 +89,11 @@ pub(super) fn target_point(r: &V, e: &V, origin: P, drone: bool, post: bool) -> 
     };
     best.map_or([x, y, z + h], |(_, p)| p)
 }
-pub(super) fn solve(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool) {
+pub(super) fn solve(r: &V, point: XYZ, speed: f64) -> (f64, f64, bool) {
+    let (yaw,pitch,ok,_)=timed_solution(r,point,speed);
+    (yaw,pitch,ok)
+}
+pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool, f64) {
     let q = &r["quaternion"];
     let dual = !r["dual_launcher"].is_null();
     let single = r["model_slot"] == 2711;
@@ -128,7 +132,8 @@ pub(super) fn solve(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool) {
     };
     let drag = 0.5 * 1.225 * 0.47 * PI * radius * radius / mass;
     let dt = 1. / 120.;
-    let reaches = |angle: f64| {
+    let mut flight=0.;
+    let mut reaches = |angle: f64| {
         let (s, c) = angle.sin_cos();
         let (forward, rise) = if single {
             rmuc_sim::h01_muzzle_offset(angle)
@@ -141,13 +146,14 @@ pub(super) fn solve(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool) {
             speed * c + inherited,
             speed * s + n(&r["vz"]),
         );
-        for _ in 0..540 {
+        for tick in 0..540 {
             let v = vx.hypot(vz);
             let ax = -drag * v * vx;
             let az = -9.81 - drag * v * vz;
             let xn = x + vx * dt + 0.5 * ax * dt * dt;
             let hn = h + vz * dt + 0.5 * az * dt * dt;
             if xn >= d {
+                flight=(tick as f64+(d-x).max(0.)/(xn-x).max(1e-8))*dt;
                 return h + (hn - h) * (d - x) / (xn - x).max(1e-8) >= z;
             }
             x = xn;
@@ -162,7 +168,7 @@ pub(super) fn solve(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool) {
     };
     let (mut low, mut high) = (if dual { -25_f64.to_radians() } else { -PI / 12. }, PI / 4.);
     if !reaches(high) {
-        return (aim, high, false);
+        return (aim, high, false, 0.);
     }
     for _ in 0..13 {
         let mid = (low + high) / 2.;
@@ -172,7 +178,7 @@ pub(super) fn solve(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bool) {
             low = mid;
         }
     }
-    (aim, (low + high) / 2., true)
+    (aim, (low + high) / 2., true, flight)
 }
 pub(super) fn track(
     o: &V,

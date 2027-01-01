@@ -173,7 +173,7 @@ test('The number panel keeps its exterior contour through distant and handset LO
     globalThis.fetch=async url=>new Response(fs.readFileSync(url));
     assert.equal((await preloadRobotLod()).length,3);
   }finally{globalThis.fetch=oldFetch;}
-  const root=cloneForTeam(await load('/assets/robot-2733-spec2027.glb'),'red');
+  const root=applyArmorFilm(cloneForTeam(await load('/assets/robot-2733-spec2027.glb'),'red'));
   const restore=batchSidePlates(root);
   const housing=root.getObjectByName('SideArmorHousing');
   const group=root.children.find(m=>m.name==='PlateBatch'&&m.material===housing.material);
@@ -182,9 +182,14 @@ test('The number panel keeps its exterior contour through distant and handset LO
   const change=bindRobotLod(root,true,()=>detail);
   await Promise.resolve();
   const {first,count}=housing.geometry.userData.numberPanel;
+  const {start,end}=housing.geometry.userData.numberPanel;
+  const near=housing.geometry,depth=near.attributes.position;
+  for(let i=start;i<end;i++)if(depth.getX(i)>=-.000301)assert.ok(Math.abs(depth.getX(i))<1e-7);
   const face=housing.geometry.index.array.slice(first,first+count);
   change(camera,new T.Vector3(0,0,-4),900,false);
   const exterior=housing.geometry;
+  assert.notEqual(exterior,near);
+  assert.equal(exterior.attributes.position,depth);
   assert.deepEqual(exterior.index.array.slice(-count),face);
   change(camera,new T.Vector3(0,0,-60),900,false);
   assert.equal(housing.geometry.index.count,exterior.index.count);
@@ -220,4 +225,158 @@ test('Number ink is upright and centred on its own bounds, with an unrotated mou
   assert.equal(batch.material,label.material);
   assert.ok(batch.receiveShadow);
   restore();release();assert.equal(mount.children.length,0);
+});
+
+const {mountMatrixArmor,mountOutpostMatrix,mountPrivateMatrix}=require('../frontend/src/matrixArmor.ts');
+const {studioRobot,applyArmorFilm}=require('../frontend/src/studioRobot.ts');
+const {frontOnZ}=require('../frontend/src/robotSignals.ts');
+test('Outpost panels rotate with the rotor and track ownership and hit flashes',async()=>{
+  const asset=cloneForTeam(await load('/assets/outpost-rmuc2027.glb'),'red');
+  const lamp=asset.getObjectByName('ArmorLights'),rotor=asset.getObjectByName('ArmorRotor');
+  const step=await load(require('../frontend/src/matrixArmor.ts').STEP_ARMOR);
+  const release=mountOutpostMatrix(asset,{value:2},step);
+  assert.equal(rotor.getObjectByName('MovingSteel').visible,false);
+  lamp.material.emissive.set('#2f8cff');
+  rotor.rotation.y=.41;
+  asset.updateMatrixWorld(true);
+  for(let i=0;i<3;i++){
+    const plate=rotor.getObjectByName('MatrixArmor'+i);
+    const normal=new T.Vector3(0,0,1).transformDirection(plate.matrixWorld);
+    const p=new T.Vector3().setFromMatrixPosition(plate.matrixWorld);
+    assert.equal(plate.userData.stepSolidId,2420107);
+    assert.equal(plate.geometry,step.getObjectByName('Rotor'+i).geometry);
+    assert.ok(Math.abs(p.y-[1.111825,1.218223,1.317953][i])<1e-6);
+    assert.ok(Math.abs(Math.hypot(p.x,p.z)-[.283567,.278621,.283614][i])<.00001);
+    assert.ok(normal.x*p.x+normal.z*p.z>.26&&Math.abs(normal.y+Math.sin(Math.PI/12))<.0001);
+    plate.onBeforeRender();
+    assert.equal(plate.material.emissiveIntensity===0,i===1);
+    assert.ok(plate.material.emissive.equals(lamp.material.emissive));
+  }
+  assert.ok(!lamp.visible);
+  release();
+  assert.ok(lamp.visible&&rotor.getObjectByName('MovingSteel').visible&&!rotor.getObjectByName('MatrixArmor0'));
+});
+test('Private panels use the inspected link frame and preserve physical dimensions',()=>{
+  const root=new T.Group(),link=new T.Group();
+  root.add(link);root.scale.setScalar(.001);
+  const rig={scale:.001,armor:[0,1,2,3].map(()=>({link:0,xyz:[200,0,100],normal:[1,0,0],up:[0,0,1]}))};
+  const release=mountPrivateMatrix(rig,{root,nodes:[link]},'3',new T.MeshStandardMaterial());
+  root.updateMatrixWorld(true);
+  const box=new T.Box3().setFromObject(link,true);
+  assert.ok(Math.abs(box.max.x-.206)<1e-6);
+  assert.ok(Math.abs(box.max.y-box.min.y-.14086)<1e-6);
+  release();assert.equal(link.children.length,0);
+});
+for(const url of new Set([...designs,...catalog.builtin_skins.map(s=>s.asset),...files])){
+  test('Matrix panels face outward and release cleanly on '+url,async()=>{
+    const template=await load(url);
+    for(const team of ['red','blue']){
+      const root=team==='red'?studioRobot(template,team):applyArmorFilm(cloneForTeam(template,team));
+      const strips=robotStrips(root,url,armorLights(root)),state=chassisLighting(root);
+      const old=strips.windows.filter(w=>w.face!==undefined);
+      const classic=new Map();
+      root.traverse(o=>{if(o.isMesh)classic.set(o,[o.geometry,o.visible]);});
+      assert.equal(old.length,8,url);
+      for(const [slot,count] of [['1',44],['3',54],['4',60],['7',51]]){
+        state.power(true);
+        const dispose=mountMatrixArmor(strips,slot);
+        assert.ok(dispose,url);
+        root.updateMatrixWorld(true);
+        const panels=Array.from({length:4},(_,face)=>root.getObjectByName('MatrixArmor'+face));
+        for(const [mesh,[,visible]] of classic){
+          if(frontOnZ(mesh)||mesh.name==='SideArmorHousing'||mesh.material.name==='SideArmorHousing'||
+             mesh.parent.name.startsWith('ArmorNumber')||
+             (url==='/assets/rm27/A234.glb'&&old.some(w=>w.mesh.parent===mesh.parent))||
+             (url==='/assets/rm27/TDT.glb'&&mesh.parent.name==='Chassis'&&mesh.material.name==='Marking')){
+            assert.equal(mesh.visible,false,url+' old '+mesh.name);
+          }else if(mesh.material.name==='TeamGlow'&&!old.some(w=>w.mesh===mesh)){
+            assert.equal(mesh.visible,visible,url+' accessory '+mesh.name);
+          }
+        }
+        const {data,width}=panels[0].material.emissiveMap.image;
+        let dots=0;
+        // A one-pitch guard around the grid contains only the spill.
+        for(let y=3;y<15;y++)for(let x=3;x<17;x++)if(data[4*((20*y+10)*width+20*x+10)])dots++;
+        assert.equal(dots,count,slot);
+        for(let i=0;i<4;i++){
+          const panel=panels[i],normal=new T.Vector3(0,0,1).transformDirection(panel.matrixWorld);
+          const up=new T.Vector3(0,1,0).transformDirection(panel.matrixWorld);
+          assert.ok([normal.x,normal.z,-normal.x,-normal.z][i]>.8,url+' face '+i+' '+normal.toArray());
+          assert.ok(up.y>.8,url);
+          if(slot==='4'){
+            const position=panel.geometry.attributes.position;
+            assert.equal(panel.userData.stepSolidId,4846161);
+            const uv=panel.geometry.attributes.uv,window=new T.Box3();
+            let rear=Infinity;
+            for(let j=0;j<position.count;j++){
+              rear=Math.min(rear,position.getZ(j));
+              if(uv.getX(j)>0)window.expandByPoint(new T.Vector3().fromBufferAttribute(position,j));
+            }
+            const size=window.getSize(new T.Vector3());
+            assert.ok(Math.abs(size.x-.115)<.0001&&Math.abs(size.y-.1)<.0001&&size.z<1e-6);
+            const back=new T.Vector3(0,0,rear).applyMatrix4(panel.matrix);
+            const lamp=old.find(w=>w.face===i).mesh;
+            if(lamp.parent.name!=='Chassis'){
+              const local=back.applyMatrix4(lamp.matrix.clone().invert());
+              assert.ok(Math.abs((frontOnZ(lamp)?local.z-.009:local.x)+.019)<1e-6,url+' rear seat '+i);
+            }
+            // The light window must clear the side keepers at the two
+            // lower corners, the top crossbar and the upper left retaining lip.
+            const points=url==='/assets/rm27/TCR4Leg.glb'&&i===2?[[0,53],[54,53]]:
+              url==='/assets/rm27/DreamChaser7.glb'&&i===3?[[-60,52],[60,52]]:
+              (url==='/assets/rm27/robot-2771-spec2027.glb'||url==='/assets/rm27/robot-2771-three.glb')&&i%2?[[-48,-52],[48,-52]]:[];
+            for(const [x,y] of points){
+              const origin=new T.Vector3(x/1000,y/1000,.02).applyMatrix4(panel.matrixWorld);
+              const ray=new T.Raycaster(origin,normal.clone().negate(),0,.03);
+              const hits=[];
+              root.traverseVisible(o=>{if(o.isMesh)o.raycast(ray,hits);});
+              assert.ok(hits.sort((a,b)=>a.distance-b.distance)[0]?.object===panel,url+' keeper '+i);
+            }
+          }
+          const w=old.find(w=>w.face===i);
+          assert.equal(w.mesh.visible,false);
+          strips.mask.value=1<<i;
+          panels.forEach((p,j)=>{p.onBeforeRender();assert.equal(p.material.emissiveIntensity===0,i===j);});
+        }
+        strips.mask.value=0;
+        state.power(false);
+        for(const p of panels){p.onBeforeRender();assert.equal(p.material.emissiveIntensity,0);}
+        dispose();
+        for(const p of panels)assert.equal(p.parent,null);
+        assert.ok(old.every(w=>w.mesh.visible));
+        for(const [o,[g,visible]] of classic){
+          assert.ok(o.geometry===g&&o.visible===visible,url+' restore '+o.name);
+        }
+      }
+    }
+  });
+}
+
+test('New armor shares one light bake per design without coupling power or hit masks',async()=>{
+  const url='/assets/rm27/balance.glb',model=await load(url);
+  const [red,blue]=['red','blue'].map(team=>{
+    const root=cloneForTeam(model,team),strips=robotStrips(root,url,armorLights(root));
+    const release=mountMatrixArmor(strips,'4');
+    return {root,strips,release,material:root.getObjectByName('MatrixArmor0').material};
+  });
+  const texture=red.material.emissiveMap;
+  assert.equal(texture,blue.material.emissiveMap);
+  assert.notEqual(red.material,blue.material);
+  assert.equal(red.material.metalness,0);
+  assert.ok(red.material.specularIntensity>0&&red.material.specularIntensity<.5);
+  const {width,height,data}=texture.image;
+  const pixel=(x,y,k)=>data[4*((height-1-y)*width+x)+k];
+  // On the top border the bright centres separate but the spill joins.
+  assert.ok(pixel(110,30,0)>245&&pixel(120,30,0)<5);
+  assert.ok(pixel(120,30,1)>80&&pixel(120,30,2)>50);
+  assert.ok(pixel(40,40,0)>240);
+  assert.ok(pixel(110,30,3)<pixel(110,130,3));
+  assert.equal(pixel(110,130,3),255);
+  let disposed=0;texture.addEventListener('dispose',()=>disposed++);
+  red.strips.mask.value=1;
+  for(const {root} of [red,blue])root.getObjectByName('MatrixArmor0').onBeforeRender();
+  assert.equal(red.material.emissiveIntensity,0);
+  assert.ok(blue.material.emissiveIntensity>0);
+  red.release();assert.equal(disposed,0);
+  blue.release();assert.equal(disposed,1);
 });

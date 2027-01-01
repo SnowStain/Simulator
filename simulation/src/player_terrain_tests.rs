@@ -85,8 +85,7 @@ fn field_vehicle_folded_clearance_and_exit() {
         let mut released = false;
         let mut crossed = false;
         let mut release_ticks = 0;
-        // ORIGIN has 53 mm wheels. Allow the extra travel time at the
-        // lower geared reference, with unchanged entry, hold and exit points.
+        // Allow for the geared drive speed and the full ORIGIN folding cycle.
         let ticks=if model==2735 {1200} else {900};
         for tick in 0..ticks {
             let x = m.robots[0].x;
@@ -199,6 +198,28 @@ fn origin_tread_meets_lip_and_side_before_hub() {
 }
 
 #[test]
+fn player_terrain_v11_start_chamfers_and_outpost_datum() {
+    let game = Engine::new(42, 5., "rmuc2027").unwrap();
+    let court = &game.court;
+    for (team, inside, outside, corner) in [
+        ("red", 5.39, 5.40, 6.40),
+        ("blue", 22.59, 22.57, 6.40),
+    ] {
+        let card = court.zones.iter().find(|z| z.id == format!("{team}_base")).unwrap();
+        assert!(point_in_polygon(inside, 7.5, &card.polygon));
+        assert!(!point_in_polygon(outside, 7.5, &card.polygon));
+        assert!(!point_in_polygon(inside, corner, &card.polygon));
+        let post = &game.outposts[team];
+        let floor = post.y.min(court.height-post.y) * court.floor_slope_deg.to_radians().tan();
+        assert!((post.z - floor - 0.3).abs() < 1e-6);
+        assert!((height_at(court, post.x, post.y) - floor - 0.45282191842).abs() < 1e-6);
+        let foot = court.terrain.iter().find(|t| t.id == format!("{team}_outpost_pedestal")).unwrap();
+        assert_eq!(foot.polygon.len(), 6);
+        assert!((foot.w-0.65).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn player_terrain_profiles_treads_and_platforms() {
     let game = Engine::new_with_terrain(42, 5., "rmuc2027", None, None, true).unwrap();
     let court = &game.court;
@@ -228,7 +249,8 @@ fn player_terrain_profiles_treads_and_platforms() {
     }
     for (x,y) in [(1.4,4.1),(1.4,4.38),(1.4,4.7),(2.67,2.85),(2.945,2.85),
         (9.5,7.4),(10.05,7.4),(10.5,7.4),(6.571,7.5),(12.65,7.25),
-        (14.,7.5),(9.32,12.74),(14.9,13.45),(13.98,14.4)] {
+        (14.,7.5),(9.32,12.74),(14.9,13.45),(13.98,14.4),
+        (10.8,11.3),(11.14,11.35),(8.,14.),(11.,0.5)] {
         probe(x,y);
         probe(28.-x,15.-y);
     }
@@ -242,11 +264,14 @@ fn player_terrain_tunnel_soffits_and_dart_openings() {
     let court = &game.court;
     let world = PhysicsWorld::new(court, &[], &config().robot_designs);
     let slope = court.floor_slope_deg.to_radians().tan();
-    for (x,y,rise) in [(9.32,12.74,0.46005),(14.9,13.45,0.25009),(13.98,14.4,0.45015)] {
+    for (x,y,rise) in [(9.32,12.74_f64,0.46005),(14.9,13.45,0.25009),(13.98,14.4,0.45015),
+        (13.98,13.98,0.45015),(13.98,14.88,0.45015)] {
         for (px,py) in [(x,y),(28.-x,15.-y)] {
-            let z = height_at(court,px,py)+0.02;
-            let bottom = z + ray(&world,point![px,py,z],vector![0.,0.,1.]);
             let expected = py.min(15.-py)*slope+rise;
+            // At the two overhangs the floor ray starts inside a support.
+            // Probe from the air gap between the rail and the soffit.
+            let z = if x == 13.98 && y != 14.4 { expected-0.04 } else { height_at(court,px,py)+0.02 };
+            let bottom = z + ray(&world,point![px,py,z],vector![0.,0.,1.]);
             assert!((bottom-expected).abs()<0.0016, "at {px},{py} expected {expected} vs {bottom}");
         }
     }

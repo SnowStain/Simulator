@@ -49,7 +49,7 @@ export function usePlayerPost(live:ServerState|undefined,ending:boolean,events:M
     const renderPortrait=(r:Frame['robots'][number]|undefined)=>{
       if(!r?.model_asset||signal.aborted)return;
       const key=r.model_asset+'|'+r.team+'|showcase';
-      void robotImage(r.model_asset,r.team,'showcase',r.slot).then(image=>{
+      void robotImage(r.model_asset,r.team,'showcase',r.slot,frame.armor_style==='matrix').then(image=>{
         if(!signal.aborted)setShowcase(old=>({...old,[key]:image,[r.id]:image}));
       }).catch(()=>{});
     };

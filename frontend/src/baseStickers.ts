@@ -4,6 +4,51 @@ import * as THREE from 'three';
 export const BASE_STICKER='/assets/base-small-armor-2027.png';
 export const DETECTOR_STICKER='/assets/base-dart-armor-2027.png';
 
+// The STEP shells carry linear vertex pigment but no UVs. Use the local
+// extrusion axis so the finish travels with each cover and detector slide.
+// Reuse the court's mipmapped grain (flecks, fine grain, broad variation).
+const baseFinish=/* glsl */`
+  vec3 panel=vBasePosition;
+  vec3 face=abs(cross(dFdx(panel),dFdy(panel)));
+  vec2 st=face.y>max(face.x,face.z)?panel.xz:vec2(face.x>face.z?panel.z:panel.x,panel.y);
+  vec3 coat=texture2D(uBaseGrain,st*3.2).rgb-.5;
+  vec2 satin=texture2D(uBaseGrain,st*vec2(.35,6.2)).gb-.5;
+  // The light grey (37/255) shields are satin metal. The graphite inserts
+  // and the receiver have a denser, less reflective coating.
+  float alloy=smoothstep(.075,.14,min(diffuseColor.r,diffuseColor.b));
+  float bottom=1.-smoothstep(.0,.17,panel.y);
+  float recess=1.-smoothstep(.0,.095,abs(panel.y-.325));
+  float wear=coat.r*.11+coat.g*.10+coat.b*.035+satin.x*.13*alloy;
+  diffuseColor.rgb*=mix(vec3(.75,.80,.87),vec3(.71,.77,.85),alloy)
+    *(1.+wear)*(1.-.32*bottom-.16*recess);
+  metalnessFactor=mix(.24,.55,alloy);
+  roughnessFactor=clamp(mix(.56,.38,alloy)+.074*coat.r+.065*coat.g+.065*satin.y,.24,.76);
+`;
+
+export function installBaseFinish(asset:THREE.Object3D,grain:{value:THREE.Texture|null}){
+  const restore=new Map<THREE.MeshStandardMaterial,()=>void>();
+  asset.traverse(o=>{
+    if(!(o instanceof THREE.Mesh)||!(o.material instanceof THREE.MeshStandardMaterial))return;
+    const m=o.material;
+    if(restore.has(m)||!m.vertexColors||!o.geometry.attributes.color||
+      (m.name!=='Step27_Mechanism'&&m.name!=='ReceiverMetal'))return;
+    const before=m.onBeforeCompile,key=m.customProgramCacheKey,cache=key.call(m);
+    m.customProgramCacheKey=()=>cache+'-base-satin';
+    m.onBeforeCompile=(shader,renderer)=>{
+      before.call(m,shader,renderer);
+      shader.uniforms.uBaseGrain=grain;
+      const varying='varying vec3 vBasePosition;\n';
+      shader.vertexShader=varying+shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvBasePosition=position;');
+      shader.fragmentShader=varying+'uniform sampler2D uBaseGrain;\n'+shader.fragmentShader.replace(
+        '#include <metalnessmap_fragment>','#include <metalnessmap_fragment>\n'+baseFinish);
+    };
+    m.needsUpdate=true;
+    restore.set(m,()=>{m.onBeforeCompile=before;m.customProgramCacheKey=key;m.needsUpdate=true;});
+  });
+  return ()=>{for(const reset of restore.values())reset();};
+}
+
 // The embedded 767 x 667 artwork has a white paper background. Follow the
 // die-cut edge inside the black ink, leaving the two light channels clear.
 function stickerGeometry(w:number,h:number,scale:number,edge:number[][],holes:number[][]=[]){

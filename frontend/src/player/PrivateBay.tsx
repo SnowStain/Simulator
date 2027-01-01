@@ -1,11 +1,16 @@
+import {askSoul} from '../decision.mjs';
+import {rigLabel,shortName} from './lineupNames';
+import {mountPrivateMatrix} from '../matrixArmor';
+import {LED_COLORS} from '../teamMaterials';
+import type {TeamId} from '../types';
 import {MenuBar} from './MenuBar';
 import {touch} from '../mobile/device';
 import {displayScale} from './hangarView';
-import {Hangar} from './Hangar';
+import {FirstFrame,Hangar} from './Hangar';
 import {useEffect,useRef,useState,type ComponentRef} from 'react';
-import {Canvas,type ThreeEvent} from '@react-three/fiber';
+import {Canvas,type ThreeEvent,type RootState} from '@react-three/fiber';
 import {OrbitControls} from '@react-three/drei';
-import {Box3,Matrix3,Matrix4,Mesh,Quaternion,Shape,Vector3} from 'three';
+import {Box3,Matrix3,Matrix4,Mesh,MeshStandardMaterial,Quaternion,Shape,Vector3} from 'three';
 import {faces,inspectArmor,placement} from './privateArmor';
 import {calibrated,isTdt,mountLayout,tdtPreview} from './privateOptics';
 import {MountEditor,MountMarkers} from './MountEditor';
@@ -26,13 +31,20 @@ for(const [x,y] of [[-.0505,.048],[-.0555,.043],[-.0555,-.043],[-.0505,-.048],[.
   detector.lineTo(x,y);
 detector.closePath();
 
-function Preview({rig,values,pick,editing,modulePick,armor=false,view=0}:{rig:Rig;modulePick?:boolean;armor?:boolean;view?:number;editing?:boolean;values:number[];pick?:(p:Plate)=>void}){
-  const [obj]=useState(()=>buildRig(rig));
+type StageProps={onDraw?:(view:RootState)=>void;rig:Rig;matrixSlot?:number;team?:TeamId};
+function Preview({rig,onDraw,values,pick,editing,modulePick,armor=false,view=0,matrixSlot,team='red'}:StageProps&{modulePick?:boolean;armor?:boolean;view?:number;editing?:boolean;values:number[];pick?:(p:Plate)=>void}){
+  const [obj]=useState(()=>buildRig(rig,undefined,team));
   const [fit]=useState(()=>{
     const b=new Box3().setFromObject(obj.root);
     return {center:b.getCenter(new Vector3()).multiplyScalar(-1),scale:editing?2.35/Math.max(.001,b.getSize(new Vector3()).length()):displayScale};
   });
   useEffect(()=>()=>obj.dispose(),[obj]);
+  useEffect(()=>{
+    if(matrixSlot===undefined)return;
+    const light=new MeshStandardMaterial({emissive:LED_COLORS[team]});
+    const clear=mountPrivateMatrix(rig,obj,String(matrixSlot),light);
+    return ()=>{clear?.();light.dispose();};
+  },[matrixSlot,team,rig,obj]);
   useEffect(()=>{obj.root.scale.setScalar(rig.scale);obj.root.position.y=rig.lift;obj.update(0,undefined,0,values);},[obj,rig,values]);
   function select(e:ThreeEvent<MouseEvent>){
     if(!pick||!e.face||e.delta>4)return;
@@ -89,11 +101,12 @@ function Preview({rig,values,pick,editing,modulePick,armor=false,view=0}:{rig:Ri
         </mesh>;
       })}{armor&&<axesHelper args={[.25]}/>}</group></group>
     <OrbitControls ref={controls} makeDefault/>
+    {onDraw&&<FirstFrame onDraw={onDraw}/>}
   </Canvas>;
 }
-export function PrivateStage({rig}:{rig:Rig}){
+export function PrivateStage({rig,matrixSlot,team,onDraw}:StageProps){
   return <div className="bay-stage rig-stage" aria-label={'私人 · '+rig.name}>
-    <Preview key={rig.name} rig={rig} values={rig.links.map(l=>l.joint.bias)}/>
+    <Preview onDraw={onDraw} key={rig.name+(team??'red')} rig={rig} team={team} matrixSlot={matrixSlot} values={rig.links.map(l=>l.joint.bias)}/>
   </div>;
 }
 
@@ -171,7 +184,7 @@ export function PrivateBay({catalog,local,openGarage,openPreset,close}:{close:()
       try{inspectArmor(rig);}catch(e){switchTab(2);throw e;}
       try{mountLayout(rig);}catch(e){switchTab(1);throw e;}
     }
-    if(items.some(r=>r.name===rig.name)&&!confirm('覆盖同名机体「'+rig.name+'」？'))return;
+    if(items.some(r=>r.name===rig.name)&&!await askSoul('覆盖同名机体？','本地保存的「'+rig.name+'」将被当前配置替换。','覆盖存档'))return;
     if(draft){await refreshGarage({...rig,baseModel:undefined});close();return;}
     const saved={...rig,baseModel:model!.slot};
     await refreshGarage(saved);
@@ -204,7 +217,7 @@ export function PrivateBay({catalog,local,openGarage,openPreset,close}:{close:()
         </div>:demo&&<div className="rig-example"><Hangar wide gallery team="red" model={demo} slot={7} onInspect={()=>{}}/></div>}
         <div className="rig-scene-title">
           <small><i/>{rig?'私人机体':'示例机体'}{(model||!rig)&&'　/　'+(model?.slot??demo?.slot)}</small>
-          <h2>{rig?rig.name||'未命名机体':demo?.name}</h2>
+          <h2 title={rig?.name??demo?.name}>{rig?rigLabel(rig)||'未命名机体':demo&&shortName(demo)}</h2>
           {rig&&<div>{rig.links.length} 个连杆　·　{moving} 个可动关节</div>}
         </div>
         {rig&&<div className="rig-view-tools">
@@ -225,12 +238,14 @@ export function PrivateBay({catalog,local,openGarage,openPreset,close}:{close:()
           <div hidden={tab!==0}>
             {!rig&&<div className="rig-intro"><h2>添加私人机体</h2><p>导入模型，调试机构，保存后在车库试驾。</p></div>}
           {rig&&<label className="rig-name">机体名称<input placeholder="输入机体名称" maxLength={100} value={rig.name} onChange={e=>setRig({...rig,name:e.target.value})}/></label>}
+          {rig&&<label>展示简称<input placeholder="选填，最多 12 个字符" maxLength={12} value={rig.displayName??''}
+            onChange={e=>setRig({...rig,displayName:e.target.value||undefined})}/></label>}
           {rig&&<label>基础机型<select aria-label="基础机型" value={model?.slot??''} onChange={e=>{
             const next=calibrated({...rig,baseModel:Number(e.target.value)},rig.baseModel===undefined);
             setRig(next);if(isTdt(next))setValues(tdtPreview(next,0,0,0));
           }}>
             <option value="" disabled>选择基础驾驶和碰撞机型</option>
-            {models.map(m=><option key={m.slot} value={m.slot}>{m.slot} · {m.name}</option>)}
+            {models.map(m=><option key={m.slot} value={m.slot}>{m.slot} · {shortName(m)}</option>)}
           </select></label>}
           {rig&&<div className="rig-fields">
             <label>缩放<input type="number" min=".001" step=".01" value={rig.scale} onChange={e=>setRig({...rig,scale:Number(e.target.value)})}/></label>
@@ -246,7 +261,7 @@ export function PrivateBay({catalog,local,openGarage,openPreset,close}:{close:()
             <AiImport local={local} rig={rig} models={models.map(m=>m.slot+' '+m.name).join('、')} busy={busy} receive={receive}/>
             <label className="rig-library">本地机库<select aria-label="本地机库" value="" disabled={busy} onChange={e=>load(items.find(r=>r.name===e.target.value))}>
               <option value="" disabled>打开本地机体 · {items.length}</option>
-              {items.map(r=><option value={r.name} key={r.name}>{r.baseModel===undefined?'草稿':'私人'} · {r.name}</option>)}
+              {items.map(r=><option value={r.name} key={r.name} title={r.name}>{r.baseModel===undefined?'草稿':'私人'} · {rigLabel(r)}</option>)}
             </select></label>
             <p>当前浏览器和端口单独存档，跨设备使用前请导出。</p>
             <details className="rig-help"><summary>文件要求与坐标系</summary>
@@ -254,7 +269,7 @@ export function PrivateBay({catalog,local,openGarage,openPreset,close}:{close:()
               <p>URDF 正文 ≤ 200 万字符，最多 128 个连杆、30 万个三角面。X 向前，Z 向上，长度用米。</p>
             </details>
             {rig&&items.some(r=>r.name===rig.name)&&<button className="rig-delete" disabled={busy} onClick={()=>void run(async()=>{
-              if(confirm('删除本地保存的「'+rig.name+'」？')){await refreshGarage(undefined,rig.name);load();}
+              if(await askSoul('删除机体存档？','将删除本地保存的「'+rig.name+'」。','删除存档','取消','delete')){await refreshGarage(undefined,rig.name);load();}
             })}><Trash2/>删除存档</button>}
           </div>
           <div hidden={tab!==1}>

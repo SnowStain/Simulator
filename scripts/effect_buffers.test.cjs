@@ -12,6 +12,33 @@ function load(file,extra=''){
   return scope.exports;
 }
 
+test('shot lookup shares the snapshot pair and refreshes on a seek or replacement',()=>{
+  for(const name of ['types','collisionFlashes','terrain','ricochets','world'])deps['./'+name]=load(name+'.ts');
+  const {shotIndex}=load('effects.tsx');
+  const shot=(id,source='red-4',role='infantry')=>({id,source,role});
+  const feed={previous:{projectiles:[shot(1),shot(2)]}};
+  const frame={tick:20,projectiles:[shot(1),shot(3),shot(4,'blue-4'),shot(5),shot(6,'red-1','hero'),shot(7,'blue-1','heavy')]};
+  const ref={current:feed};
+  const indexShots=(feed,frame)=>shotIndex(ref).update(frame,feed.previous);
+  const index=indexShots(feed,frame);
+  ref.current={...feed,frame};
+  assert.equal(shotIndex(ref),index);
+  assert.notEqual(shotIndex({current:feed}),index);
+  assert.equal(indexShots(feed,frame),index);
+  assert.equal(index.previous.get(1),feed.previous.projectiles[0]);
+  assert.deepEqual(Array.from(index.fresh.get('red-4'),p=>p.id),[3,5]);
+  assert.equal(index.fresh.get('blue-4')[0],frame.projectiles[2]);
+  assert.equal(index.fresh.size,2);
+  feed.previous.projectiles=[shot(3)];
+  assert.deepEqual(Array.from(indexShots(feed,frame).fresh.get('red-4'),p=>p.id),[1,5]);
+  frame.projectiles=[shot(3)];
+  assert.equal(indexShots(feed,frame).fresh.get('red-4').length,0);
+  assert.equal(indexShots({previous:null},frame).fresh.get('red-4')[0],frame.projectiles[0]);
+  feed.previous=null;
+  assert.equal(indexShots(feed,frame).previous.size,0);
+  assert.equal(index.fresh.get('red-4')[0],frame.projectiles[0]);
+});
+
 test('wake shape survives wraparound, tail expiry and high-rate interpolation while ages advance',()=>{
   const {DroneWake}=load('droneWake.ts');
   const wake=new DroneWake('blue'),ribbon=wake.group.children[0];
@@ -55,6 +82,43 @@ test('wake shape survives wraparound, tail expiry and high-rate interpolation wh
   }
   assert.ok(moves>48&&expired>0&&interpolated>48);
   wake.dispose();
+});
+
+test('spark reuse resets the complete flight, tint and floor and retains emission order',()=>{
+  for(const name of ['types','collisionFlashes','terrain','ricochets','world'])deps['./'+name]=load(name+'.ts');
+  const {SparkPool}=load('effects.tsx','\nexport {SparkPool};');
+  const pool=new SparkPool(2,0),fresh=new SparkPool(2,0);
+  const spawn=()=>({p:new THREE.Vector3(0,1,0),v:new THREE.Vector3(1,0,0)});
+  pool.add({...spawn(),floor:20,c0:[1,1,1],c1:[0,0,0],drag:9,g:1,life:.01,a:.5,tail:.9,w:.1});
+  const expired=pool.items[0];
+  pool.step(.02);pool.add(spawn());fresh.add(spawn());
+  assert.equal(pool.items[0],expired);
+  assert.deepEqual(pool.items,fresh.items);
+  pool.add(spawn());const next=pool.items[1];pool.add(spawn());
+  assert.equal(pool.items[0],next);assert.equal(pool.items[1],expired);
+});
+
+test('particle slots own both vectors, reset smoke fields, and never edit a packed worker page',()=>{
+  for(const name of ['types','collisionFlashes','terrain','ricochets','world'])deps['./'+name]=load(name+'.ts');
+  const {SpritePool,SparkPool}=load('effects.tsx','\nexport {SpritePool,SparkPool};');
+  const {appendSprites,spritePage}=load('spriteVertices.ts');
+  const p=new THREE.Vector3(1,2,3),v=new THREE.Vector3(4,5,6);
+  const smoke=new SpritePool(2,0),sparks=new SparkPool(2,0),page=spritePage(2);
+  smoke.add({p,v,life:.25,seed:.1,g:3,drag:2,fadeIn:.9,age:.05,c0:[0,0,0],s1:.91});
+  sparks.add({p,v,life:.01});
+  const old=smoke.items[0],spark=sparks.items[0],position=old.p,velocity=old.v;
+  p.set(6,2,4);v.set(1,0,0);
+  for(const slot of [old,spark]){
+    assert.deepEqual(slot.p.toArray(),[1,2,3]);assert.deepEqual(slot.v.toArray(),[4,5,6]);
+  }
+  smoke.recycleBirths();appendSprites(page,smoke.items);const bytes=page.state.slice();
+  smoke.add({p,seed:.6});const fresh=new SpritePool(2,0);fresh.add({p,seed:.6});
+  assert.equal(smoke.items[0],old);assert.equal(old.p,position);assert.equal(old.v,velocity);
+  assert.deepEqual(smoke.items,fresh.items);assert.deepEqual(page.state,bytes);
+  sparks.step(.02);sparks.add({p,v});
+  assert.equal(sparks.items[0],spark);assert.deepEqual(spark.p.toArray(),[6,2,4]);
+  smoke.step(.6);smoke.commit();smoke.step(.01);smoke.commit();
+  assert.equal(smoke.items.length,0);smoke.add({p});assert.equal(smoke.items[0],old);
 });
 
 test('live and rebounding balls keep identity rotation and exact Three.js instance transforms',()=>{

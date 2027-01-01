@@ -1,5 +1,6 @@
 import {HEAVY_INSTALL_SECONDS,DEMO_STAGES,HEAVY_CONCEPT,HEAVY_DUAL,HEAVY_FIRE_DURATION} from '../heavyConcept';
 import type {RobotHardware} from '../types';
+import {isDemonstration,type GalleryMotion} from './galleryMotion';
 
 export const dualAxes=['肩部偏航','肩部抬升','上臂旋转','肘部屈伸','前臂旋转','腕部俯仰','腕部旋转','夹爪开合'];
 export const heavyAxes=['基座偏航','大臂俯仰','肘部齿轮','前臂旋转','腕部俯仰','腕部带传动','夹爪开合'];
@@ -15,6 +16,8 @@ export function clipsFor(m:RobotHardware){
   const clips:Clip[]=[];
   function add(label:string,duration:number,at=0){clips.push({label,at,duration});}
   if(m.drone_count){
+    add('无人机撞击',12);
+    if(m.slot===2764)add('四机弹射',8);
     for(let i=0;i<m.drone_count;i++)add('机位 '+(i+1)+' 起降',8,8*i);
     add('平台升降',4);add('旋翼对转',4);add('机库偏航',5);add('机库俯仰',5);
     return clips;
@@ -31,15 +34,16 @@ export function clipsFor(m:RobotHardware){
   }else{
     add('云台偏航',5);
     if([2773,2774,2775].includes(m.slot))add('小轴微调',4);
-    if(m.slot===2774)add('云台横滚',5);
+    if(m.slot===2774)add('云台横滚',2*m.transform_time_s!);
     clips.push({label:'云台俯仰',duration:5,at:0,signedPitch:true});
     add('摩擦轮',4);
+    if(m.asset==='/assets/rm27/NJUSTProvincial.glb')add('舵轮转向',4);
     if(m.slot===2733)add('弹链传动',6);
     if(m.leg_type)add('轮腿伸缩',4);
     if(m.slot===2771)add('四连杆悬挂',4);
     add('云台瞄准',5);
     add('发射',3);
-    if(m.transform_allowed)add('过洞收展',6);
+    if(m.transform_allowed)add('过洞收展',m.slot===2774?2*m.transform_time_s!:6);
     if(m.capabilities.jump){add('普通跳',3);add('大跳',3);}
     if(m.step_climb_m||m.slot===2771)add('登阶',4);
     if(m.capabilities.self_righting)add('自行翻正',5);
@@ -51,7 +55,7 @@ export function clipsFor(m:RobotHardware){
 
 // Normalized travel is independent of the camera and of real time. The rigs
 // still sample their original local phases, including the heavy arm offsets.
-export type ShowClock={current:number;action:string;phase:number;held?:Record<string,number>};
+export type ShowClock={current:number;action:string;phase:number;held?:Record<string,number>;gallery?:GalleryMotion};
 export function samplePose(c:ShowClock,clip:Clip|undefined,phase:number){
   c.action=clip?.label??'';
   // The exact end belongs to the next stage on the shared arm / deck rig.
@@ -78,6 +82,7 @@ export function travel(clip:Clip){
       position:(p:number)=>(1-Math.cos(p*2*Math.PI))/2};
   }
   const stops:Record<string,number>={
+    平动:.25,小陀螺:.18,自瞄:.25,
     展臂:1,收臂:1,双臂前伸:.37,取矿:.48,兑矿:.76,快换:1,安装模块:1,
     云台瞄准:.24,自行翻正:.36,发射:clip.duration===HEAVY_FIRE_DURATION?.18:.32,
     摩擦轮:.41,旋翼对转:.41,底盘行驶:.45,
@@ -93,13 +98,13 @@ export function createPose(){
   let active:Clip|undefined,range:ReturnType<typeof travel>|undefined;
   let returning:Clip|undefined;
   let position=0,start=0,target=0,elapsed=0,duration=0;
-  let playing=false,reverse=false;
+  let playing=false,reverse=false,once=false,finished=false;
   let release:Record<string,number>|undefined;
   function set(clip:Clip|undefined,value:number,animate:boolean,hold=false){
     const previous=active??returning;
-    playing=false;
+    playing=finished=false;
     // Leave the controls idle immediately while the joints come to rest.
-    returning=!clip&&animate&&previous&&!oreSteps[previous.label]?previous:undefined;
+    returning=!clip&&animate&&previous&&!oreSteps[previous.label]&&!isDemonstration(previous.label)?previous:undefined;
     release=returning&&clock.held?{...clock.held}:undefined;
     if(!hold&&!release)delete clock.held;
     active=clip;
@@ -111,12 +116,13 @@ export function createPose(){
     elapsed=0;
     update(0);
   }
-  function play(clip:Clip){
+  function play(clip:Clip,complete=false){
     const feed=clip.label==='弹链传动';
-    const phase=active===clip&&position<1?clock.phase:feed?clock.held?.[clip.label]??0:0;
+    const phase=active===clip&&!finished&&position<1?clock.phase:feed?clock.held?.[clip.label]??0:0;
     set(clip,0,false,feed);
     if(clock.held)delete clock.held[clip.label];
     playing=true;
+    once=complete;
     reverse=reverseAtEnd.has(clip.label);
     elapsed=phase;
     update(0);
@@ -139,12 +145,20 @@ export function createPose(){
         return playing;
       }
       const seconds=active.label==='快换'||active.label==='安装模块'?HEAVY_INSTALL_SECONDS:active.duration;
-      elapsed=(elapsed+Math.min(dt,.08)/seconds)%(reverse?2:1);
+      elapsed+=Math.min(dt,.08)/seconds;
+      if(once&&elapsed>=1){
+        playing=false;finished=true;
+        position=target=range.position(1);
+        samplePose(clock,active,1);
+        return false;
+      }
+      elapsed%=reverse?2:1;
       const phase=elapsed>1?2-elapsed:elapsed;
       position=range.position(phase);
       samplePose(clock,active,phase);
       return true;
     }
+    if(finished)return false;
     elapsed=Math.min(duration,elapsed+Math.min(dt,.08));
     const u=duration?elapsed/duration:1;
     const weight=u*u*(3-2*u);
@@ -162,9 +176,13 @@ export function createPose(){
 }
 
 // Display choreography only. Leg lengths use the active chassis limits.
+export function displayLegLength(m:RobotHardware){
+  // ORIGIN's loaded axle can hit the lower stop before all preload settles.
+  const rest=m.slot===2735?m.hip_height_m!-m.wheel_radius_m:m.leg_nominal_m!;
+  return Math.min(m.leg_max_m!,Math.max(m.leg_min_m!,rest));
+}
 export function legMotion(m:RobotHardware,c:ShowClock){
-  // ORIGIN's spring command includes preload. Start demonstrations at the loaded axle.
-  const nominal=m.slot===2735?m.hip_height_m!-m.wheel_radius_m:m.leg_nominal_m!,low=m.leg_min_m!,high=m.leg_max_m!;
+  const nominal=displayLegLength(m),low=m.leg_min_m!,high=m.leg_max_m!;
   let length=nominal,hip=0,lift=0,tilt=0;
   const p=c.phase;
   const ease=(a:number,b:number)=>{

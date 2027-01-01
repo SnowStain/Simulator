@@ -22,6 +22,8 @@ function load(name,extra=''){
   return scope.exports;
 }
 for(const name of ['lightStrips','world','commandView','teamMaterials','rigidMeshes'])deps['./'+name]=load(name+'.ts');
+deps['./player/galleryFlight']=load('player/galleryFlight.ts');
+deps['./matrixArmor']={};
 const {buildDeck,belowDeck,droneSeatHeight,droneSeatOffset}=load('HangarDeck.tsx','\nexport {buildDeck};');
 
 const {gameDeck,assistHeight,assemble}=deps['./as4Rig.mjs'];

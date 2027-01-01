@@ -1,15 +1,17 @@
-import {studioStrips} from './robotStrips';
+import {mountMatrixArmor} from './matrixArmor';
+import {robotStrips,studioStrips} from './robotStrips';
 import {bindLobSight} from './lobSight';
 import {bindA234Drive} from './a234';
 import {installFeedLight} from './feedLight';
 import {bindBalanceDrive} from './balancePitch';
+import {bindProvincialDrive} from './allianceSuspension';
 import {bindLauncherRollers,wheelChannels} from './robotRig';
 import {bindGroundOptics} from './groundOptics';
-import {dualAxes,legMotion,type ShowClock} from './player/showMotion';
+import {dualAxes,displayLegLength,legMotion,type ShowClock} from './player/showMotion';
 import {bindHeadSwap} from './player/headSwap';
 import type {Stage} from './player/hangarView';
 import {gimbals} from './player/formation';
-import {bindDogleg} from './dogleg';
+import {bindDogleg,radius as dogRadius} from './dogleg';
 import {bindFoldingOmni} from './foldingOmni';
 import {sentryTrack} from './sentryYaw';
 import {bindOmniInspection,omniTransition} from './rmCad';
@@ -22,7 +24,7 @@ import {Pause,Play,RotateCw,ScanLine,Wrench} from 'lucide-react';
 import {studioRobot} from './studioRobot';
 import {LED_COLORS} from './teamMaterials';
 import {useRobotScene,isCustomAsset} from './customModels';
-import {DeckPreview} from './HangarDeck';
+import {deckAsset,DeckPreview} from './HangarDeck';
 import {applyArmorNumber,legRig,poseLegs} from './robotRig';
 import {HEAVY_CONCEPT,HEAVY_DUAL,DEMO_STAGES,robotAssetUrl,heavyDemoShot,poseHeavyShot} from './heavyConcept';
 import {bindDualHeavy} from './dualHeavy';
@@ -44,16 +46,26 @@ export class PreviewBoundary extends Component<{children:ReactNode;onRetry:()=>v
   render(){return this.state.failed?<div className="hangar-preview-failure"><ScanLine size={32}/><p>3D 模型暂时无法加载</p><button onClick={this.props.onRetry}>重新加载</button></div>:this.props.children;}
 }
 
-type PreviewProps={clock?:ShowClock;model:RobotHardware;slot:number;team:TeamId;demo:boolean;reduced?:boolean;stage?:Stage};
-export function PreviewModel({model,slot,team,demo,clock,reduced,stage}:PreviewProps){
-  if(model.role==='aerial'&&model.drone_count&&model.drone&&!isCustomAsset(model.asset)){
+type PreviewProps={matrix?:boolean;clock?:ShowClock;model:RobotHardware;slot:number;team:TeamId;demo:boolean;reduced?:boolean;stage?:Stage};
+const deckModel=(model:RobotHardware)=>model.role==='aerial'&&model.drone_count&&model.drone&&!isCustomAsset(model.asset);
+function swappableHeads(model:RobotHardware){
+  const heads=gimbals[model.slot];
+  return heads&&(model.asset===heads.base||model.asset===heads.alternate)?heads:undefined;
+}
+// The gallery binds both heads up front so the live mechanism can swap without a reload.
+export function galleryAssets(model:RobotHardware){
+  if(deckModel(model))return [deckAsset(model)];
+  const heads=swappableHeads(model);
+  return heads?[heads.alternate,heads.base]:[model.asset];
+}
+export function PreviewModel({matrix,model,slot,team,demo,clock,reduced,stage}:PreviewProps){
+  if(deckModel(model)){
     return <DeckPreview model={model} team={team} clock={clock} demo={demo}/>;
   }
-  const heads=gimbals[model.slot];
-  if(clock&&heads&&(model.asset===heads.base||model.asset===heads.alternate)){
-    return <SwappablePreview {...{model,slot,team,demo,clock,reduced,stage}}/>;
+  if(clock&&swappableHeads(model)){
+    return <SwappablePreview {...{matrix,model,slot,team,demo,clock,reduced,stage}}/>;
   }
-  return <VehiclePreview model={model} slot={slot} team={team} clock={clock} demo={demo}/>;
+  return <VehiclePreview matrix={matrix} model={model} slot={slot} team={team} clock={clock} demo={demo}/>;
 }
 
 function SwappablePreview(props:PreviewProps){
@@ -62,7 +74,7 @@ function SwappablePreview(props:PreviewProps){
   return <VehiclePreview {...props} alternate={scene}/>;
 }
 
-function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:PreviewProps&{alternate?:THREE.Object3D}){
+function VehiclePreview({matrix,model,slot,team,demo,clock,alternate,reduced,stage}:PreviewProps&{alternate?:THREE.Object3D}){
   const scene=useRobotScene(alternate?gimbals[model.slot].base:model.asset),body=useRef<THREE.Group>(null);
   const asset=useMemo(()=>{const robot=studioRobot(scene,team);installFeedLight(robot);return robot;},[scene,team]);
   const studio=useThree(state=>state.scene);
@@ -79,9 +91,9 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
     if(dual)box.min.y=0;
     // The exported 305 has extended legs. The preview poses them at nominal
     // length and lifts the body by the change in extension each frame.
-    if(model.slot===305)box.min.y=model.hip_height_m!-model.leg_nominal_m!-model.wheel_radius_m;
+    if(model.slot===305||clock&&model.slot===2735)box.min.y=model.hip_height_m!-displayLegLength(model)-model.wheel_radius_m;
     return {center:box.getCenter(new THREE.Vector3()),size:box.getSize(new THREE.Vector3()),floor:box.min.y};
-  },[scene,dual,model.slot,model.hip_height_m,model.leg_nominal_m,model.wheel_radius_m]);
+  },[scene,dual,model,clock]);
   const sizing=useMemo(()=>{
     const {center,size,floor}=baseBounds;
     if(clock)return {scale:1,center,floor};
@@ -114,9 +126,15 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
     const rotors:THREE.Object3D[]=[],masts:THREE.Object3D[]=[],wheels:THREE.Object3D[]=[];
     asset.traverse(node=>{if(node.name.startsWith('Rotor_')&&!(node instanceof THREE.Mesh))rotors.push(node);if(node.name.startsWith('FoldMast_')&&!(node instanceof THREE.Mesh))masts.push(node);if(/^Wheel_\d+$/.test(node.name)&&!(node instanceof THREE.Mesh))wheels.push(node);if(node.name.startsWith('CarriedUnit_'))node.visible=false;});
     wheels.sort((a,b)=>Number(a.name.slice(6))-Number(b.name.slice(6)));
-    return {channels:wheelChannels(asset,wheels),drivePitch:bindBalanceDrive(asset),rollers:bindLauncherRollers(asset),optics:bindGroundOptics(asset),roll:asset.getObjectByName('Roll'),rollInput:asset.getObjectByName('TdtRollInput'),minor:asset.getObjectByName('SmallYaw'),arms,rotors,masts,wheels,legs:legRig(asset),turret:asset.getObjectByName('Turret'),pitch:asset.getObjectByName('GunPitch'),lift:asset.getObjectByName('GunElevator'),steering:[0,1,2,3].map(i=>asset.getObjectByName('SteerModule_'+i))};
+    return {provincial:bindProvincialDrive(asset),channels:wheelChannels(asset,wheels),drivePitch:bindBalanceDrive(asset),rollers:bindLauncherRollers(asset),optics:bindGroundOptics(asset),minor:asset.getObjectByName('SmallYaw'),arms,rotors,masts,wheels,legs:legRig(asset),turret:asset.getObjectByName('Turret'),pitch:asset.getObjectByName('GunPitch'),lift:asset.getObjectByName('GunElevator'),steering:[0,1,2,3].map(i=>asset.getObjectByName('SteerModule_'+i))};
   },[asset]);
-  useLayoutEffect(()=>applyArmorNumber(asset,String(slot)),[asset,slot]);
+  useLayoutEffect(()=>{
+    if(matrix&&!isCustomAsset(model.asset)){
+      const release=mountMatrixArmor(robotStrips(asset,model.asset),String(slot));
+      if(release)return release;
+    }
+    return applyArmorNumber(asset,String(slot));
+  },[asset,model.asset,slot,matrix]);
   useEffect(()=>()=>{asset.traverse(node=>{if(node instanceof THREE.Mesh)(Array.isArray(node.material)?node.material:[node.material]).forEach(m=>m.dispose());});},[asset]);
   const shot=useRef<THREE.Mesh>(null),step=useRef<THREE.Mesh>(null);
   const bounds=useMemo(()=>new THREE.Box3(),[]);
@@ -127,8 +145,8 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
   const exchange=useMemo(()=>{
     if(!alternate)return;
     const donor=studioRobot(alternate,team);
-    const swap=bindHeadSwap(asset,donor,three);
-    return {donor,swap};
+    const optics=bindGroundOptics(donor),swap=bindHeadSwap(asset,donor,three);
+    return {donor,swap,optics};
   },[asset,alternate,team]);
   const invalidate=useThree(s=>s.invalidate);
   useLayoutEffect(()=>{
@@ -148,38 +166,64 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
   useFrame((_,dt)=>{
     elapsed.current=demo?elapsed.current+Math.min(dt,.05):0;const t=clock?.current??elapsed.current;
     const p=clock?.phase??0,action=clock?.action,drive=action==='底盘行驶',held=clock?.held;
+    const gallery=clock?.gallery,galleryState=gallery?.state;
+    const firing=Number.isFinite(galleryState?.fire);
+    const fireTime=firing?galleryState!.fire:0;
+    const turn=galleryState?Math.atan2(Math.sin(galleryState.turn),Math.cos(galleryState.turn)):0;
+    if(galleryState)asset.rotation.y=turn;
+    if(dual&&galleryState)for(let i=0;i<2;i++)dual.travel(i,galleryState.rear);
     const wave=Math.sin(p*Math.PI*2),cycle=(1-Math.cos(p*Math.PI*2))/2;
     const axis=action?dualAxes.indexOf(action):-1;
     let shotAge=Infinity;
     if(workshop?.update(action,p)){/* Both wrists follow the active fixture. */}
+    else if(dual&&gallery?.arm?.section==='机械臂'&&!action){
+      dual.workshopPose(0,0);
+      for(const arm of dual.arms){
+        arm.unit.visible=arm.parked.visible=false;
+        arm.set(gallery.arm.hands.find(h=>h.s===arm.s)!.angles,.043);
+      }
+    }
+    else if(dual&&galleryState&&!action&&(gallery?.arm?.section==='发射'||
+      gallery?.arm?.section==='底盘运动'&&(gallery.held('自瞄')||firing||galleryState.target>0))){
+      shotAge=dual.preview(12.5,{yaw:galleryState.yaw-turn,pitch:galleryState.pitch,age:galleryState.fire});
+    }
     else if(dual&&axis>=0)dual.demonstrateAxis(axis,cycle);
     else if(dual&&action==='发射')shotAge=dual.preview(12.5,{yaw:0,...heavyDemoShot(t)});
     else if(action==='模块俯仰'||action==='腰部偏航'||action==='摩擦轮'||action==='吊射瞄具'){
       dual?.preview(12.5,{yaw:action==='腰部偏航'?.08*wave:0,pitch:action==='模块俯仰'?.18*cycle:0});
-    }else if(dual)shotAge=dual.preview(drive||action==='舵轮转向'?0:t);
+    }else if(dual)shotAge=dual.preview(drive||action==='舵轮转向'||action==='登阶'?0:t);
     sight?.(action==='吊射瞄具'?cycle:0);
-    if(dual&&shot.current)poseHeavyShot(shot.current,dual.module,body.current!,shotAge);
-    if(clock){
+    if(dual&&shot.current)poseHeavyShot(shot.current,dual.module,body.current!,firing?Infinity:shotAge);
+    if(clock&&!rig.provincial){
       const roll=held?.['底盘行驶']??(drive?p:0);
-      for(const [i,wheel] of rig.wheels.entries())wheel.rotation.z=rig.channels[i].forward*8*Math.PI*roll;
+      for(const [i,wheel] of rig.wheels.entries()){
+        const {forward,channel}=rig.channels[i];
+        wheel.rotation.z=forward*(8*Math.PI*roll+(gallery?.wheel(rig.steering[i]?i:channel)??0));
+      }
     }
     yawCover?.(!!stage?.coverOff);
     const feed=held?.['弹链传动'];
-    inspectOmni?.(action==='弹链传动'||feed!==undefined,action==='发射',feed??p);
+    inspectOmni?.(action==='弹链传动'||feed!==undefined,action==='发射'||firing,feed??(firing?fireTime%1:p));
     const trim=action==='小轴微调',aim=action==='云台瞄准';
-    const tracking=(model.slot===2773||model.slot===2774)&&(aim||(!clock&&demo))
+    const tracking=(model.slot===2773||model.slot===2774)&&(aim||model.slot===2774&&action==='云台偏航'||(!clock&&demo))
       ?sentryTrack(model.slot,clock?p:(t%5)/5):undefined;
     const pan=held?.['云台偏航']??(aim||action==='云台偏航'?wave:0);
     const tilt=held?.['云台俯仰']??(action==='云台俯仰'?wave:0);
     const limits=model.pitch_limits_rad;
     const angle=limits?tilt*(tilt<0?-limits[0]:limits[1]):tilt*.36;
-    const yaw=tracking?.yaw??(clock?pan*.9+(trim?wave*.16:0):demo?Math.sin(t*.65)*.5:0);
+    const yaw=(tracking?.yaw??(clock?pan*.9+(trim?wave*.16:0):demo?Math.sin(t*.65)*.5:0))+(galleryState?.yaw??0)-turn;
     if(rig.turret)rig.turret.rotation.y=yaw;
-    const spin=dual&&!clock&&shotAge<.5?shotAge*Math.PI*16:
+    const spin=firing?fireTime*Math.PI*16:dual&&!clock&&shotAge<.5?shotAge*Math.PI*16:
       (held?.['摩擦轮']??(action==='摩擦轮'||action==='发射'?p:0))*Math.PI*16;
-    if(!dual||action==='摩擦轮'||action==='发射')rig.rollers(spin);
-    if(rig.pitch)rig.pitch.rotation.z=clock?(aim?cycle*.36:angle):model.slot===2774?-19*Math.PI/180:demo&&!model.transform_allowed?Math.sin(t*.8)*.13:0;
+    if(!dual||action==='摩擦轮'||action==='发射'||firing)rig.rollers(spin);
+    if(rig.pitch)rig.pitch.rotation.z=clock?(aim?cycle*.36:angle)+(galleryState?.pitch??0):model.slot===2774?-19*Math.PI/180:demo&&!model.transform_allowed?Math.sin(t*.8)*.13:0;
     let folded=clock?held?.['过洞收展']??(action==='过洞收展'?cycle:0):model.transform_allowed&&demo?(1-Math.cos(t*.9))/2:0;
+    // TDT's rear bay only follows the major yaw. The roll, trim and pitch
+    // linkage are all posed together by the same tdtAxes call as CourtScene.
+    if(model.slot===2774&&clock){
+      const roll=held?.['云台横滚']??(action==='云台横滚'?cycle:0);
+      folded=action==='过洞收展'&&gallery?gallery.terrain.state.fold:action==='云台横滚'||action==='过洞收展'?1-Math.abs(2*p-1):Math.max(folded,roll);
+    }
     if(model.slot===2733&&folded>0&&rig.turret&&rig.pitch){
       const pose=omniTransition(yaw,rig.pitch.rotation.z,1,folded);
       rig.turret.rotation.y=pose.yaw;
@@ -191,18 +235,17 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
     rig.drivePitch(elevation);
     const swapping=exchange?.swap.update(three,dt,!!reduced,spin);
     if(swapping)invalidate();
-    foldOmni(folded,motion?[motion.length,motion.length]:undefined,motion?.hip,tracking?.fine??(aim||trim?wave*.16:0));
+    foldOmni(folded,motion?[motion.length,motion.length]:undefined,motion?.hip,tracking?.fine??(aim||trim?wave*.16:galleryState?.fine??0));
     if(rig.minor&&rig.turret&&(trim||action==='云台偏航')){
       rig.minor.rotation.y=trim?yaw:0;
       yawDrive?.(rig.minor.rotation.y);
       rig.turret.rotation.y=trim?0:yaw;
     }
-    if(clock&&rig.roll&&rig.rollInput){
-      rig.roll.rotation.x=-Math.PI/2*(held?.['云台横滚']??(action==='云台横滚'?cycle:0));
-      rig.rollInput.rotation.x=rig.roll.rotation.x*rig.rollInput.userData.rollRatio;
-    }
     rig.optics.steer(model.slot===2733&&rig.turret?rig.turret.rotation.y:yaw,elevation);
-    dogleg?.demo(clock?held?.['四连杆悬挂']??(action==='登阶'||action==='四连杆悬挂'?cycle:0):demo?(1-Math.cos(t*.9))/2:0);
+    if(dogleg&&galleryState&&action==='登阶'){
+      asset.rotation.z=0;asset.position.setScalar(0);
+      for(let i=0;i<2;i++)dogleg.pose(i,dogRadius-1000*galleryState.rear,dogRadius);
+    }else dogleg?.demo(clock?held?.['四连杆悬挂']??(action==='四连杆悬挂'?cycle:0):demo?(1-Math.cos(t*.9))/2:0);
     if(rig.lift)rig.lift.position.y=-(model.muzzle_z_m-(model.folded_muzzle_z_m??model.muzzle_z_m))*folded;
     for(const mast of rig.masts){const rest=mast.userData.rest_height_m,height=rest+(mast.userData.folded_height_m-rest)*folded;mast.scale.y=height/rest;mast.position.y=mast.userData.base_z_m+height/2;}
     rig.arms.forEach((arm,i)=>{
@@ -213,7 +256,16 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
       if(stockMast(model.asset))stockClosure(arm.jaws,q[6],d.jaw_travel_m);
       else arm.jaws.forEach((jaw,k)=>{if(jaw)jaw.position.z=-(k?1:-1)*(.018+q[6]*d.jaw_travel_m);});
     });
-    rig.steering.forEach(node=>{if(node)node.rotation.y=clock?(action==='舵轮转向'?wave*.65:0):demo?Math.sin(t*.9)*.65:0;});
+    if(rig.provincial){
+      const roll=held?.['底盘行驶']??(drive?p:undefined);
+      const manual=held?.['舵轮转向']??(action==='舵轮转向'?wave:undefined);
+      rig.provincial(galleryState?galleryState.forward+galleryState.scrollX:0,
+        galleryState?-(galleryState.side+galleryState.scrollY):0,-turn,dt,false,
+        manual!==undefined?manual*Math.PI/2:roll!==undefined?0:undefined,
+        roll!==undefined?8*Math.PI*roll:undefined);
+    }
+    // Gallery +side is -Z. Module 0 sits at +Z, matching gallery channel 0.
+    rig.steering.forEach((node,i)=>{if(node)node.rotation.y=clock?(action==='舵轮转向'?wave*.65:0)+(gallery?.steer(i)??0):demo?Math.sin(t*.9)*.65:0;});
     const nominal=model.leg_nominal_m??.2;let length=demo&&rig.legs?nominal+(model.leg_max_m!-nominal)*(1-Math.cos(t*1.2))*.5:nominal,hip=0,lift=length-nominal;
     if(motion){
       ({length,hip,lift}=motion);
@@ -241,9 +293,14 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
     for(const rotor of rig.rotors)if(demo&&!clock)rotor.rotation.y+=dt*24;
     const head=three?exchange?.swap:undefined;
     const gun=head?.gun??cadPitch??rig.pitch;
+    if(gallery){
+      gallery.optics=swapping?undefined:three?exchange?.optics:rig.optics;
+      gallery.barrel=dual?.module??gun;
+      gallery.ready=!swapping&&(dual?Number.isFinite(shotAge):!!gun);
+    }
     if(clock&&!dual&&shot.current&&gun){
       const age=(p*4)%1;
-      shot.current.visible=!swapping&&action==='发射'&&age<.65;
+      shot.current.visible=!swapping&&!firing&&action==='发射'&&age<.65;
       if(shot.current.visible){
         const v=shot.current.position,outlet=head?head.muzzle:muzzle;
         gun.updateWorldMatrix(true,false);
@@ -253,11 +310,11 @@ function VehiclePreview({model,slot,team,demo,clock,alternate,reduced,stage}:Pre
         body.current!.worldToLocal(v);
       }
     }
-    if(body.current){const scale=THREE.MathUtils.damp(body.current.scale.x,sizing.scale,5,dt);body.current.scale.setScalar(scale);body.current.position.set(-sizing.center.x*scale,(-sizing.floor+(rig.legs||motion?lift:0))*scale+(model.role==='aerial'&&demo?.08+.035*Math.sin(t):0),-sizing.center.z*scale);}
+    if(body.current){const scale=THREE.MathUtils.damp(body.current.scale.x,sizing.scale,5,dt);body.current.scale.setScalar(scale);body.current.position.set(-sizing.center.x*scale*(1-(galleryState?.course??0)),(-sizing.floor+(rig.legs||motion?lift:0))*scale+(model.role==='aerial'&&demo?.08+.035*Math.sin(t):0),-sizing.center.z*scale);}
   },-.5);
   return <group ref={body} scale={initialScale.current} position={[-sizing.center.x*sizing.scale,-sizing.floor*sizing.scale,-sizing.center.z*sizing.scale]}><primitive object={asset}/>
     {workshop&&<primitive object={workshop.root}/>}
-    {clock&&!!model.step_climb_m&&<mesh ref={step} visible={false} receiveShadow>
+    {clock&&!clock.gallery&&!!model.step_climb_m&&<mesh ref={step} visible={false} receiveShadow>
       <boxGeometry args={[.56,model.step_climb_m,.64]}/><meshStandardMaterial color="#504267"/>
     </mesh>}
     {dual?<HeavyPreviewRound ball={shot}/>:clock&&<mesh ref={shot} visible={false}><sphereGeometry args={[.0085,12,8]}/><meshBasicMaterial color={model.role==='infantry'||model.role==='sentry'?'#baff52':'#ffcc79'}/></mesh>}</group>;

@@ -137,6 +137,7 @@ impl Seat {
 #[derive(Default)]
 struct Room {
     league: bool,
+    matrix_armor: bool,
     cloud: cloud::Lobby,
     dedicated: bool,
     log: Vec<V>,
@@ -187,6 +188,20 @@ fn profile_ok(slot: &str, v: &V) -> bool {
         && ["burst", "cooling"].iter().any(|s| v["weapon"] == *s)
 }
 impl Room {
+    fn armor_style(&self) -> &'static str {
+        if self.matrix_armor { "matrix" } else { "classic" }
+    }
+    fn choose_armor(&mut self, q: &V) -> Result<(), String> {
+        if self.busy {
+            return Err("只能在赛前选择装甲板".into());
+        }
+        self.matrix_armor = match q["armor_style"].as_str() {
+            Some("classic") => false,
+            Some("matrix") => true,
+            _ => return Err("无效的装甲板样式".into()),
+        };
+        Ok(())
+    }
     fn map(&self) -> &'static str {
         if self.league { RMUL_MAP } else { "rmuc2027" }
     }
@@ -306,6 +321,7 @@ impl Room {
     fn lobby(&self, i: Option<usize>, download: bool) -> V {
         let mut result = json!({"busy":self.busy,"dedicated":self.dedicated,"you":i.map(|k|&self.players[k].public),"players":self.players.iter().enumerate().map(|(j,p)|{let mut v=p.public.clone();v["ready"]=json!(p.ready);v["host"]=json!(j==0);v}).collect::<Vec<_>>()});
         result["map"] = json!(self.map());
+        result["armor_style"] = json!(self.armor_style());
         for (row, seat) in result["players"].as_array_mut().unwrap().iter_mut().zip(&self.players) {
             row["ping"] = seat.ping.summary(Instant::now());
             row["rigs_synced"] = json!(self.rigs_synced(seat));
@@ -492,6 +508,7 @@ impl Room {
         if mounts != json!({}) { meta["private_mounts"] = mounts; }
         if layouts != json!({}) { meta["private_armor"] = layouts; }
         meta["detailed_mechanisms"] = json!(detailed_mechanisms);
+        meta["armor_style"] = json!(self.armor_style());
         if let Some(s) = series { meta["rmul_series"] = s.clone(); }
         let credentials = json!({"ok":true,"match_id":self.id,"player_id":user.token});
         self.log.clear();
@@ -664,7 +681,7 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
                 m.retain(|k, _| {
                     matches!(
                         k.as_str(),
-                        "skins" | "season" | "map" | "match_id" | "duration" | "dt"
+                        "skins" | "armor_style" | "season" | "map" | "match_id" | "duration" | "dt"
                     )
                 });
             }
@@ -1002,6 +1019,8 @@ fn process(app: &Shared, path: &str, q: &V) -> Result<V, String> {
             return Err("无效机位或型号".into());
         }
         room.league = league;
+        room.matrix_armor = false;
+        if q.get("armor_style").is_some() { room.choose_armor(q)?; }
         let mut public = json!({"team":q["team"],"slot":q["slot"],"model":q["lineup"][q["slot"].to_string()],"name":"本地玩家"});
         set_crew(&mut public, &q["crew"]);
         room.players = vec![Seat::new(public)];
@@ -1070,6 +1089,9 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
                 .filter(|id| cache.iter().take(32).any(|v| v.as_str() == Some(*id)))
                 .map(str::to_owned).collect();
         }
+    }
+    if !room.busy && !room.dedicated && room.players.is_empty() && !room.cloud.has_creator() {
+        room.matrix_armor = false;
     }
     if path == "lan/state" {
         return Ok(room.lobby(i, !cloud));
@@ -1165,6 +1187,12 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
             let mut result = room.lobby(Some(k), false);
             result["player_id"] = json!(room.players[k].token);
             return Ok(result);
+        }
+        "lan/armor" => {
+            if cloud || room.dedicated || i != Some(0) {
+                return Err("仅房主可以选择装甲板".into());
+            }
+            room.choose_armor(q)?;
         }
         "lan/ready" => {
             let k = i.ok_or("机位已释放")?;

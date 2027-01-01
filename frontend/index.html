@@ -8,8 +8,14 @@
   <title>ARTINXSoul · RoboMaster 机器人对抗模拟器</title>
 </head>
 <body style="margin:0;background:#0f091f;color:#f2f5f7">
-  <div id="root"><div style="height:100dvh;display:grid;place-items:center;background:radial-gradient(#402580,#0f091f 65%)">
-    <img width="156" height="156" style="mix-blend-mode:screen" src="/assets/artinx-laboratory.png" alt="ARTINX LABORATORY"/>
+  <div id="root"><div class="soul-transfer">
+    <!-- transfer-style -->
+    <div class="transfer-inner">
+      <div class="transfer-brand">ARTINX<span>Soul</span></div>
+      <strong role="status">正在启动模拟器</strong>
+      <progress aria-label="加载进度"></progress>
+      <small></small><div class="transfer-actions"></div>
+    </div>
   </div></div>
   <script type="module" src="/src/entry.ts"></script>
 </body>

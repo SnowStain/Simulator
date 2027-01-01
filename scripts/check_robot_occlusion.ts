@@ -10,6 +10,7 @@ import {bindRobotLod,preloadRobotLod} from '../frontend/src/robotLod';
 import {batchMatchJoints} from '../frontend/src/matchBatches';
 import {HEAVY_DUAL} from '../frontend/src/heavyConcept';
 import {readOcclusion,attachRobotOcclusion,occlusionKey} from '../frontend/src/robotOcclusion';
+import {matrixBody} from '../frontend/src/armorChassis';
 import catalog from '../player/catalog.json';
 
 const file=readFileSync('frontend/src/robotOcclusion.bin'),links=readOcclusion(file);
@@ -35,6 +36,12 @@ for(const url of urls){
     original.set(o,g);
     surfaceVertices+=v.count;
     const key=occlusionKey(g);
+    const body=matrixBody(g,key);
+    if(body){
+      const bodyKey=occlusionKey(body)!;
+      if(!links.has(bodyKey)||links.get(bodyKey)!==body.attributes.aOcclusion)throw Error('Missing matrix chassis bake '+url);
+      unused.delete(bodyKey);
+    }
     if(key!==undefined&&links.get(key)===v){
       coveredVertices+=v.count;
       unused.delete(key);

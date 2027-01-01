@@ -17,18 +17,18 @@ const assetRevisions=new Map([
   ...Object.entries(rm26Assets),
   ...Object.entries(taurusNational),
   ['/assets/rm27/NJUST.glb','1366cb08fc65'],
-  ['/assets/rm27/NJUSTProvincial.glb','d2ce0b6e933d'],
+  ['/assets/rm27/NJUSTProvincial.glb','b7d471c5122e'],
   ['/assets/rm27/NJUSTRegional.glb','67302f87602b'],
-  ['/assets/rm27/ORIGIN.glb','f773e0081e3f'],
-  ['/assets/map-rmuc2027-terrain.glb','3e0ab08aa1cf'],
+  ['/assets/rm27/ORIGIN.glb','9f5b68e83a4e'],
+  ['/assets/map-rmuc2027-terrain.glb','48a74f04fb21'],
   ['/assets/drone-2761-spec2027.glb','570feb3fa36e'],
   ['/assets/drone-2764-spec2027.glb','570feb3fa36e'],
   [HEAVY_DUAL,'7b84ea5a94ef'],
   ['/assets/rm27/A234.glb','bf9835066911'],
   ['/assets/rm27/TDT.glb','d8ec99cf2f19'],
-  [HEAVY_CONCEPT,'10529abfc18a'],
-  ['/assets/rm27/balance.glb','c93413682b97'],
-  ['/assets/rm27/balance-three.glb','d7a032ec484d'],
+  [HEAVY_CONCEPT,'5689cc121d45'],
+  ['/assets/rm27/balance.glb','c46bbb9b52c1'],
+  ['/assets/rm27/balance-three.glb','e97ede369210'],
   ['/assets/robot-2711-spec2027.glb','589ab854e8fb'],
   ['/assets/robot-2712-spec2027.glb','ca4163ee8925'],
   ['/assets/robot-2733-spec2027.glb','924c8e233c45'],
@@ -212,7 +212,7 @@ const REVERSE_CARRY=[...CARRY.slice(0,5),PI];
 // Free moves interpolate joint angles so the elbow never changes branches
 // while the wrist passes near the mast. Rest-to-rest quintic from the HTML.
 const jointMove=(from:number[],to:number[],t:number)=>from.map((v,i)=>lerp(v,to[i],ease(t)));
-function wristFrame(angles:number[]){
+export function wristFrame(angles:number[]){
   const [yaw,shoulder,elbow,roll,bend,last]=angles;
   const q=orientation(yaw,shoulder+elbow,roll);
   const point=new THREE.Vector3(BASE,SHOULDER,0)
@@ -438,12 +438,15 @@ export function bindHeavyConcept(asset:THREE.Object3D,unit:THREE.Object3D,batchS
   round.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry=geometry;o.material=material;}});
   const beads=new THREE.InstancedMesh(geometry,material,32+hopperRounds.length);
   beads.name='HCFeedRounds';
+  // Three allocates instanceColor lazily. Precompile the loaded feed's
+  // shader with the court, even when both magazines start empty.
+  const shade=new THREE.Color();
+  beads.setColorAt(0,shade);
   beads.count=0;
   beads.frustumCulled=false;
   root.add(beads);
   const matrices=guides.map(()=>new THREE.Matrix4());
   const local=new THREE.Matrix4(),sample=new THREE.Vector3(),translation=new THREE.Matrix4();
-  const shade=new THREE.Color();
   const place=(p:THREE.Vector3,light=1)=>{
     beads.setColorAt(beads.count,shade.setScalar(light));
     beads.setMatrixAt(beads.count++,translation.makeTranslation(p.x,p.y,p.z));
@@ -1165,7 +1168,7 @@ export function demoCore(){
   return g;
 }
 let previewSampler:ReturnType<typeof demoCore>|undefined;
-export function previewHeavy(rig:HeavyRig,seconds:number,active:boolean,mechanism?:ReturnType<typeof demoCore>,axis?:{yaw:number;pitch:number;spinTime:number;lobLift?:number},joint=-1,cycle=0){
+export function previewHeavy(rig:HeavyRig,seconds:number,active:boolean,mechanism?:ReturnType<typeof demoCore>,axis?:{yaw:number;pitch:number;spinTime:number;lobLift?:number;age?:number},joint=-1,cycle=0,manual?:number[]){
   const t=active?seconds%24:0,core=mechanism??(previewSampler??=demoCore());
   const {bore,axis:pickupAxis}=demoSeat;
   let angles=HOME,opening=OPEN;
@@ -1203,8 +1206,8 @@ export function previewHeavy(rig:HeavyRig,seconds:number,active:boolean,mechanis
     if(joint===6)opening=lerp(OPEN,CLOSED,cycle);
     else angles[joint]=lerp(angles[joint],joint===0?degToRad(28):joint===3?bayGrip(0)[3]:HOME[joint],cycle*.5);
   }
-  const {age,pitch}=axis?{age:Infinity,pitch:axis.pitch}:heavyDemoShot(t-20);
-  rig.pose({angles,opening,seat:t>=9.65&&t<14?SEAT:undefined,held:(t>=2.5&&t<5.7)||(t>=8.45&&t<10.45),bays:t>=5.7&&t<8.45?1:0,
+  const {age,pitch}=axis?{age:axis.age??Infinity,pitch:axis.pitch}:heavyDemoShot(t-20);
+  rig.pose({angles:manual??angles,opening,seat:t>=9.65&&t<14?SEAT:undefined,held:(t>=2.5&&t<5.7)||(t>=8.45&&t<10.45),bays:t>=5.7&&t<8.45?1:0,
     preview:true,dock:t>=14&&t<20?demoBench:null,install:clamp((t-14)/6,0,1),lobLift:axis?.lobLift,aim:axis?.yaw??0,pitch,height:.64,reach:.3,ammo:100,age,time:axis?.spinTime??t,alive:true});
   if(active&&!axis)rig.wheels.forEach((wheel,i)=>{
     wheel.rotation.z=-(rig.root.position.x+([1,-1,-1,1][i])*rig.root.position.z)/.076903;

@@ -1,11 +1,14 @@
+import {panelTeam} from './player/lineupNames';
 import './mobile/device';
 import './mobile/phone.css';
 import {lazy,Suspense,useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Cpu,MemoryStick,Users,Eye} from 'lucide-react';
-import {Mark,Signature} from './player/Identity';
+import {HomeButton} from './player/MenuBar';
+import {Signature} from './player/Identity';
 import {clock,roleTitle,sides,teamTitle} from './player/formation';
 import {request} from './player/transport';
+import {ArmorPicker} from './player/ArmorPicker';
 import {CompetitionPicker} from './player/CompetitionPicker';
 import {SEASON_MAPS,PLAYER_TEAM_NAMES,competitionTitle,RMUL_MAP,formatControl,type TeamId} from './types';
 import {secondsLeft,type Live,type Panel,type Unit} from './hostTypes';
@@ -51,7 +54,7 @@ function Squad({state,team}:{state:Panel;team:TeamId}){
       const r=live?.robots.find(r=>r.team===team&&r.slot===p.slot);
       return <div className="seat" key={p.slot}>
         <b>{p.slot}</b>
-        <div><strong>{roleTitle(p)}</strong><small>{p.model}</small></div>
+        <div><strong>{roleTitle(p)}</strong><small title={p.model}>{panelTeam(p.model)}</small></div>
         <div className="identity"><strong title={p.name||''}>{p.name||'AI'}</strong>
           <small className={p.name&&!p.left&&!p.disconnected&&p.ready?'ready':''}>{p.left?'已离开':!p.name?'自动控制':p.disconnected?'断线保留':
             state.busy?p.loaded?'已加载':'加载中':p.ready?'已准备':'未准备'}</small></div>
@@ -146,6 +149,12 @@ function Host(){
       return token;
     }finally{setBusy(false);}
   }
+  async function changeArmor(armor_style:import('./types').ArmorStyle){
+    setBusy(true);setError('');
+    try{setPanel(await request<Panel>('/api/host/armor',{armor_style}));poll();}
+    catch(e){setError((e as Error).message);}
+    finally{setBusy(false);}
+  }
   async function changeMap(league:boolean){
     setBusy(true);setError('');
     try{setPanel(await request<Panel>('/api/host/map',{map:league?RMUL_MAP:SEASON_MAPS['2027']}));poll();}
@@ -170,8 +179,8 @@ function Host(){
   const notice=offline?'主持服务连接中断，正在重连':error||panel?.error;
   const canStart=!!panel&&panel.total>0&&panel.ready===panel.total&&!panel.busy&&!offline&&!busy;
   return <main className="bay host">
-    <header className="mast"><Mark/><div><small>ARTINX-SOUL　 /　 {competitionTitle('2027',panel?.map)}</small><h1>{cloudDesk?'云房间管理':'局域网主持'}</h1></div>
-      <nav><button onClick={returnHome} disabled={busy}>回到主页</button>{!cloudDesk&&panel&&!panel.busy&&<CompetitionPicker league={panel.map===RMUL_MAP}
+    <header className="mast menu-bar"><HomeButton onHome={returnHome} busy={busy}/><div><small>ARTINX-SOUL　 /　 {competitionTitle('2027',panel?.map)}</small><h1>{cloudDesk?'云房间管理':'局域网主持'}</h1></div>
+      <nav>{!cloudDesk&&panel&&!panel.busy&&<CompetitionPicker league={panel.map===RMUL_MAP}
         disabled={busy||offline||panel.total>0} onChange={changeMap}/>}
         {(['observer','referee'] as const).map(k=><button key={k} disabled={busy||offline} aria-pressed={role===k}
         onClick={()=>void changeRole(k)}>{k==='observer'?'观众':'裁判'}</button>)}
@@ -189,6 +198,7 @@ function Host(){
           <div className="url"><code>{panel.url}</code><button onClick={copy}>{copied?'已复制':'复制'}</button></div>
         </div>}
         {!panel.busy&&!panel.self_service&&<div className="host-mechanisms">
+          {panel.armor_style&&<ArmorPicker value={panel.armor_style} disabled={busy||offline} onChange={changeArmor}/>}
           <label><input type="checkbox" role="switch" checked={mechanisms} onChange={e=>setMechanisms(e.currentTarget.checked)} aria-describedby="host-physics-warning"/>开启物理模拟</label>
           <small id="host-physics-warning">物理模拟非常不稳定</small>
         </div>}

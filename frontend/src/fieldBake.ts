@@ -11,7 +11,7 @@ export function fieldParts(root:T.Object3D){
   root.updateWorldMatrix(true,true);
   root.traverseVisible(o=>{
     if(!(o instanceof T.Mesh)||!(o.material instanceof T.MeshStandardMaterial)||!fixed.has(o.material.name))return;
-    const panel=o.material.name==='Step27_Powder';
+    const panel=o.material.name==='Step27_Powder'||o.userData.leagueBake===true;
     solids.push(o);
     if(panel)panels.push(o);
     const {position,normal}=o.geometry.attributes;
@@ -37,6 +37,13 @@ type Bake=ReturnType<typeof readFieldBake>;
 let pending:Promise<Bake|null>|undefined;
 export function preloadFieldBake(){
   return pending??=fetch(new URL('./fieldBake.bin',import.meta.url))
+    .then(async r=>r.ok?readFieldBake(new Uint8Array(await r.arrayBuffer())):null)
+    .catch(()=>null);
+}
+
+let leaguePending:Promise<Bake|null>|undefined;
+export function preloadLeagueBake(){
+  return leaguePending??=fetch(new URL('./leagueBake.bin',import.meta.url))
     .then(async r=>r.ok?readFieldBake(new Uint8Array(await r.arrayBuffer())):null)
     .catch(()=>null);
 }

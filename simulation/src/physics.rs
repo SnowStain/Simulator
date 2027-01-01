@@ -325,6 +325,8 @@ fn motor_load(work: f64, efficiency: f64) -> f64 {
 struct BalanceMeter {
     #[cfg(test)]
     cap_flow_j: [f64;2],
+    #[cfg(test)]
+    auxiliary_j: f64,
     samples: usize,
     motor_j: f64,
     supply_j: f64,
@@ -359,6 +361,9 @@ pub struct PhysicsWorld {
     pub(super) detailed_mechanisms: bool,
     heavy_follow: Vec<HeavyFollow>,
     balance_rise: Vec<bool>,
+    released_hips: Vec<bool>,
+    backing_off: Vec<f64>,
+    control: Vec<balance_legs::Controller>,
     strokes: Vec<Stroke>,
     balance_meters: Vec<BalanceMeter>,
     dog_steps: Vec<Option<dogleg::Step>>,
@@ -381,6 +386,7 @@ pub struct PhysicsWorld {
     hulls: Vec<ColliderHandle>,
     rigs: Vec<mechanisms::Rig>,
     field_guards: Vec<Option<ColliderHandle>>,
+    deck_contacts: Vec<Option<ColliderHandle>>,
     carriers: Vec<Option<RigidBodyHandle>>,
     designs: Vec<Value>,
     last: Vec<[f64; 3]>,
@@ -561,6 +567,9 @@ impl PhysicsWorld {
         let mut world = Self {
             heavy_follow: vec![HeavyFollow::default(); robots.len()],
             balance_rise: vec![false; robots.len()],
+            released_hips: vec![false; robots.len()],
+            backing_off: vec![0.; robots.len()],
+            control: vec![balance_legs::Controller::default(); robots.len()],
             strokes: vec![Stroke::Idle; robots.len()],
             pipeline: PhysicsPipeline::new(),
             balance_meters: vec![BalanceMeter::default(); robots.len()],
@@ -593,6 +602,7 @@ impl PhysicsWorld {
             rigs: (0..robots.len()).map(|_| mechanisms::Rig::default()).collect(),
             detailed_mechanisms: true,
             field_guards: vec![None; robots.len()],
+            deck_contacts: vec![None; robots.len()],
             carriers: Vec::new(),
             designs: Vec::new(),
             last: Vec::new(),
@@ -826,9 +836,7 @@ impl PhysicsWorld {
             world.designs.push(d);
             world.last.push([r.x, r.y, r.z]);
             world.drive_last.push(Vector::zeros());
-            // A newly constructed hull still needs releasing if this world
-            // starts from a frame containing a destroyed balance infantry.
-            world.last_alive.push(r.alive || passive_balance::applies(r));
+            world.last_alive.push(r.alive);
             world.grasps.push(None);
             world.rescuing.push(None);
             world
@@ -889,16 +897,18 @@ impl PhysicsWorld {
                 SharedShape::cuboid(0.09, 0.10, 0.06),
             ),
         ];
-        let Some(legs) = legs else {
-            // The released axles are no longer fixed to the trunk. The 305
-            // rests on the 30 mm rollers under Chassis_CAD. Combine adjacent
+        // Fixed to the deck. Catch either end on a missed jump and through a roll.
+        if d["slot"] == 305 {
+            for side in [-1., 1.] {
+                for x in [-0.2575, 0.2575] {
+                    shapes.push((Isometry::translation(x, side * 0.1355, 0.184), SharedShape::ball(0.015)));
+                }
+            }
+            // Centre rollers also take load on a short jump. Combine adjacent
             // rollers on the same shaft into one contact across their width.
             for side in [-1., 1.] {
                 for x in [-0.030, 0.030] {
                     shapes.push((Isometry::translation(x, side * 0.096, 0.152), SharedShape::capsule_y(0.013, 0.015)));
-                }
-                for x in [-0.2575, 0.2575] {
-                    shapes.push((Isometry::translation(x, side * 0.1355, 0.184), SharedShape::ball(0.015)));
                 }
                 for (x, z) in [(0.11871, 0.16489), (0.15345, 0.16915)] {
                     shapes.push((Isometry::translation(x, side * 0.097, z), SharedShape::capsule_y(0.013, 0.015)));
@@ -908,9 +918,9 @@ impl PhysicsWorld {
             for x in [-0.248, 0.247] {
                 shapes.push((Isometry::translation(x, 0., 0.212), SharedShape::capsule_y(0.058, 0.010)));
             }
-            return ColliderBuilder::compound(shapes);
-        };
-        // Wheel spheres sit inside the tyre so the leg rays, not the spheres, carry it.
+        }
+        let Some(legs) = legs else { return ColliderBuilder::compound(shapes); };
+        // Sidewall guards are inset to leave static load to the tyre casts.
         for (side, leg) in [(-1.0, legs[0]), (1.0, legs[1])] {
             let y = side * n(d, "track_m") / 2.0;
             shapes.push((
@@ -919,7 +929,9 @@ impl PhysicsWorld {
                 } else {
                     Isometry::translation(-leg * swing.sin(), y, hip - leg * swing.cos())
                 },
-                SharedShape::ball(n(d, "wheel_radius_m") * 0.6),
+                if d["slot"] == 305 {
+                    SharedShape::round_cylinder(balance_tread_half_width(d)-0.003,n(d,"wheel_radius_m")-0.006,0.003)
+                } else { SharedShape::ball(n(d, "wheel_radius_m") * 0.6) },
             ));
         }
         ColliderBuilder::compound(shapes)
@@ -1047,6 +1059,11 @@ impl PhysicsWorld {
     #[cfg(test)]
     pub(super) fn cap_flow_j(&self, i: usize) -> [f64;2] {
         self.balance_meters[i].cap_flow_j
+    }
+
+    #[cfg(test)]
+    pub(super) fn auxiliary_j(&self, i: usize) -> f64 {
+        self.balance_meters[i].auxiliary_j
     }
 
     pub(super) fn start_live_clock(&mut self, elapsed: f64) {
@@ -1308,11 +1325,21 @@ impl PhysicsWorld {
             let r = &mut robots[i];
             let d = &self.designs[i];
             let h = self.handles[i];
-            if !self.last_alive[i] && r.alive && matches!(r.model_slot, Some(305 | 2735)) {
+            let powered = !r.main_offline() && now >= r.power_cutoff_until && r.battery_remaining_wh > 0.;
+            // Power loss releases both hips at the current velocity.
+            // The passive tyre forces and the deck contacts stop the chassis.
+            let release = balance_model(self.season, r.design_slot()) && (!r.alive || !powered);
+            if let Some(c) = self.deck_contacts[i] {
+                let fall = (-self.bodies[h].linvel().z * PHYSICS_DT).max(0.);
+                self.bodies[h].set_soft_ccd_prediction(if !release && fall > self.parameters.prediction_distance() { fall } else { 0. });
+                self.colliders[c].set_enabled(!release && !self.righting[i] && !self.balance_rise[i]
+                    && r.transform_progress == 0.);
+            }
+            if self.released_hips[i] && !release {
                 self.bodies[h].set_additional_solver_iterations(0);
                 // A 305 can settle astride the narrow central lip with its rollers
                 // embedded. Unfolding there pins both legs against the riser.
-                if r.model_slot == Some(305) && r.grounded && r.upright > 0.8 {
+                if !self.last_alive[i] && r.model_slot == Some(305) && r.grounded && r.upright > 0.8 {
                     // At a deck edge the released rollers can settle below the
                     // top plane. With both knees at the stop the hips then
                     // cannot swing upright. Reseat only on a clear, level deck.
@@ -1370,11 +1397,14 @@ impl PhysicsWorld {
                     self.colliders[handle].set_enabled(true);
                 }
                 self.balance_rise[i] = r.upright > 0.8 && r.grounded;
+                // A timed outage can end during a tumble. Preserve the actual
+                // joint angle until the powered hip has swung back underneath.
+                self.hip_angle[i] = if self.balance_rise[i] { 0. } else { r.hip_angle.unwrap_or_default() };
                 self.leg_cmd[i] = n(d, "leg_nominal_m");
             }
             // On its side the lower armour can be below the floor after
             // a collision. Keep the plate on the upper side of the floor mesh.
-            if r.design_slot() == 305 && r.tipped {
+            if r.design_slot() == 305 && r.tipped && (r.z-self.last[i][2]).abs()>1e-7 {
                 let slope = court.floor_slope_deg.to_radians().tan();
                 let mut lift = 0_f64;
                 if let Some(handle) = self.field_guards[i] {
@@ -1412,6 +1442,8 @@ impl PhysicsWorld {
                 }
                 self.strokes[i] = Stroke::Idle;
                 self.hip_angle[i] = 0.0;
+                self.control[i] = Default::default();
+                self.backing_off[i] = 0.;
                 self.upset_since[i] = -1.0;
                 self.righting[i] = false;
                 self.roll_sign[i] = 1.0;
@@ -1420,7 +1452,8 @@ impl PhysicsWorld {
             let wrap = |a: f64| {
                 (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
             };
-            let was_alive = self.last_alive[i];
+            let was_released = self.released_hips[i];
+            self.released_hips[i] = release;
             r.wheel_work_w = [0.; 4];
             r.wheel_current_a = [0.; 4];
             r.leg_current_a=[0.;4];
@@ -1433,9 +1466,12 @@ impl PhysicsWorld {
             let velocity = *self.bodies[h].linvel();
             let angular = *self.bodies[h].angvel();
             let a = &actions[i];
-            self.rigs[i].released(&mut self.colliders,passive_balance::applies(r)||self.balance_rise[i]||self.righting[i]);
-            if passive_balance::applies(r) {
-                if was_alive {
+            self.rigs[i].released(&mut self.colliders,release||self.balance_rise[i]||self.righting[i]);
+            if release {
+                if !was_released {
+                    self.control[i].disengage();
+                    self.backing_off[i] = 0.;
+                    self.upset_since[i] = -1.;
                     self.balance_rise[i] = false;
                     // Resolve all four small casters together on the released deck.
                     if r.design_slot()==2735 {self.bodies[h].set_additional_solver_iterations(8);}
@@ -1464,6 +1500,10 @@ impl PhysicsWorld {
                     self.balance_meters[i].sample(r);
                 }
                 passive_balance::support(&mut self.bodies[h], court, r, d);
+                if r.upright < 0.9 && r.transform_progress == 0. {
+                    let centres = std::array::from_fn(|k| vector![0., if k == 0 { -0.5 } else { 0.5 } * n(d,"track_m"), 0.]);
+                    self.rigs[i].sync(&mut self.colliders, r, d, centres, r.hip_angle.unwrap_or_default());
+                }
                 continue;
             }
             // A destroyed heavy can drive and aim briefly to clear an assembly.
@@ -1471,10 +1511,7 @@ impl PhysicsWorld {
             let clearing = r.role == "heavy"
                 && !r.red_card
                 && r.assembly_clear_until.is_some_and(|until| now + 1e-8 < until);
-            let powered = (r.alive || clearing)
-                && !r.main_offline()
-                && now >= r.power_cutoff_until
-                && r.battery_remaining_wh > 0.0;
+            let powered = (r.alive || clearing) && powered;
             let axes=(r.aim,r.pitch,r.tdt_major_yaw,r.a234_trim_yaw,r.taurus_trim_yaw);
             if !r.main_offline() && (r.role != "heavy" || r.alive || powered) {
                 let world_yaw = a.aim.unwrap_or(r.aim);
@@ -1858,6 +1895,18 @@ impl PhysicsWorld {
                 || (r.transform_progress == 0. && !a.transform.unwrap_or(a.crouch));
             let wrap_pi = |a: f64| (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
             let down = pose.rotation.inverse() * vector![0.0, 0.0, -1.0];
+            // A slow apex is not a foothold. Check the hull and armour too:
+            // on the roof neither suspension ray can reach the floor.
+            let braced_for_roll = serial && (self.righting[i] || -down.z < 0.8)
+                && [Some(self.hulls[i]), self.field_guards[i]].into_iter().flatten()
+                    .chain(self.rigs[i].supports()).any(|handle| {
+                    self.narrow.contact_pairs_with(handle).any(|pair| {
+                        let (other, sign) = if pair.collider1 == handle { (pair.collider2, -1.) }
+                            else { (pair.collider1, 1.) };
+                        pair.has_any_active_contact && self.colliders[other].parent().is_none()
+                            && pair.total_impulse().z * sign > 0.
+                    })
+                });
             // Hip angle that points the legs at the floor, once the floor lies in their plane.
             let mut floor_angle = None;
             if serial {
@@ -1871,8 +1920,8 @@ impl PhysicsWorld {
                         self.upset_since[i] = now;
                         self.roll_sign[i] = -self.roll_sign[i];
                     }
-                } else if -down.z < 0.6 && velocity.norm() < 0.5 && angular.norm() < 3.0 {
-                    // Upset and resting on something (a robot cannot hang still in the air).
+                } else if -down.z < 0.8 && (braced_for_roll || r.grounded)
+                    && velocity.norm() < 0.5 && angular.norm() < 3.0 {
                     if self.upset_since[i] < 0.0 {
                         self.upset_since[i] = now;
                     }
@@ -1891,6 +1940,9 @@ impl PhysicsWorld {
                 }
                 let rest = (alpha / std::f64::consts::TAU).round() * std::f64::consts::TAU;
                 let goal = if self.righting[i] {
+                    if -down.z > 0. && floor_angle.is_some_and(|angle| (angle-rest).abs() < std::f64::consts::FRAC_PI_2) {
+                        self.right_goal[i] = Some(rest);
+                    }
                     if let (None, Some(target)) = (self.right_goal[i], floor_angle) {
                         // From the roof the body keeps turning the way the legs swung, so the
                         // hips finish a full revolution; otherwise it turns back the short way.
@@ -1902,7 +1954,10 @@ impl PhysicsWorld {
                     }
                     floor_angle.unwrap_or(alpha)
                 } else {
-                    rest
+                    rest + if balance && powered && !rising && a.climb == 0. && a.jump == 0.
+                        && self.strokes[i] == Stroke::Idle && -down.z > 0.9 {
+                        self.control[i].hip
+                    } else { 0. }
                 };
                 if powered {
                     let rate=n(d,"hip_speed_rad_s");
@@ -1912,7 +1967,7 @@ impl PhysicsWorld {
             let righting = serial && self.righting[i];
             // Legs stay tucked until the body has rolled the floor close to their plane, so a leg
             // braced sideways cannot prop the body on its side.
-            let planted_angle = down.y.abs() < if balance { 0.65 } else { 0.45 }
+            let planted_angle = down.y.abs() < if balance { 0.8 } else { 0.45 }
                 && floor_angle.is_some_and(|f| (f - self.hip_angle[i]).abs() < 0.35);
             let can_actuate = balance && !disabled && !righting && !rising && -down.z > 0.8;
             if !can_actuate { self.strokes[i] = Stroke::Idle; }
@@ -1924,26 +1979,77 @@ impl PhysicsWorld {
             } else { None };
             if legged {
                 let loaded = r.wheel_loads_n[..2].iter().all(|load| *load > 0.);
+                let tyre_share = r.wheel_loads_n[..2].iter().sum::<f64>() / (r.mass_kg * 9.81);
+                let caught = down.x.abs() > n(d, "pitch_hold_rad").sin() && tyre_share < 0.8;
+                // A missed ledge can carry the belly and unload the tyres.
+                // Keep extending through the transfer back to the wheels,
+                // until the driver lets go or the chassis starts rolling away.
+                // A frontal impact can unload the tyres without a belly
+                // landing. Only lift away from a supported end, never drive
+                // up the wall while the stick is still held into it.
+                let supported_end = caught && [Some(self.hulls[i]), self.deck_contacts[i]]
+                    .into_iter().flatten().any(|handle| {
+                        self.narrow.contact_pairs_with(handle).any(|pair| {
+                            let (other, sign) = if pair.collider1 == handle { (pair.collider2, -1.) }
+                                else { (pair.collider1, 1.) };
+                            pair.has_any_active_contact && self.colliders[other].parent().is_none()
+                                && pair.manifolds.iter().any(|m| m.data.normal.z * sign > 0.5
+                                    && m.data.solver_contacts.iter().any(|c|
+                                        (pose.inverse() * c.point).x * forward_input < 0.))
+                        })
+                    });
+                let backing = can_actuate && balance_stance && a.climb == 0.
+                    && a.leg_height.is_none() && self.strokes[i] == Stroke::Idle
+                    && forward_input.abs() > 0.01 && approach_speed.abs() < 0.6
+                    && (self.backing_off[i] * forward_input > 0. ||
+                        (supported_end && r.grounded && forward_input * down.x > 0. && approach_speed.abs() < 0.35));
+                self.backing_off[i] = if backing { forward_input } else { 0. };
                 if can_actuate && balance_stance && self.strokes[i] == Stroke::Idle && loaded {
-                    if a.jump > 0. && now >= self.jump_ready[i] {
+                    // After a short landing the belly can rest on the lip
+                    // with both tyres barely brushing the lower tread.
+                    let supported = !caught && !backing && tyre_share > 0.5;
+                    if a.jump > 0. && now >= self.jump_ready[i] && supported {
                         self.strokes[i] = Stroke::begin(d, a.jump);
                         self.jump_ready[i] = now + n(d, "jump_cooldown_s");
                         self.arm_events.push(json!({"type":"jump","robot":r.id,"strength":a.jump}));
                     } else if let Some(edge) = ledge.as_ref() {
                         if approach_speed > 0. && edge.gap <= edge.launch_gap(d, approach_speed) {
-                            let strength = 0.5 * (edge.rise / n(d,"step_climb_m")).min(1.);
-                            self.strokes[i] = Stroke::begin(d, strength);
+                            // With the 305 centre rollers the belly must clear
+                            // the lip before both hubs cross it.
+                            let pulse = if edge.stairs && r.design_slot()==305 {0.6} else {0.5};
+                            let strength = pulse * (edge.rise / n(d,"step_climb_m")).min(1.);
+                            self.strokes[i] = Stroke::step(d, strength);
                             self.arm_events.push(json!({"type":"step_climb","robot":r.id,"rise":edge.rise}));
                         }
                     }
                 }
                 let nominal = n(d, "leg_nominal_m");
                 let wanted = if !powered {
-                    leg_min
+                    // With no knee current the passive spring opens towards
+                    // full travel, including while the wheels back-drive.
+                    if balance { leg_max } else { leg_min }
                 } else if rising {
                     nominal
                 } else if righting {
-                    if planted_angle { nominal } else { leg_min }
+                    if !planted_angle { leg_min }
+                    else if -down.z < 0.82 {
+                        // Reach past the knee or the inverted turret, then
+                        // transfer support without launching off the deck.
+                        let hip = pose * point![balance_axle_x(d),0.,n(d,"hip_height_m")];
+                        let floor = height_at(court, hip.x, hip.y);
+                        let sag = r.mass_kg * 9.81 / (2. * n(d,"leg_stiffness_npm"));
+                        (hip.z - floor - wheel_r + sag).clamp(nominal, leg_max)
+                    }
+                    else { nominal }
+                } else if r.design_slot()==2735 && r.transform_progress > 0. {
+                    // At full fold the caster and tread planes coincide with
+                    // the sampled CAD datum. Include the loaded spring sag.
+                    let sag = r.mass_kg * 9.81 / (2. * n(d,"leg_stiffness_npm"));
+                    let folded = n(d,"hip_height_m")-wheel_r+sag-self.parameters.prediction_distance();
+                    nominal + (folded-nominal)*r.transform_progress
+                } else if backing {
+                    // Lift progressively instead of delivering a jump pulse.
+                    (self.leg_cmd[i] + 0.5 * n(d, "leg_speed_mps") * PHYSICS_DT).min(leg_max)
                 } else if prepare_step {
                     // Keep stroke in reserve to push off the lower tread.
                     let rest = (leg_max + nominal) * 0.5 + r.mass_kg * 9.81 / (4. * n(d,"leg_stiffness_npm"));
@@ -1952,6 +2058,10 @@ impl PhysicsWorld {
                     if r.design_slot() == 2735 && ledge.as_ref().is_some_and(|e| e.stairs) {
                         let reach = folding_infantry::plates(2735, 0.)[0][0] - balance_axle_x(d);
                         (rest + reach * n(d, "pitch_hold_rad").sin()).min(leg_max)
+                    } else if r.design_slot() == 305 && ledge.as_ref().is_some_and(|e| e.stairs) {
+                        // Clear the leading rollers while keeping 15 mm of
+                        // commanded stroke in reserve for the next push.
+                        (leg_max - 0.015).max(rest)
                     } else { rest }
                 } else {
                     a.leg_height.filter(|_|balance_stance).unwrap_or(nominal).clamp(leg_min,leg_max)
@@ -1989,8 +2099,11 @@ impl PhysicsWorld {
             // when the nose meets the next riser. The front mechanism holds
             // the chassis level until the rear tyres can take load or the
             // driver backs off the lip. Don't start another lift on release.
-            let braced=!disabled && self.dog_steps[i].is_none() && self.climb_push_until[i]>=0.
-                && tracked.is_some_and(|g|dogleg::braced(court,&self.bodies[h],g));
+            let upper_axle=tracked.filter(|_|!disabled && self.dog_steps[i].is_none())
+                .and_then(|g|dogleg::upper_axle(court,&self.bodies[h],g))
+                .filter(|&front_high|if front_high {forward_input < -0.1}else{forward_input>=0.});
+            let braced=upper_axle.is_some() || (!disabled && self.dog_steps[i].is_none() && self.climb_push_until[i]>=0.
+                && tracked.is_some_and(|g|dogleg::braced(court,&self.bodies[h],g)));
             if braced {dogleg::level(&mut self.bodies[h],r.mass_kg);}
             let dog_step=self.dog_steps[i];
             if r.model_slot==Some(2712) && tracked.is_some(){
@@ -2127,7 +2240,7 @@ impl PhysicsWorld {
                         let compression = (free + extension - length).max(0.0);
                         // When the rear pair is between treads, the two belts
                         // carry both axles' springs and dampers through the frame.
-                        let load_share=if braced && wheel>=2 && matches!(r.model_slot,Some(2711|2712)) {2.0} else {1.0};
+                        let load_share=if braced && (wheel>=2)==upper_axle.unwrap_or(true) && matches!(r.model_slot,Some(2711|2712)) {2.0} else {1.0};
                         (load_share*(compression * n(d, "suspension_stiffness_npm")
                             - point_velocity.dot(&normal) * n(d, "suspension_damping_nspm")))
                         .clamp(0.0, r.mass_kg * 9.81 * 2.0)
@@ -2164,7 +2277,12 @@ impl PhysicsWorld {
             let feedback = can_actuate && balance_stance && !cycling && front_share == 0. && patch_count == 2 && patches[..2].iter().all(|p| p.2 > 0.);
             if feedback {
                 let rate = (pose.rotation.inverse() * angular).x;
-                let transfer = balance_legs::roll_transfer((-down.y).clamp(-1.,1.).asin(), rate,
+                // Bank into the turn only as far as both legs can travel.
+                let mean = 0.5 * (r.legs[0] + r.legs[1]);
+                let travel = (mean-leg_min).min(leg_max-mean).max(0.);
+                let bank = (2.*travel/n(d,"track_m")).min(1.).asin();
+                let target = if prepare_step { 0. } else { -(approach_speed*angular.z/9.81).atan().clamp(-bank,bank) };
+                let transfer = balance_legs::roll_transfer((-down.y).clamp(-1.,1.).asin()-target, rate,
                     n(d,"track_m"), [patches[0].2, patches[1].2]);
                 let trim = balance_legs::height_trim(self.leg_cmd[i], r.legs, r.mass_kg * 9.81,
                     n(d, "leg_stiffness_npm"));
@@ -2212,7 +2330,7 @@ impl PhysicsWorld {
                 }
             } else if legged && !rising {
                 self.colliders[self.hulls[i]].set_shape(
-                    Self::leg_hull(d, Some(r.legs), if serial { self.hip_angle[i] } else { 0.0 })
+                    Self::leg_hull(d, Some(r.legs.map(|l| (l-(-velocity.z*PHYSICS_DT).max(0.)).max(leg_min-0.01))), if serial { self.hip_angle[i] } else { 0.0 })
                         .build()
                         .shared_shape()
                         .clone(),
@@ -2310,11 +2428,23 @@ impl PhysicsWorld {
             if legged {
                 desired = forward * desired.dot(&forward);
             }
+            let stair_goal=tracked.filter(|_|!disabled && !righting && a.yaw_rate.is_none())
+                .and_then(|g|dog_step.map(|step|step.heading()).or_else(||{
+                    let input=a.mv[0]*forward.x+a.mv[1]*forward.y;
+                    if input.abs()<0.1 && a.climb<=0. {return None;}
+                    dogleg::alignment(court,&self.bodies[h],g,if input<0. {-1.}else{1.})
+                }));
+            if let Some(angle)=stair_goal {
+                yaw_goal=Some(angle);
+                let axis=vector![angle.cos(),angle.sin(),0.];
+                let limit=if wrap(angle-r.heading).abs()>0.015 {0.}else{1.};
+                desired=axis*desired.dot(&axis).clamp(-limit,limit);
+            }
             let heavy = a.heading.filter(|_| {
                 self.season == 2027 && matches!(r.model_slot, Some(2711 | 2712))
                     && a.rpc["heavy_follow"] == true && a.yaw_rate.is_none()
                     && a.rpc.get("brake").is_none() && !(r.dual_launcher.is_some() && a.fire)
-                    && !disabled && dog_step.is_none() && a.climb == 0.
+                    && stair_goal.is_none() && !disabled && dog_step.is_none() && a.climb == 0.
                     && normal_total >= 1. && upright
             }).map(|goal| self.heavy_follow[i].sample(goal, r.heading));
             if heavy.is_none() {
@@ -2388,6 +2518,19 @@ impl PhysicsWorld {
                 let release = (2. * slew_rate * delta.abs()).sqrt();
                 drive = forward * (r.mass_kg * (delta * BALANCE_GAIN).clamp(-release, release));
             }
+            // Do not keep driving into a vertical face caught by a free
+            // roller. Allow motion tangent to it and immediate reverse.
+            if let Some(handle) = self.deck_contacts[i].filter(|_| !prepare_step && !cycling) {
+                for pair in self.narrow.contact_pairs_with(handle).filter(|p| p.has_any_active_contact) {
+                    for manifold in &pair.manifolds {
+                        let normal = manifold.data.normal * if pair.collider1 == handle { -1. } else { 1. };
+                        if normal.z.abs() < 0.4 && !manifold.data.solver_contacts.is_empty() {
+                            let inward = drive.dot(&normal).min(0.);
+                            drive -= normal * inward;
+                        }
+                    }
+                }
+            }
             let magnitude = drive.norm();
             let local_force = pose.rotation.inverse() * drive;
             let lateral = local_force.y.abs() / magnitude.max(1e-9);
@@ -2446,6 +2589,17 @@ impl PhysicsWorld {
             let reversing = balance_drive && commanded && !cycling && a.yaw_rate.is_none()
                 && desired.dot(&forward) * planar.dot(&forward) < -0.05;
             let braking = r.deployed || (!commanded && !a.coast) || turning || reversing;
+            let tracking = feedback && !a.coast && !prepare_step && self.backing_off[i] == 0.
+                && -down.z > 0.9 && normal_total > 0.8*r.mass_kg*9.81 && a.leg_height.is_none();
+            let correction = if tracking {
+                let delta = yaw_goal.map_or(0., |g|wrap(r.heading-g));
+                let request = if braking { 0. } else { desired.dot(&forward) };
+                self.control[i].step(r,d,request,if a.yaw_rate.is_some(){0.}else{delta},
+                    angular.z-a.yaw_rate.unwrap_or_default())
+            } else {
+                self.control[i].disengage();
+                Default::default()
+            };
             let mut hold = Vector::zeros();
             let mut yaw_brake = 0.0;
             let inertia_z = p3(&d["inertia_kgm2"]).z;
@@ -2643,15 +2797,32 @@ impl PhysicsWorld {
                 (-angular.z * 6.0).clamp(-max_yaw, max_yaw)
             };
             let mut yaw_torque = if heavy.is_some() { torque } else { torque*swerve_yaw_factor + yaw_brake };
+            if tracking {
+                if !commanded && v < 0.05 && !a.heading.is_some_and(|g| wrap(g-r.heading).abs()>0.05) {
+                    let trim = correction.drive.clamp(-available,available);
+                    drive += forward * (trim-(drive-hold).dot(&forward));
+                }
+                // At speed the drive controller sets the traction and yaw
+                // envelope. Apply LQR hold torque as the heading loop settles.
+                if !commanded && a.yaw_rate.is_none() && yaw_goal.is_some() && angular.z.abs()<0.05 {
+                    yaw_torque += correction.turn.clamp(-max_yaw,max_yaw) * (1.-angular.z.abs()/0.05);
+                    yaw_torque = yaw_torque.clamp(-max_yaw,max_yaw);
+                }
+                let forward_force=drive.dot(&forward);
+                let (delivered,turn)=self.control[i].mesh(d,forward_force,yaw_torque);
+                drive+=forward*(delivered-forward_force);
+                yaw_torque=turn;
+            }
             let mut attitude_torque = Vector::zeros();
             let mut balance = 0.0;
+            let mut hip_split = correction.differential;
             if legged && r.alive {
                 let local_w = pose.rotation.inverse() * angular;
                 let nose_up = body_x.z.clamp(-1.0, 1.0).asin();
                 let body_y = pose.rotation * Vector::y();
                 let roll = body_y.z.clamp(-1.0, 1.0).asin();
                 let lying = nose_up.abs() > 0.8 && roll.abs() < 0.8;
-                let target = -a.lean;
+                let target = correction.pitch-a.lean;
                 // The envelope is a *lean*, not a world pitch: standing on the 70 mm road humps or a
                 // ramp tilts the hull without the machine leaning at all, and measuring against the
                 // horizon made the recovery term press the nose into every climb. The reference is
@@ -2665,7 +2836,7 @@ impl PhysicsWorld {
                 };
                 let slope_pitch = (-(ground.dot(&forward))).clamp(-1.0, 1.0).asin();
                 let lean = nose_up - slope_pitch;
-                if righting {
+                if righting && (braced_for_roll || normal_total > 0.) {
                     // Roll the floor into the legs' plane (the lower leg pushes off beside the
                     // body); with the legs planted the hip motors turn the body over the axle.
                     let cap = n(d, "self_right_roll_torque_max_nm");
@@ -2676,10 +2847,11 @@ impl PhysicsWorld {
                     let error = if side_contact || self.roll_sign[i] > 0.0 { error } else { error - std::f64::consts::PI.copysign(error) };
                     let rate = (3.0 * error).clamp(-3.0, 3.0);
                     let roll_torque = (25.0 * (rate - local_w.x)).clamp(-cap, cap);
-                    if side_contact && angular.norm() < 1. {
+                    if side_contact && angular.norm() < 2. {
                         // Push off a fixed side contact with the lower leg.
                         let mut away = Vector::zeros();
-                        for handle in [Some(self.hulls[i]), self.field_guards[i]].into_iter().flatten() {
+                        for handle in [Some(self.hulls[i]), self.field_guards[i]].into_iter().flatten()
+                            .chain(self.rigs[i].supports()) {
                             for pair in self.narrow.contact_pairs_with(handle) {
                                 let (other, sign) = if pair.collider1 == handle { (pair.collider2, -1.) }
                                     else { (pair.collider1, 1.) };
@@ -2687,6 +2859,14 @@ impl PhysicsWorld {
                                     for face in &pair.manifolds {
                                         if !face.data.solver_contacts.is_empty() && face.data.normal.z.abs() < 0.4 {
                                             away += face.data.normal * sign;
+                                        } else if face.data.normal.z * sign > 0.4 {
+                                            for contact in &face.data.solver_contacts {
+                                                if contact.point.z > height_at(court, r.x,r.y)+wheel_r {
+                                                    let mut offset = self.bodies[h].center_of_mass() - contact.point;
+                                                    offset.z = 0.;
+                                                    away += offset.try_normalize(0.01).unwrap_or_default();
+                                                }
+                                            }
                                         } else if face.data.normal.z * sign < -0.4 {
                                             // Unload a wheel caught under the deck before rolling.
                                             for contact in &face.data.solver_contacts {
@@ -2699,14 +2879,26 @@ impl PhysicsWorld {
                                 }
                             }
                         }
+                        // A flat top face supplies no lateral normal. When
+                        // straddling a lip, push toward the unloaded low side.
+                        if away.norm_squared() < 1e-8 {
+                            let side = pose.rotation * Vector::y();
+                            let lateral = vector![side.x,side.y,0.].try_normalize(1e-6).unwrap_or_default();
+                            let axle = lateral * (n(d,"track_m") * 0.5);
+                            let dz = height_at(court,r.x+axle.x,r.y+axle.y)
+                                -height_at(court,r.x-axle.x,r.y-axle.y);
+                            if dz.abs() > wheel_r { away = -lateral * dz.signum(); }
+                        }
                         away.z = 0.;
                         if let Some(dir) = away.try_normalize(1e-6) {
-                            let push = ((0.65 - velocity.dot(&dir)) * r.mass_kg / PHYSICS_DT)
+                            let push = ((n(d,"leg_speed_mps") - velocity.dot(&dir)) * r.mass_kg / PHYSICS_DT)
                                 .clamp(0., cap / leg_min);
                             self.bodies[h].add_force(dir * push, true);
                             leg_power += push * velocity.dot(&dir).abs() / 0.75;
                         }
                     }
+                    // On the roof the hull reacts the first hip torque. At
+                    // that point the wheels can touch without carrying load.
                     let planted = planted_angle && !contacts.is_empty();
                     if side_contact {
                         // Keep rolling while pushing away from the wall.
@@ -2722,7 +2914,8 @@ impl PhysicsWorld {
                     leg_power += (roll_torque * local_w.x).abs() / 0.75;
                     // On both wheels and calm: legs off their stops (or the body at rest, say
                     // with one wheel up on a kerb), so balancing takes over without a kick.
-                    let settled = contacts.len() == 2
+                    let settled = contacts.len() == 2 && contacts.iter().all(|p| p.2 > 0.)
+                        && (r.legs[0] - r.legs[1]).abs() < 0.04
                         && (angular.norm() < 1.5 && r.legs.iter().all(|l| *l > leg_min) || angular.norm() < 0.3);
                     if let Some(goal) = self.right_goal[i].filter(|g| {
                         -down.z > 0.9 && planted && settled && (self.hip_angle[i] - g).abs() < 0.3
@@ -2748,15 +2941,30 @@ impl PhysicsWorld {
                     // crest and the road humps the average of two contacts describes neither tyre,
                     // and a push computed from it left the hull leaning at the end of the run.
                     let outside = hold > 0.0 && contacts.len() >= 2 && ground.z > 0.985 && excess.abs() > hold;
-                    let (kp, kd) = if feedback { balance_legs::pitch_scale(r.design_slot(), r.legs) } else { (1.,1.) };
+                    let (kp, kd) = if feedback { balance_legs::pitch_scale(r.legs) } else { (1.,1.) };
                     let damping = kd * n(d, "balance_kd_nms_per_rad") * if outside { 3.0 } else { 1.0 };
-                    balance = (kp * n(d, "balance_kp_nm_per_rad") * (nose_up - target)
+                    balance = (correction.hip_torque + kp * n(d, "balance_kp_nm_per_rad") * (nose_up - target)
                         - damping * local_w.y)
                         .clamp(-cap, cap);
                     if outside {
                         let extra = ((excess.abs() - hold) * n(d, "pitch_recover_kp_nm_per_rad"))
                             .min(n(d, "stand_torque_max_nm"));
                         balance = (balance + extra.copysign(excess)).clamp(-cap, cap);
+                    }
+                    if tracking {
+                        // Keep the common pitch demand first. A large differential
+                        // request while spinning must not consume the whole budget
+                        // of both hips and leave the deck without stabilization.
+                        let mut room = f64::INFINITY;
+                        for k in 0..2 {
+                            if let Some(offset) = self.rigs[i].lever(r.legs[k]) {
+                                let arm = balance_legs::jacobian(r.legs[k], offset, n(d,"leg_lower_m"));
+                                room = room.min(balance_legs::hip_limit(arm, r.wheel_loads_n[k]));
+                            }
+                        }
+                        balance = balance.clamp(-2. * room, 2. * room);
+                        let spare = (room - 0.5 * balance.abs()).max(0.);
+                        hip_split = hip_split.clamp(-spare, spare);
                     }
                     let level = if feedback { 0. } else { (-60.0 * roll - 6.0 * local_w.x).clamp(-25.0, 25.0) };
                     attitude_torque = pose.rotation * vector![level, balance, 0.0];
@@ -2991,6 +3199,11 @@ impl PhysicsWorld {
                 - (r.power_w + joint_w + if legged { leg_power } else { 0.0 }) * PHYSICS_DT / 3600.0)
                 .max(0.0);
             if balance_drive {
+                #[cfg(test)]
+                {
+                    // Record non-referee loads independently of the battery counter.
+                    self.balance_meters[i].auxiliary_j += (joint_w + leg_power) * PHYSICS_DT;
+                }
                 self.balance_meters[i].sample(r);
             }
             r.charging_power_w = self.charge_power(court, r, d, &pose);
@@ -3120,10 +3333,17 @@ impl PhysicsWorld {
             if powered && serial {
                 for k in 0..2{
                     if let Some(lever)=self.rigs[i].lever(r.legs[k]){
-                        let moment=r.wheel_loads_n[k]*lever*(1.-n(d,"leg_passive_ratio"));
-                        let current=joint_motor::J8009.current(moment.min(40.));
-                        r.leg_current_a[2*k]=current;
-                        r.leg_current_a[2*k+1]=-current;
+                        if balance_drive {
+                            let arm = balance_legs::jacobian(r.legs[k], lever, n(d,"leg_lower_m"));
+                            let split = if k == 0 { hip_split } else { -hip_split };
+                            let currents = balance_legs::leg_currents(k == 0, arm, r.wheel_loads_n[k], 0.5 * balance + split);
+                            r.leg_current_a[2*k..2*k+2].copy_from_slice(&currents);
+                        } else {
+                            let moment=r.wheel_loads_n[k]*lever*(1.-n(d,"leg_passive_ratio"));
+                            let current=joint_motor::J8009.current(moment.min(40.));
+                            r.leg_current_a[2*k]=current;
+                            r.leg_current_a[2*k+1]=-current;
+                        }
                     }
                 }
             }
@@ -3133,22 +3353,28 @@ impl PhysicsWorld {
                 const RISER: f64 = 0.050;
                 for k in 0..2 {
                     let body = &self.bodies[h];
-                    let predicted = body.linvel() + body.user_force() * (PHYSICS_DT / body.mass());
-                    let planar = vector![predicted.x, predicted.y, 0.];
-                    let Some(dir) = planar.try_normalize(1e-6) else { break };
                     let hub = pose * Point::from(wheel_centres[k] + Vector::z()*hip
                         - UnitQuaternion::from_axis_angle(&Vector::y_axis(), self.hip_angle[i])
                             * Vector::z() * r.legs[k]);
+                    // A pitching deck can drive the tyre into a riser even
+                    // while the centre of mass is already moving away.
                     let floor = height_at(court, hub.x, hub.y);
-                    if hub.z - wheel_r > floor + RISER { continue; }
-                    let ray = Ray::new(point![hub.x,hub.y,floor+RISER-1e-6], dir);
+                    let low = hub.z - wheel_r <= floor + RISER;
+                    let margin = if low { 0. } else { self.parameters.prediction_distance() };
+                    let predicted = (if low { *body.linvel() } else { body.velocity_at_point(&hub) })
+                        + body.user_force() * (PHYSICS_DT / body.mass());
+                    let planar = vector![predicted.x, predicted.y, 0.];
+                    let Some(dir) = planar.try_normalize(1e-6) else { continue };
+                    let sample = if low { floor + RISER - 1e-6 } else { hub.z };
+                    let ray = Ray::new(point![hub.x, hub.y, sample], dir);
                     let Some((_, hit)) = self.queries.cast_ray_and_get_normal(
-                        &self.bodies, &self.colliders, &ray, wheel_r + planar.norm()*PHYSICS_DT,
+                        &self.bodies, &self.colliders, &ray, wheel_r + margin + planar.norm()*PHYSICS_DT,
                         false, QueryFilter::only_fixed(),
                     ) else { continue };
                     if hit.normal.z.abs() > 0.05 || hit.normal.dot(&dir) >= 0. { continue; }
                     let normal = vector![hit.normal.x, hit.normal.y, 0.].normalize();
-                    let gap = (-hit.time_of_impact * dir.dot(&normal) - wheel_r).max(0.);
+                    let gap = -hit.time_of_impact * dir.dot(&normal) - wheel_r - margin;
+                    let gap = gap.max(0.);
                     let excess = -planar.dot(&normal) - gap / PHYSICS_DT;
                     if excess > 0. {
                         let impulse = normal * (body.mass() * excess);
@@ -3257,7 +3483,7 @@ impl PhysicsWorld {
             r.vx = v.x;
             r.vy = v.y;
             r.vz = v.z;
-            let fallen = passive_balance::applies(r);
+            let fallen = self.released_hips[i];
             if fallen || (r.role == "heavy" && !r.alive && !r.powered) || omni_indexing(r, &actions[i]) {
                 // Locked and unpowered mounts keep their joint angle as the hull turns.
                 r.aim += heading - r.heading;
@@ -3289,18 +3515,51 @@ impl PhysicsWorld {
             // The force calculation used the *start* pose. Publish the actual
             // travel at the solved pose, including the very first touchdown.
             // Do not add another impulse or reach down past the leg command.
-            if balance_model(self.season,r.design_slot()) && r.alive && !self.balance_rise[i] && r.upright>0.8
+            if balance_model(self.season,r.design_slot()) && !fallen && !self.balance_rise[i] && r.upright>0.8
                 && !r.self_righting && r.transform_progress==0. {
                 let d=&self.designs[i];
                 let radius=n(d,"wheel_radius_m");
-                let axle=body.rotation()*UnitQuaternion::from_axis_angle(&Vector::y_axis(),self.hip_angle[i]);
+                // A suspended wheel can be compressed into a vertical face
+                // between the suspension query and the end of a contact step.
+                // Back-drive the shared hip at the stop, then solve both knee
+                // lengths again along the new axis. No chassis displacement.
+                let mut swing = self.hip_angle[i];
+                let mut axle = body.rotation()*UnitQuaternion::from_axis_angle(&Vector::y_axis(),swing);
                 let travel=self.leg_cmd[i];
                 let stop=n(d,"leg_min_m")-0.01;
-                for (k,side) in [-1.,1.].into_iter().enumerate() {
-                    let anchor=body.position()*point![balance_axle_x(d),side*n(d,"track_m")/2.,n(d,"hip_height_m")];
-                    let hit = self.tread_contact(anchor, axle, radius, balance_tread_half_width(d), travel);
-                    r.legs[k]=hit.map_or(travel,|(l,_,_)| l.clamp(stop,travel));
+                let anchors = [-1., 1.].map(|side| body.position() *
+                    point![balance_axle_x(d),side*n(d,"track_m")/2.,n(d,"hip_height_m")]);
+                let half = balance_tread_half_width(d);
+                let front = body.rotation() * Vector::x();
+                let check = front.z.abs() > n(d,"pitch_hold_rad").sin();
+                for pass in 0..3 {
+                    let mut yield_angle = 0_f64;
+                    for (k, anchor) in anchors.into_iter().enumerate() {
+                        let hit = self.tread_contact(anchor, axle, radius, half, travel);
+                        r.legs[k]=hit.map_or(travel,|(l,_,_)| l.clamp(stop,travel));
+                        if !check || pass == 2 { continue; }
+                        let hub = anchor - (axle * Vector::z()) * r.legs[k];
+                        let dir = vector![front.x,front.y,0.].normalize() * front.z.signum();
+                        let ray = Ray::new(hub, dir);
+                        let Some((_, h)) = self.queries.cast_ray_and_get_normal(
+                            &self.bodies, &self.colliders, &ray, radius + half, false, QueryFilter::only_fixed()
+                        ) else { continue };
+                        if h.normal.z.abs() > 0.05 || h.normal.dot(&dir) >= 0. { continue; }
+                        let lateral = h.normal.dot(&(axle * Vector::y())).abs();
+                        let extent = half * lateral + radius * (1. - lateral*lateral).max(0.).sqrt();
+                        let overlap = extent + h.time_of_impact * h.normal.dot(&dir);
+                        let lever = r.legs[k] * h.normal.dot(&(axle * Vector::x())).abs();
+                        if overlap > 0. && lever > 0.5 * stop {
+                            yield_angle = yield_angle.max((overlap + self.parameters.allowed_linear_error()) / lever);
+                        }
+                    }
+                    if yield_angle == 0. { break; }
+                    let limit = n(d,"hip_speed_rad_s") * PHYSICS_DT;
+                    swing = self.hip_angle[i] + front.z.signum() * ((swing - self.hip_angle[i]).abs() + yield_angle).min(limit);
+                    axle = body.rotation()*UnitQuaternion::from_axis_angle(&Vector::y_axis(),swing);
                 }
+                self.hip_angle[i] = swing;
+                r.hip_angle = Some(swing);
             }
             if r.arm_count > 0 && self.designs[i]["arm"].is_object() {
                 let tip = body.position() * arm_points(&self.designs[i]["arm"], &r.arm_joints)[3];

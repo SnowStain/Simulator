@@ -60,13 +60,40 @@ function sightGeometry(court:Court){
 
 // Sight line from the gimbal eye to a point, through the field the pilot sees: the same obstacle
 // boxes and terrain the renderer draws, so a plate behind a wall or a deck never locks.
-export function sightBlocked(court:Court,from:[number,number,number],to:[number,number,number],terrainClearance=.12){
+// One conservative horizontal corridor for every ray to this plate. A
+// rotated barrier fits inside its circumscribed circle. Terrain bounds use
+// the same axis-aligned rectangle as terrainHeight.
+function sightCorridor(court:Court,from:Point,to:Point,radius:number){
+  const dx=to[0]-from[0],dy=to[1]-from[1],len2=dx*dx+dy*dy;
+  const near=(x:number,y:number,hw:number,hh:number)=>{
+    const a=x-from[0],b=y-from[1];
+    const t=len2?Math.max(0,Math.min(1,(a*dx+b*dy)/len2)):0;
+    return (a-t*dx)**2+(b-t*dy)**2<=(radius+Math.hypot(hw,hh)+1e-8)**2;
+  };
+  // Flat decks and ramps below every ray cannot obscure the plate.
+  // Bound the pitched floor at both ends and at its ridge. Leave custom
+  // planes and profiles to terrainHeight, including their floor offsets.
+  const slope=Math.tan((court.floor_slope_deg??(court.name==='rmuc2026'?1.5:0))*Math.PI/180);
+  const low=Math.min(from[1],to[1]-radius),high=Math.max(from[1],to[1]+radius);
+  const floor=(y:number)=>Math.min(y,court.height-y)*slope;
+  const top=Math.max(floor(low),floor(high),floor(Math.max(low,Math.min(high,court.height/2))));
+  const clearance=Math.min(from[2],to[2]-radius)-top-1e-8;
+  const terrain=court.terrain.filter(t=>{
+    if(t.x>Math.max(from[0],to[0]+radius)+1e-8||t.x+t.w<Math.min(from[0],to[0]-radius)-1e-8||
+       t.y>high+1e-8||t.y+t.h<low-1e-8)return false;
+    if(!t.plane_m&&!t.profile_m&&Math.max(t.base_elevation??0,t.elevation)+Math.abs(t.bump_height??0)<clearance)return false;
+    return near(t.x+t.w/2,t.y+t.h/2,t.w/2,t.h/2);
+  });
+  return {boxes:sightGeometry(court).boxes.filter(w=>near(w.cx,w.cy,w.hw,w.hh)),terrain,
+    aboveFloor:clearance>0&&!terrain.length};
+}
+export function sightBlocked(court:Court,from:Point,to:Point,terrainClearance=.12,region?:ReturnType<typeof sightCorridor>){
   const dx=to[0]-from[0],dy=to[1]-from[1],dz=to[2]-from[2];
   // Exact segment/box test for every barrier. Walking the ray in fixed steps could step over a
   // 0.15 m wall and report a plate behind it as visible. The boxes arrive with their rotation
   // already resolved (see `sightGeometry`), which is the difference between a 12 ms and a 1 ms
   // assist tick.
-  for(const w of sightGeometry(court).boxes){
+  for(const w of region?.boxes??sightGeometry(court).boxes){
     const ax=from[0]-w.cx,ay=from[1]-w.cy,bx=to[0]-w.cx,by=to[1]-w.cy;
     const x0=ax*w.c+ay*w.s,y0=-ax*w.s+ay*w.c,x1=bx*w.c+by*w.s,y1=-bx*w.s+by*w.c;
     let t0=0,t1=1;
@@ -81,10 +108,11 @@ export function sightBlocked(court:Court,from:[number,number,number],to:[number,
     if(slab(x0,x1,-w.hw,w.hw)&&slab(y0,y1,-w.hh,w.hh)&&slab(from[2],to[2],w.bottom,w.top))return true;
   }
   // Terrain has no simple box form, so sample it; the step is small enough for the 0.15 m rims.
+  if(region?.aboveFloor&&terrainClearance>=0)return false;
   const length=Math.hypot(dx,dy,dz),steps=Math.max(1,Math.ceil(length/.1));
   for(let i=1;i<steps;i++){
     const t=i/steps,x=from[0]+dx*t,y=from[1]+dy*t,z=from[2]+dz*t;
-    if(terrainHeight(court,x,y)>z+terrainClearance)return true;
+    if(terrainHeight(court,x,y,region?.terrain)>z+terrainClearance)return true;
   }
   return false;
 }
@@ -96,19 +124,24 @@ export function sightBlocked(court:Court,from:[number,number,number],to:[number,
 // one beside it stayed unhittable. The face is sampled on a grid instead, so "least occluded" is a
 // measurement rather than a guess.
 export function plateExposure(court:Court,eye:[number,number,number],center:[number,number,number],normal:number[],width=.27,height=.25,inside?:(point:Point)=>boolean){
-  // Two in-plane axes for the plate face: the normal is horizontal-ish, so up and its cross product
-  // span it.
-  const up:[number,number,number]=[0,0,1];
-  const right:[number,number,number]=[normal[1]*up[2]-normal[2]*up[1],normal[2]*up[0]-normal[0]*up[2],normal[0]*up[1]-normal[1]*up[0]];
-  const rl=Math.hypot(right[0],right[1],right[2])||1;
-  right[0]/=rl;right[1]/=rl;right[2]/=rl;
-  let clear=0,total=0;
-  for(const u of [-.4,0,.4])for(const v of [-.4,0,.4]){
-    const p:[number,number,number]=[center[0]+right[0]*u*width+up[0]*v*height,center[1]+right[1]*u*width+up[1]*v*height,center[2]+right[2]*u*width+up[2]*v*height];
-    total++;
-    if((!inside||inside(p))&&!sightBlocked(court,eye,p,0))clear++;
-  }
-  return clear/total;
+  const region=sightCorridor(court,eye,center,Math.hypot(width,height)/2);
+  const len=Math.hypot(...normal)||1,h=Math.hypot(normal[0],normal[1]);
+  const rx=h?normal[1]/h:1,ry=h?-normal[0]/h:0;
+  const ux=ry*normal[2]/len,uy=-rx*normal[2]/len,uz=h/len;
+  const grid=(n:number)=>{
+    let count=0;
+    for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+      // Stagger the fine grid across 100 distinct horizontal and vertical
+      // positions so a straight cover edge at 51% cannot pass as half.
+      const a=n===4?.5:((i*3+j)%n+.5)/n,b=n===4?.5:((j*7+i)%n+.5)/n;
+      const u=((i+a)/n-.5)*width,v=((j+b)/n-.5)*height;
+      const p:Point=[center[0]+rx*u+ux*v,center[1]+ry*u+uy*v,center[2]+uz*v];
+      if(!sightBlocked(court,eye,p,0,region)&&(!inside||inside(p)))count++;
+    }
+    return count/(n*n);
+  };
+  const fraction=grid(4);
+  return fraction>=.375&&fraction<=.625?grid(10):fraction;
 }
 
 // Quaternion rotation of a vector, matching the engine's `_rotate` in the public SDK.
@@ -182,8 +215,7 @@ export function lockRune(robot:Robot,frame:Frame,vision:VisionPose,keep:RuneLock
 
 // Only a visible centre may be sent to the solver. A covered front plate
 // can give way to a visible side plate on the same chassis.
-export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionPose,frame:Frame,keep?:string|null){
-  if(!robot.alive||robot.red_card)return null;
+export function plateSight(court:Court,vision:VisionPose){
   const hits:PlateCandidate[]=[];
   const {eye,muzzle}=vision;
   const project=projection(vision);
@@ -191,15 +223,50 @@ export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionP
     const distance=Math.hypot(point[0]-eye[0],point[1]-eye[1]);
     if(distance>LOCK_RANGE||distance<.05)return false;
     const angle=project(point);
-    if(angle===null||sightBlocked(court,eye,point,0)||sightBlocked(court,muzzle,point,0)||vision.blocked?.(point,id,p=>project(p)!==null&&!sightBlocked(court,eye,p,0)))return false;
-    hits.push({id,angle,distance,priority,exposure:-1,side,plate:{point,normal,face,width,height}});
+    if(angle===null)return false;
+    hits.push({id,angle,distance,priority,exposure:0,side,plate:{point,normal,face,width,height}});
     return true;
   };
+  function resolve(keep?:string|null){
+    const eligible:PlateCandidate[]=[];
+    let best=Infinity;
+    const nearest=new Map<string,number>();
+    for(const h of hits)nearest.set(h.id,Math.min(nearest.get(h.id)??Infinity,h.angle));
+    // Preserve the face-on order within each target, including fallback faces.
+    for(const c of hits.sort((a,b)=>nearest.get(a.id)!-nearest.get(b.id)!)){
+      if(c.angle>best+LOCK_EXPOSURE_BAND&&c.id!==keep)continue;
+      if(eligible.some(e=>e.id===c.id))continue;
+      const {point,normal,width,height}=c.plate!;
+      if(sightBlocked(court,muzzle,point,0,sightCorridor(court,muzzle,point,0)))continue;
+      // The rendered number can be offset from the physics face. Its
+      // first sample plus one full diagonal covers the translated grid.
+      // Keep this corridor local to one face and one observation.
+      let rendered:ReturnType<typeof sightCorridor>|undefined;
+      const drawn=(p:Point)=>{
+        if(project(p)===null)return false;
+        rendered??=sightCorridor(court,eye,p,Math.hypot(width,height));
+        return !sightBlocked(court,eye,p,0,rendered);
+      };
+      c.exposure=plateExposure(court,eye,point,normal,width,height,
+        p=>project(p)!==null&&!vision.blocked?.(p,c.id,drawn,point));
+      if(c.exposure<.5)continue;
+      eligible.push(c);
+      best=Math.min(best,c.angle);
+    }
+    return pickPlate(eligible,keep);
+  }
+  return {consider,resolve};
+}
+
+export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionPose,frame:Frame,keep?:string|null){
+  if(!robot.alive||robot.red_card)return null;
+  const {eye}=vision;
+  const {consider,resolve}=plateSight(court,vision);
   for(const other of robots){
-    if(other.team===robot.team||!other.alive||other.red_card||other.role==='aerial')continue;
+    if(other.team===robot.team||!other.alive||other.red_card||other.role==='aerial'||vision.hasRig?.(other.id)===false)continue;
     for(const p of robotFaces(other,eye)){
       if(p.score<=0)break;
-      if(consider(other.id,p.point,p.normal,p.face,GROUND_PRIORITY_SLOTS.has(other.slot)?0:1,.135,.125))break;
+      consider(other.id,p.point,p.normal,p.face,GROUND_PRIORITY_SLOTS.has(other.slot)?0:1,.135,.125);
     }
   }
   const structure=(id:string,b:Structure|undefined,side:TeamId)=>{
@@ -210,7 +277,7 @@ export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionP
     for(const p of plates.sort((a,b)=>facing(b)-facing(a))){
       if(facing(p)<=0)break;
       if(weak&&!p.weakspot)continue;
-      if(consider(id,p.center as Point,p.normal,p.face,2,p.width,p.height,side))break;
+      consider(id,p.center as Point,p.normal,p.face,2,p.width,p.height,side);
     }
   };
   const enemy=robot.team==='red'?'blue':'red';
@@ -219,18 +286,7 @@ export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionP
     const post=frame.outposts?.[team];
     structure(team+'_outpost',post,post?.owner??team);
   }
-  // Occlusion is the expensive part of the assist (nine sight lines per plate), and `pickPlate`
-  // can only ever choose a plate within `LOCK_EXPOSURE_BAND` of the closest one — so the faces
-  // further out than that are measured only when they could still win. A cockpit looking at an
-  // empty field used to pay for every plate in the lens on every tick.
-  if(hits.length){
-    const best=Math.min(...hits.map(c=>c.angle));
-    for(const c of hits){
-      if(c.angle<=best+LOCK_EXPOSURE_BAND) c.exposure=c.plate?.normal?plateExposure(court,eye,c.plate.point,c.plate.normal,c.plate.width,c.plate.height,p=>project(p)!==null):1;
-      else c.exposure=0;
-    }
-  }
-  return pickPlate(hits,keep);
+  return resolve(keep);
 }
 
 // Which candidate takes the lock. Angle still decides first, but only within `band`: when two plates

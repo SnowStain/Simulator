@@ -1,0 +1,35 @@
+.soul-transfer{
+  position:fixed;inset:0;z-index:90;isolation:isolate;display:grid;place-items:center;
+  color:#fff;text-align:left;overflow:auto;font:600 16px/1.45 Roboto,"Microsoft YaHei UI",sans-serif;
+  background:radial-gradient(ellipse at 52% 32%,#472486,transparent 63%),linear-gradient(135deg,#0e071f,#1b1034 48%,#090615)
+}
+.soul-transfer:before,.soul-transfer:after{
+  content:"";position:absolute;pointer-events:none;inset:0;z-index:-1
+}
+.soul-transfer:before{
+  background:repeating-radial-gradient(ellipse at 50% 50%,transparent 0 8%,#b49aff1f 8.08% 8.17%,transparent 8.25% 13%);
+  mask-image:linear-gradient(110deg,#000,transparent 42% 58%,#000)
+}
+.soul-transfer:after{
+  background:linear-gradient(120deg,#a587ff09 22%,transparent 22% 74%,#a587ff09 74%),
+    radial-gradient(#c9aaff38 .85px,transparent 1px) 0 0/12px 12px;
+  mask-image:linear-gradient(115deg,#000,transparent 36% 64%,#000)
+}
+.transfer-inner{width:min(520px,80vw);display:grid;gap:12px;padding:24px 0}
+.transfer-brand{font:italic 1000 clamp(34px,6vmin,66px)/1.18 "Arial Black",system-ui;letter-spacing:-.04em;margin-bottom:clamp(10px,3vh,30px)}
+.transfer-brand span{color:#cbb7ff}
+.transfer-inner strong{font-size:clamp(18px,2.55vmin,27px);font-weight:750}
+.transfer-inner small{font-size:14px;min-height:21px;color:#dfd5f7;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.transfer-inner progress{display:block;width:100%;border:0;height:6px;appearance:none;background:#baa1ff35;accent-color:#afff00;transform:skewX(-22deg)}
+.transfer-inner progress::-webkit-progress-bar{background:transparent}
+.transfer-inner progress::-webkit-progress-value{background:#afff00}
+.transfer-inner progress:indeterminate{background:linear-gradient(90deg,transparent,#afff00) no-repeat 0/36% 100%,#baa1ff35;animation:transfer-scan 1.35s linear infinite}
+@keyframes transfer-scan{from{background-position:-60%}to{background-position:158%}}
+.transfer-actions{min-height:42px;display:flex;gap:12px;flex-wrap:wrap}
+.transfer-actions button,.soul-transfer .transfer-actions .menu-back{
+  background:#281d45;color:#f3eeff;font:600 15px/1.2 "Microsoft YaHei UI",sans-serif;border:1px solid #ad91ec73;
+  padding:10px 18px;min-height:42px;display:inline-flex;align-items:center;gap:8px;cursor:pointer;border-radius:0
+}
+.transfer-actions button:hover,.transfer-actions button:focus-visible{outline:2px solid #afff00;outline-offset:-2px}
+.transfer-actions button:first-child:not(:only-child){background:#7246de;box-shadow:inset 4px 0 #afff00}
+@media(prefers-reduced-motion:reduce){.transfer-inner progress:indeterminate{animation:none}}

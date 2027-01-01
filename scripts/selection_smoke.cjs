@@ -36,6 +36,11 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
     await page.locator('.soul-arrival').waitFor({state:'hidden'});
     await page.keyboard.press('Enter');
     await modes.waitFor();
+    const previews=modes.locator('.competition-view img');
+    assert.deepEqual(await previews.evaluateAll(async images=>Promise.all(images.map(async image=>{
+      await image.decode();
+      return new URL(image.currentSrc).pathname;
+    }))),['/assets/rmucWatch.jpg','/assets/rmulWatch.jpg']);
     assert.equal(await page.locator('.bay-prepare').count(),0);
     await page.keyboard.press('Escape');
     await modes.waitFor({state:'hidden'});

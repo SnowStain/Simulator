@@ -1,5 +1,6 @@
 'use strict';
 const {app, BrowserWindow, Menu, session, ipcMain, dialog, shell} = require('electron');
+const {ask}=require('./panel.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const {createHash, X509Certificate} = require('node:crypto');
@@ -81,7 +82,7 @@ async function open() {
       if(owned(url))return;
       e.preventDefault();
       if(event==='will-navigate'&&url==='https://snowstain.github.io/Simulator/play/')
-        void shell.openExternal(url).then(()=>win.close(),()=>dialog.showErrorBox(name,url));
+        void shell.openExternal(url).then(()=>win.close(),()=>ask(win,'无法打开网页',url));
     });
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'云房间',submenu:[
     require('./update.cjs').install(origin,()=>win,undefined,undefined,false),
@@ -90,8 +91,8 @@ async function open() {
       if(result.canceled)return;
       try {
         await scan(result.filePaths[0]);
-        dialog.showMessageBox(win,{message:'已读取本地资源，进入云房间时会自动复用。'});
-      } catch {dialog.showErrorBox(name,'无法读取资源文件夹。');}
+        await ask(win,'已读取本地资源','进入云房间时会自动复用。');
+      } catch {await ask(win,'读取失败','无法读取资源文件夹。');}
     }},
     {role:'reload'}, {role:'togglefullscreen'}, {role:'quit'}
   ]}]));

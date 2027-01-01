@@ -181,8 +181,7 @@ export function bindLauncherRollers(asset:THREE.Object3D){
 export type LegRig=FiveBarRig|SerialRig;
 export function legRig(asset:THREE.Object3D,raw=asset.userData?.leg_geometry??asset.getObjectByName('Robot')?.userData?.leg_geometry):LegRig|null{
   if(!raw)return null;
-  // The 305 now simulates the same 60 mm radius as its CAD wheel.
-  // Ignore the old 100-to-60 mm offset embedded in the exported rig.
+  // 305 reports actual hip-to-hub travel. Ignore the legacy CAD offset.
   const geometry=typeof raw==='string'?JSON.parse(raw):
     asset.getObjectByName('Chassis')?.userData.rm27==='balance'
       ?{...raw,cadRadiusDelta:0}:raw;

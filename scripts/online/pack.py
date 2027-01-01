@@ -29,7 +29,8 @@ def resources(prefix):
     put(prefix+'app/package.json',json.dumps(dict(name='artinx-online',productName='ARTINX-Soul Online',version='1.3.4',main='main.cjs')))
     put(prefix+'app/icon.png',icon)
     put(prefix+'app/THIRD_PARTY_NOTICES.md',(root/'THIRD_PARTY_NOTICES.md').read_bytes())
-    for name in ['main.cjs','preload.cjs','update.cjs','public.pem','delta.cjs']:
+    put(prefix+'app/decision.mjs',(root/'frontend/src/decision.mjs').read_bytes())
+    for name in ['panel.cjs','main.cjs','preload.cjs','update.cjs','public.pem','delta.cjs']:
         put(prefix+'app/'+name,(src/name).read_bytes())
     put(prefix+'app/room.json',room.read_bytes())
 def fat(x,a):

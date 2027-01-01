@@ -11,7 +11,7 @@
 .watch-options{margin:auto;padding:20px;max-height:80vh;max-width:440px;background:#171126;color:white;border:1px solid #79629e;border-radius:14px;text-align:center;pointer-events:auto;cursor:default}
 .watch-options::backdrop{background:#08041285}
 .watch-options h3{margin:0 0 12px}
-.watch-options button{margin:4px;padding:10px 16px;background:#32254d;color:white;border:1px solid #756192;border-radius:7px;cursor:pointer}
+.watch-options button{max-width:calc(100% - 8px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:4px;padding:10px 16px;background:#32254d;color:white;border:1px solid #756192;border-radius:7px;cursor:pointer}
 .watch-options button:hover{border-color:#ceff66}
 .viewport:has(.watch-hint) .ghost-guide{bottom:9%;pointer-events:none}
 

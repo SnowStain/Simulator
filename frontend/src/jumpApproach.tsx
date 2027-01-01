@@ -138,6 +138,51 @@ export function jumpHighlight(lane:Lane,r:Robot){
   return 1-MathUtils.smoothstep(gap,0,.16);
 }
 
+// A direct Z jump approaches the diagonal kerb, away from the two
+// stair stripes. Draw one static set of chevrons per side on the actual
+// tops of the sloped field's kerb sections, including their height changes.
+export function diagonalKerbs(court:Court){
+  const sides=[];
+  if(court.name!=='rmuc2027')return [];
+  for(const side of ['red','blue']){
+    const id='central_'+side+'_kerb_upper';
+    const sections=court.obstacles.filter(w=>w.id===id);
+    const angle=sections[0]?.rotation;
+    if(angle===undefined||sections.length<2)continue;
+    const nx=-Math.sin(angle),ny=Math.cos(angle),arrows=paint();
+    let x=0,y=0,width=0;
+    for(const w of sections){
+      const px=w.x+w.w/2,py=w.y+w.h/2;
+      x+=(px-nx*w.h/2)/sections.length;
+      y+=(py-ny*w.h/2)/sections.length;
+      width+=w.w;
+      const at=(along:number,across:number):Point=>[
+        px-court.width/2+along*nx+across*ny,(w.bottom??0)+w.height+.002,
+        py-court.height/2+along*ny-across*nx,
+      ];
+      for(const dir of [-1,1]){
+        arrows.quad(at(.05,0),at(-.02,dir*.08),at(-.05,dir*.08),at(.02,0),[mint,1]);
+      }
+    }
+    sides.push({id,x,y,nx,ny,width,arrows:arrows.buffers()});
+  }
+  return sides;
+}
+
+export function diagonalHighlight(edge:ReturnType<typeof diagonalKerbs>[number],r:Robot,radius:number){
+  if(!r.grounded||r.tipped||r.self_righting||r.powered===false||
+      (r.wheel_loads_n?.[0]??0)<=0||(r.wheel_loads_n?.[1]??0)<=0)return 0;
+  const {nx,ny}=edge,dx=edge.x-r.x,dy=edge.y-r.y;
+  const speed=r.vx*nx+r.vy*ny,drift=r.vx*ny-r.vy*nx;
+  if(speed<1.35||Math.abs(drift)>speed*Math.tan(.12))return 0;
+  const distance=dx*nx+dy*ny;
+  if(distance<=0||Math.abs(dx*ny-dy*nx-drift*distance/speed)>edge.width/2-.4)return 0;
+  // 120 Hz traces put the apex at 43–45 steps. Allow a tyre diameter
+  // for crossing the lip. This indication never sends a jump command.
+  const error=(distance-2*radius)/speed-44/120;
+  return 1-MathUtils.smoothstep(Math.abs(error),.04,.12);
+}
+
 function PaintGeometry({position,color}:Paint){
   return <bufferGeometry>
     <bufferAttribute attach="attributes-position" args={[position,3]}/>
@@ -156,6 +201,7 @@ export function JumpApproach({court,feed,pilot,enabled}:{
 }){
   const root=useRef<Group>(null),lights=useRef<(MeshBasicMaterial|null)[]>([]);
   const lanes=useMemo(()=>jumpLanes(court).map(lane=>({...lane,...jumpPaint(court,lane)})),[court]);
+  const edges=useMemo(()=>diagonalKerbs(court),[court]);
   useFrame(()=>{
     if(!root.current)return;
     const r=enabled.current&&jumpDriver(feed.current,pilot);
@@ -165,8 +211,17 @@ export function JumpApproach({court,feed,pilot,enabled}:{
       const material=lights.current[i];
       if(material)material.opacity=.22+.56*jumpHighlight(lanes[i],r);
     }
+    const radius=feed.current.frame?.robot_models?.[String(r.model_slot)]?.wheel_radius_m;
+    for(let i=0;i<edges.length;i++){
+      const material=lights.current[lanes.length+i];
+      if(material)material.opacity=.22+(radius ? .56*diagonalHighlight(edges[i],r,radius) : 0);
+    }
   });
   return <group name="JumpApproach" ref={root} visible={false}>
+    {edges.map(({id,arrows},i)=><mesh key={id} name={id}>
+      <PaintGeometry {...arrows}/>
+      <meshBasicMaterial ref={m=>{lights.current[lanes.length+i]=m;}} vertexColors toneMapped={false} transparent depthWrite={false} side={DoubleSide} forceSinglePass/>
+    </mesh>)}
     {lanes.map(({id,stripe,arrows},i)=><group key={id} name={id}>
       <mesh>
         <PaintGeometry {...stripe}/>

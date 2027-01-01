@@ -81,7 +81,6 @@ export function verdict(f:Frame):{headline:string;detail:string}{
 }
 
 export const robotName=(r:Robot)=>r.role==='infantry'?'步兵':r.role==='aerial'?(r.drones?'空中机器人':'无人机'):ROLE_NAMES[r.role];
-export function nickname(r:Robot){const parts=(r.design_name||'').split(' ');return {code:parts.length>1?parts[0]:'',name:parts.slice(parts.length>1?1:0).join(' ')||robotName(r)};}
 
 export interface MvpLine{label:string;value:string;unit?:string}
 export interface Mvp{robot:Robot;score:number;lines:MvpLine[];note?:string}

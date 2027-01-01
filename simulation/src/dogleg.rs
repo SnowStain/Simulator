@@ -50,6 +50,19 @@ pub(super) struct Step {
     retracting: bool,
 }
 
+// On descent the higher axle must support the chassis until it leaves
+// the lip. The lower axle cannot take a spring load in mid-air.
+pub(super) fn upper_axle(court:&Court,body:&RigidBody,g:Geometry)->Option<bool>{
+    let p=*body.translation();
+    let dir=body.rotation()*Vector::x();
+    let front=p+dir*g.front;
+    let rear=p-dir*g.rear;
+    let a=height_at(court,front.x,front.y);
+    let b=height_at(court,rear.x,rear.y);
+    let drop=(a-b).abs();
+    (drop>RISER*0.75 && drop<RISER*2.1 && (p.z-a.max(b)).abs()<g.radius).then_some(a>b)
+}
+
 pub(super) fn braced(court:&Court,body:&RigidBody,g:Geometry)->bool {
     let p=*body.translation();
     let dir=body.rotation()*Vector::x();
@@ -84,7 +97,45 @@ pub(super) fn level(body:&mut RigidBody,mass:f64){
         -vector![spin.x,spin.y,0.]*(mass*CLIMB_UPRIGHT_DAMP);
     body.add_torque(torque,true);
 }
+// Fit the lip at both tracks, including drops and reverse travel. A third
+// ray rejects corners and mixed treads. Distances are measured in the deck plane.
+pub(super) fn alignment(court:&Court, body:&RigidBody, g:Geometry, sign:f64)->Option<f64>{
+    let p=*body.translation();
+    let f=body.rotation()*Vector::x();
+    let dir=vector![f.x,f.y,0.].try_normalize(1e-6)?*sign;
+    let side=vector![-dir.y,dir.x,0.];
+    let slope=court.floor_slope_deg.to_radians().tan();
+    let trace=|offset:f64|{
+        let sample=|d:f64|{
+            let q=p+dir*d+side*offset;
+            height_at(court,q.x,q.y)-q.y.min(court.height-q.y).max(0.)*slope
+        };
+        let mut lo=0.;
+        let h=sample(lo);
+        for k in 1..=5 {
+            let mut hi=k as f64*0.15;
+            if (sample(hi)-h).abs()>0.04 {
+                for _ in 0..12 {
+                    let mid=(lo+hi)*0.5;
+                    if (sample(mid)-h).abs()>0.04 {hi=mid;}else{lo=mid;}
+                }
+                let rise=sample(hi)-sample(lo);
+                return ((rise.abs()-RISER).abs()<0.002).then_some((hi,rise));
+            }
+            lo=hi;
+        }
+        None
+    };
+    let (c,h)=trace(0.)?;
+    let (a,l)=trace(-g.half_belt)?;
+    let (b,r)=trace(g.half_belt)?;
+    if l*h<=0. || r*h<=0. || (a+b-2.*c).abs()>0.004 {return None;}
+    let correction=(a-b).atan2(2.*g.half_belt);
+    (correction.abs()<std::f64::consts::FRAC_PI_4).then_some(f.y.atan2(f.x)+correction)
+}
 impl Step {
+    pub fn heading(&self)->f64 {self.dir.y.atan2(self.dir.x)}
+
     // Both front tracks need the same hard lip. Probe in the actual body
     // direction, not the turret direction. A slope has no such discontinuity.
     pub fn probe(court: &Court, body: &RigidBody, g:Geometry, contact_gap:f64) -> Option<Self> {
@@ -128,7 +179,7 @@ impl Step {
         let (a,rise)=trace(-g.half_belt)?;
         let (b,other)=trace(g.half_belt)?;
         let (c,center)=trace(0.)?;
-        if (rise-other).abs()>PLANE_EPS_M || (rise-center).abs()>PLANE_EPS_M || (a-b).abs()>g.radius {return None;}
+        if (rise-other).abs()>PLANE_EPS_M || (rise-center).abs()>PLANE_EPS_M || (a-b).abs()>0.008 {return None;}
         Some(Self{geometry:g,dir,edge:origin.dot(&dir)+c,bottom:origin.z,rise,extension:0.,retracting:false})
     }
     // The carrier uses the same force-limited drive as the other stair

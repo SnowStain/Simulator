@@ -11,7 +11,7 @@ function load(file){
   new Function('require','exports',code)(name=>imports[name]?load(imports[name]):require(name),result);
   return result;
 }
-const {isJumpView,jumpLanes,jumpPaint,jumpHighlight,jumpDriver}=load('jumpApproach.tsx');
+const {isJumpView,jumpLanes,jumpPaint,jumpHighlight,jumpDriver,diagonalKerbs,diagonalHighlight}=load('jumpApproach.tsx');
 const {terrainHeight,pointInPolygon}=load('terrain.ts');
 const {FPV_EYE_LIFT}=load('world.ts');
 const classic=config.maps.rmuc2027;
@@ -57,6 +57,26 @@ test('only the active balance pilot has the 2027 jump markings',()=>{
   }
   for(const patch of [{alive:false},{red_card:true},{overheated:true},{fpv_blocked_until:12},{model_slot:2771}]){
     assert.equal(jumpDriver({frame:{...frame,robots:[{...robot,...patch}]}},robot.id),null);
+  }
+});
+
+test('Z cues follow the measured diagonal kerbs and the loaded approach on both sides',()=>{
+  const edges=diagonalKerbs(court);
+  assert.equal(edges.length,2);
+  assert.equal(diagonalKerbs(classic).length,0);
+  for(const edge of edges){
+    const {nx,ny,x,y}=edge;
+    const sections=court.obstacles.filter(w=>w.id===edge.id);
+    sections.forEach((w,i)=>close(edge.arrows.position[i*36+1],w.bottom+w.height+.002));
+    for(const [speed,gap] of [[1.60,.69],[2.77,1.147],[2.86,1.149]]){
+      const r={...robot,x:x-nx*gap,y:y-ny*gap,vx:nx*speed,vy:ny*speed,wheel_loads_n:[110,110]};
+      const cue=patch=>diagonalHighlight(edge,{...r,...patch},.061);
+      close(cue({}),1);
+      for(const change of [{wheel_loads_n:[110,0]},{grounded:false},{vx:-r.vx,vy:-r.vy},
+          {vx:ny,vy:-nx},{x:x-nx*.25,y:y-ny*.25},{x:r.x+ny*edge.width,y:r.y-nx*edge.width}]){
+        close(cue(change),0);
+      }
+    }
   }
 });
 

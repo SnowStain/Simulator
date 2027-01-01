@@ -1,3 +1,5 @@
+import {askSoul} from '../decision.mjs';
+import {labelPrivateRobot,rigLabel} from './lineupNames';
 import {isAimControl} from './privateOptics';
 import {groundSight,visionSight} from '../scope';
 import {tr} from './options';
@@ -36,7 +38,7 @@ import {matchEventKey} from '../matchDiagnostics';
 import {audibleEvents,cockpitSound,ownDeaths,broadcastMusicCue} from '../audioPlaylist';
 import type {SoulAudio} from '../media';
 import {competitionTitle,isLeague,PLAYER_TEAM_NAMES,type MatchEvent,type PilotView,type RenderFeed,type ServerState} from '../types';
-import {roleTitle,teamTitle,applyPlayerModels} from './formation';
+import {applyPlayerModels,teamTitle,watchTarget} from './formation';
 import {robotImage} from '../thumbnails';
 import type {DriverConnection,Formation,PerformanceProfile} from './transport';
 import stationSeats from '../../../config/resource_units_2027.json';
@@ -147,9 +149,9 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
       setEnding(false);report(e);
     });
   },[connection,report,lan,onHome,config.test_drive]);
-  const leaveForHome=useCallback(()=>{
+  const leaveForHome=useCallback(async()=>{
     if(config.test_drive){stop();return;}
-    if(!window.confirm(lan?'退出当前机位并回到主页？本局无法重新加入。':'结束本局并回到主页？本局无法继续。'))return;
+    if(!await askSoul(lan?'退出当前机位？':'结束本局？',lan?'返回首页后，无法重新加入本局。':'结束后将返回首页，无法继续本局。',lan?'退出机位':'结束本局','取消','danger'))return;
     setEnding(true);
     void connection.control('stop').then(mainMenu).catch(e=>{
       if(e.status===409){mainMenu();return;}
@@ -181,6 +183,10 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
       openingField(next.frame);
       applySkins(next.frame,next.metadata);
       applyPlayerModels(next.frame);
+      if(rigs?.size)for(const unit of next.frame.robots){
+        const rig=rigs.get(seatKey(unit.team,unit.slot));
+        if(rig)labelPrivateRobot(unit,rig);
+      }
       const events=next.events.filter(event=>{
         const key=matchEventKey(event);
         if(seen.has(key))return false;
@@ -267,6 +273,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
 
   const frame=live?.frame,robot=frame?.robots.find(r=>r.team===config.team&&r.slot===config.slot);
   const portrait=robot?images[robot.id]??images[robot.model_asset+'|'+robot.team]:undefined;
+  const matrixArmor=frame?.armor_style==='matrix';
   const roster=frame?.robots.map(r=>r.model_asset+'|'+r.team+'|'+r.slot+'|'+r.id+'|'+r.role).join(',');
   useEffect(()=>{
     // Avoid a second WebGL renderer and a separate GLB cache for ten portraits on phones.
@@ -275,7 +282,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
     // The walk-on needs each seat's armour number. Keep the asset keys for
     // the cockpit and the broadcast panels, preferring the player's portrait.
     void Promise.all(frame.robots.map(async r=>({
-      r,url:r.model_asset?await robotImage(r.model_asset,r.team,'card',r.slot).catch(noop):undefined,
+      r,url:r.model_asset?await robotImage(r.model_asset,r.team,'card',r.slot,matrixArmor&&r.role!=='aerial').catch(noop):undefined,
     }))).then(rows=>{
       if(!active)return;
       const portraits:Record<string,string>={};
@@ -288,7 +295,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
       setImages(portraits);
     });
     return()=>{active=false;};
-  },[roster,config.slot]);
+  },[roster,config.slot,matrixArmor]);
   const countdown=live?.prematch?.stage==='countdown'?Math.max(1,Math.ceil(live.prematch.remaining-1e-6)):null;
   const loading=live?.loading;
   const paused=!!live?.paused||online===false;
@@ -324,10 +331,15 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
   },[menu,paused,config.spectate]);
   useEffect(()=>{
     if(!watching||finished)return;
-    const back=(e:KeyboardEvent)=>{if(document.querySelector('dialog[open]')||camera==='ghost'&&e.code==='Escape')return;if(!e.repeat&&(e.code==='KeyP'||e.code==='Escape')){e.preventDefault();returnToSeat();}};
+    const back=(e:KeyboardEvent)=>{
+      if(e.repeat||document.querySelector('dialog[open]'))return;
+      if(e.code==='KeyP'||(config.spectate&&camera!=='ghost'&&e.code==='Escape')){
+        e.preventDefault();returnToSeat();
+      }
+    };
     window.addEventListener('keydown',back);
     return()=>window.removeEventListener('keydown',back);
-  },[watching,returnToSeat,finished,camera]);
+  },[watching,returnToSeat,finished,camera,config.spectate]);
   const commander=robot?.role==='aerial';
   const target=frame?.robots.find(r=>r.id===focus)??frame?.robots[0];
   const fpv=watching&&!stage&&!finished&&camera==='fpv'?target:undefined;
@@ -345,11 +357,11 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
   return <div data-hide-map={!map} data-hide-aim={!aim||exterior} data-trial-exterior={exterior} id="viewport" ref={viewport} style={{'--hud-zoom':scale.panel*hud,'--operator-scale':scale.operator,'--instrument-scale':scale.operator*hud} as CSSProperties}
     className={'viewport drive-view '+(fpv?'pilot-active pilot-team-'+fpv.team+' ':'')+((fpv?air:commander)?'operator-air ':'operator-ground ')+(finished?'watch-active'+(post.phase==='highlight'?' highlight-reel':''):watching?'watch-active':stage&&countdown===null?'prematch intro-active':'pilot-active pilot-team-'+config.team)+(open||paused||finished?' pilot-panel-open':commander?'':' pilot-aiming')+( !commander&&!finished&&!watching&&!stage&&dead?' pilot-dead':'')}>
     {frame&&robot&&(!finished||post.phase)&&
-      <CourtScene exteriorAngle={exterior?trialAngle:undefined} aimPreview={inspectMounts&&trialView==='aim'&&!watching} rigs={rigs} driverKey={driverKey} frame={post.shot?.frame??frame} feed={post.shot?.feed??feed} mode={(finished||walk?'orbit':watching?camera:'fpv')}
+      <CourtScene matchId={connection.matchId} exteriorAngle={exterior?trialAngle:undefined} aimPreview={inspectMounts&&trialView==='aim'&&!watching} rigs={rigs} driverKey={driverKey} frame={post.shot?.frame??frame} feed={post.shot?.feed??feed} mode={(finished||walk?'orbit':watching?camera:'fpv')}
         shot={post.camera??shot} selected={post.camera?'':selected} pilot={fpv?.id??(finished||watching||walk?null:robot.id)} jumpMarks={jumpMarks}
         audio={audio} onSelect={watching&&!finished&&camera!=='ghost'&&!fpv?setFocus:noop} onCanvas={mount} onRender={connection.network?.draw??noop} onReady={onReady}/>}
     {groups&&(groups[bank].size>0||!!controlled?.motions?.length)&&!finished&&!watching&&!open&&<aside className="rig-controls" aria-live="polite">
-      <b>{controlled?.name}{groups[bank].size?' · 第 '+(bank+1)+' 组':''} {groups.filter(g=>g.size).length>1?' [ / ] 切组':''}</b>
+      <b title={controlled?.name}>{controlled&&rigLabel(controlled)}{groups[bank].size?' · 第 '+(bank+1)+' 组':''} {groups.filter(g=>g.size).length>1?' [ / ] 切组':''}</b>
       {controlled?.motions?.map(m=><span key={m.key}>{motionLabel(m.key)}　{m.name} / 复位 {m.body?Math.round((robot?.transform_progress??0)*100)+'%':''}</span>)}
       <span>{[...groups[bank]].map(([k,list])=>buttonLabel(k)+' '+list.join(' + ')).join('　')}</span>
     </aside>}
@@ -373,7 +385,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
         <WatchControls {...{canvas,frame,focus,setFocus,images,side}} mode={camera} setMode={setCamera} setSide={switchSide}
           actions={[
             {label:paused?'继续比赛':'暂停',run:()=>menu(!paused)},
-            {label:'回到主页',run:leaveForHome},
+            {label:'返回首页',run:leaveForHome},
             config.spectate?{label:'结束观战',options:[{label:'确认结束观战',run:stop}]}:
               {label:commander?'返回指挥':'返回驾驶',run:returnToSeat}
           ]}/>
@@ -388,12 +400,12 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
           <Hold label="战况" code="Tab"/>
           {views.map(([id,title])=><button key={id} aria-pressed={camera===id} onClick={()=>setCamera(id)}>{title}</button>)}
       <select aria-label="观战目标" value={target?.id} onChange={e=>{setFocus(e.target.value);setCamera('fpv');e.currentTarget.blur();}}>
-        {frame?.robots.map(r=><option key={r.id} value={r.id}>{teamTitle(r.team)} {r.slot} 号{roleTitle(r)}</option>)}
+        {frame?.robots.map(r=><option key={r.id} value={r.id}>{watchTarget(r)}</option>)}
       </select>
       {air&&fpv.model_slot!==2764&&<select aria-label="机库云台" value={side} onChange={e=>{
         const next=Number(e.target.value);switchSide(next);e.currentTarget.blur();
       }}>{sideNames.map((label,i)=><option key={label} value={i}>{label}</option>)}</select>}
-          <button onClick={leaveForHome}>回到主页</button>
+          <button onClick={leaveForHome}>返回首页</button>
           {config.spectate?<button onClick={stop}>结束观战</button>:<button onClick={returnToSeat}>{!touch&&'P '}返回{commander?tr('指挥','指揮','Command','指揮'):tr('驾驶','駕駛','Pilot','操縦')}</button>}
         </div>}
       </>}
@@ -428,7 +440,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
     </>}
     {config.test_drive&&!finished&&<button className="rig-return" disabled={ending} onClick={stop}>结束试驾 · 返回车库</button>}
     {finished&&frame&&!post.phase&&<DriveRecap frame={frame} robot={robot} config={config} error={live?.error} result={result}>
-      {config.test_drive?<button className="bay-action" onClick={onHome}>返回车库</button>:lan?<><button disabled={live?.busy} onClick={mainMenu}>回到主页</button><button className="bay-action" disabled={live?.busy} onClick={onHome}>{live?.busy?'正在保存回放':'返回房间'}<ArrowRight size={16}/></button></>:<>
+      {config.test_drive?<button className="bay-action" onClick={onHome}>返回车库</button>:lan?<><button disabled={live?.busy} onClick={mainMenu}>返回首页</button><button className="bay-action" disabled={live?.busy} onClick={onHome}>{live?.busy?'正在保存回放':'返回房间'}<ArrowRight size={16}/></button></>:<>
       {series?<SeriesRecap config={config} series={series} frame={frame}
         disabled={!!live?.busy||pending} launch={onNext}/>:<button className="bay-action" disabled={live?.busy||pending} onClick={onRetry}>{pending?'正在部署':live?.busy?'正在保存回放':'再来一局'}<RotateCw size={20}/></button>}
       <section><button disabled={live?.busy||pending} onClick={onEdit}>{tr('调整阵容','調整陣容','Edit lineup','編成変更')}</button><button disabled={pending} onClick={onHome}>返回首页 <ArrowRight size={16}/></button></section></>}
@@ -438,7 +450,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
       step={ending||online===false?0:drawn?4:!frame?1:robot?3:2}
       detail={competitionTitle(config.season,config.map)+'　/　'+(config.spectate?'纯观战':teamTitle(config.team)+' '+PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号')}
       complete={drawn&&!loading&&!ending&&online!==false}>
-      {!ending&&(!drawn||online===false||loading)&&<button onClick={leaveForHome}>回到主页</button>}
+      {!ending&&(!drawn||online===false||loading)&&<button onClick={leaveForHome}>返回首页</button>}
       {!ending&&(!drawn||online===false||loading)&&<button onClick={stop}>{config.spectate?'退出观战':'退出驾驶'}</button>}
       {notice&&!drawn&&<button onClick={onReady}>重试</button>}
     </Loading>}

@@ -119,7 +119,8 @@ const macInstall='while kill -0 "$1" 2>/dev/null; do sleep 0.2; done\n'+
   'if test -e "$2"; then mv "$2" "$3/failed.app"; fi\n'+
   'mv "$3/previous.app" "$2" && /usr/bin/open "$2"';
 function install(win,kind,quit,allowed){
-  const {app,dialog}=require('electron');
+  const {ask}=require('./panel.cjs');
+  const {app}=require('electron');
   const exe=kind==='online'?process.env.ARTINX_ONLINE_LAUNCHER:process.execPath;
   if(!exe)return;
   let ready,busy=false,asking=false,skipped='';
@@ -146,11 +147,11 @@ function install(win,kind,quit,allowed){
       const ok=await win.webContents.executeJavaScript("(()=>{const s=document.documentElement.dataset;return s.soulRound==='left'&&s.soulLobby==='1'&&!s.soulUpgrade&&!s.soulChecking})()");
       if(!ok||!ready||win.isDestroyed())return;
       const {version,command,folder}=ready;
-      const choice=dialog.showMessageBoxSync(win,{type:'question',message:'是否更新到 '+version+'？',
-        detail:'更新包已下载。确认后游戏会自动重启。',buttons:['立即更新','稍后'],defaultId:0,cancelId:1});
-      if(choice!==0){skipped=version;ready=null;await fs.rm(folder,{recursive:true,force:true});return;}
+      const accepted=await ask(win,'更新到 '+version+'？','更新包已下载。确认后游戏会自动重启。','立即更新','稍后','update');
+      if(win.isDestroyed()||!allowed(win.webContents.getURL()))return;
+      if(!accepted){skipped=version;ready=null;await fs.rm(folder,{recursive:true,force:true});return;}
       const child=spawn(command[0],command[1],{detached:true,cwd:folder,stdio:'ignore',windowsHide:true});
-      child.once('error',()=>dialog.showErrorBox('ARTINX-Soul','无法启动更新程序，当前版本仍可使用。'));
+      child.once('error',()=>ask(win,'更新失败','无法启动更新程序，当前版本仍可使用。'));
       child.once('spawn',()=>{child.unref();quit();});
     }catch(e){console.warn('Update prompt',e.name);}
     finally{asking=false;}

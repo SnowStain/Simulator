@@ -1,6 +1,7 @@
 import {useEffect,useMemo} from 'react';
 import * as THREE from 'three';
 import {radarScene} from './radarScene';
+import {aisle,entryHeight,gateHalf} from './ucEntrance';
 import type {Court} from './types';
 
 // All dimensions here are metres. The supporting surfaces follow assets/blender/chapter4.py.
@@ -131,7 +132,10 @@ function fence(batch:Batch,court:Court){
   }
   for(const sign of sides){
     for(let i=1;i<14;i++)markers(-sign*Math.PI/2,i*2-court.width/2,sign*(court.height/2+.01));
-    for(let i=1;i<8;i++)markers(sign>0?Math.PI:0,sign*(court.width/2+.01),i*1.875-court.height/2);
+    for(let i=1;i<8;i++){
+      if(i===4&&court.layout_revision==='chapter4-2027-v2')continue;
+      markers(sign>0?Math.PI:0,sign*(court.width/2+.01),i*1.875-court.height/2);
+    }
   }
 }
 
@@ -165,11 +169,11 @@ function kerbMarkers(batch:Batch,court:Court){
 // Both coordinate axes reverse together on blue so the stairs stay outboard.
 function radarDecks(batch:Batch,court:Court){
   if(court.floor_slope_deg===undefined)return;
-  const ground=court.height/2*Math.tan(court.floor_slope_deg*Math.PI/180);
+  const ground=entryHeight(court.height,court.floor_slope_deg);
   const dark=new THREE.Color('#282d34'),tread=new THREE.Color('#474e58');
   const edge=court.width/2+.06+.425; // c4_fence centre line and fig. 4-19 gap
   const half=3.4/2,end=half+1.21,depth=1.16,deck=2.4,landing=deck-.25;
-  const foot=deck-2.7,top=deck+1.1,rail=.04;
+  const foot=aisle-ground,top=deck+1.1,rail=.04;
   for(const sign of sides){
     const at=(u:number,h:number,d:number):Corner=>[-sign*(edge+d),ground+h,sign*u];
     // A rigid section between two elevations, also used for the stair rails.
@@ -180,13 +184,23 @@ function radarDecks(batch:Batch,court:Court){
       batch.polygon([A,E,H,D],color);batch.polygon([B,C,G,F],color);
       batch.polygon([D,H,G,C],color);batch.polygon([A,B,F,E],color);
     }
-    // Venue's aisle is lower than the manual's reference floor. Extend only
-    // the foundation to the existing floor without changing the deck datum.
-    const floor=-.86-ground;
-    block(-half,end,0,depth,floor,foot,dark);
-    // Leave the centre gate open. Two piers carry the sensor deck.
-    block(-half,-half+.4,0,depth,foot,landing,dark);
-    block(half-.4,half,0,depth,foot,landing,dark);
+    // Three unrailed treads under the radar deck. The short landing runs
+    // to the field, with two recessed guides across the moving doors.
+    const runIn=.376;
+    for(let i=0;i<3;i++){
+      const h=foot*(2-i)/3,outer=1.056-runIn*i;
+      block(-gateHalf,gateHalf,outer-runIn,outer,foot,h,dark);
+      block(-gateHalf,gateHalf,outer-.10,outer+.003,h-.019,h+.002,alloy);
+      for(let j=1;j<=3;j++)block(-1.25,1.25,outer-j*.025,outer-j*.025+.008,h+.002,h+.004,seam);
+      for(const side of sides){
+        const x=side*1.155;
+        block(x-.082,x+.082,outer-.072,outer-.02,h+.004,h+.006,amber);
+      }
+    }
+    block(-gateHalf,gateHalf,-.45,1.056-runIn*3,foot,0,tread);
+    for(const d of [-.36,-.27])block(-2.7,2.7,d,d+.023,0,.011,steel);
+    block(-half,-gateHalf,0,depth,foot,landing,dark);
+    block(gateHalf,half,0,depth,foot,landing,dark);
     block(-half,half,0,depth,landing,deck,tread);
     block(-half,-half+.426,.23,.23+.509,deck,deck+.19,enamel);
     block(-half,-half+.426,.23-rail,.23,deck,deck+.19,steel);
@@ -212,12 +226,14 @@ function radarDecks(batch:Batch,court:Court){
       batch.polygon([a,b,f,e],dark);
       batch.polygon([b,c,g,f],seam);
     }
-    // Nine treads before the landing, 10 equal rises through 2450 mm.
+    // The separate railed flight goes to the radar landing, never the gate.
     const run=.25,rise=(landing-foot)/10;
-    block(half,end,depth,depth+9*run,floor,foot,dark);
     for(let i=0;i<9;i++){
       const h=landing-(i+1)*rise;
-      block(half,end,depth+i*run,depth+(i+1)*run,foot,h,tread);
+      const outer=depth+(i+1)*run;
+      block(half,end,depth+i*run,outer,foot,h,tread);
+      block(half,end,outer-.02,outer+.003,h-.018,h+.001,alloy);
+      for(const x of [half+.09,end-.09])block(x-.047,x+.047,outer-.064,outer-.027,h,h+.004,amber);
     }
     // Keep the passage from deck to stairs free of crossbars.
     for(const z of [0,depth-rail]){

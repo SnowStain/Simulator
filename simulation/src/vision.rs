@@ -34,12 +34,12 @@ impl Engine {
         if !r.alive || r.red_card {return None;}
         let (eye,axis)=physics::assist_lens(r)?;
         let other=self.robots.iter().position(|t|t.id==target);
-        let (point,normal)=if let Some(j)=other {
+        let (point,normal,right,up)=if let Some(j)=other {
             let t=&self.robots[j];
             if face>=4 || t.team==r.team || !t.alive || t.red_card || t.role=="aerial" {return None;}
-            let (center,normal,_,_)=physics::armor_axes(t,face);
+            let (center,normal,right,up)=physics::armor_axes(t,face);
             let pose=Self::camera_rotation(t);
-            (Vector3::new(t.x,t.y,t.z)+pose*center,pose*normal)
+            (Vector3::new(t.x,t.y,t.z)+pose*center,pose*normal,pose*right*0.135,pose*up*0.125)
         } else {
             if self.is_rmul(){return None;}
             let (team,kind)=target.split_once('_')?;
@@ -47,16 +47,40 @@ impl Engine {
             let b=match kind {"outpost"=>self.outposts.get(team)?, "base"=>self.bases.get(team)?, _=>return None};
             if b.hp<=0. || b.owner.as_deref().unwrap_or(team)==r.team {return None;}
             let plate=self.field_plates_2027(b,post).into_iter().find(|p|p.face==face)?;
-            (Vector3::from(plate.center),Vector3::from(plate.normal))
+            let normal=Vector3::from(plate.normal);
+            let right=Vector3::z().cross(&normal).try_normalize(1e-8)?;
+            (Vector3::from(plate.center),normal,right*plate.width,normal.cross(&right)*plate.height)
         };
         let d=point-eye;
         if d.dot(&normal)>=0. || !(0.05..=12.).contains(&d.x.hypot(d.y)) {return None;}
         if !inside_detector(axis.inverse()*d) {return None;}
-        let clear=|from|match other {
-            Some(j)=>world.visible(i,j,from,point.into()),
-            None=>world.visible_point(i,from,point.into()),
+        let clear=|from,to|match other {
+            Some(j)=>world.visible(i,j,from,to),
+            None=>world.visible_point(i,from,to),
         };
-        (clear(eye.into())&&clear(physics::muzzle(r).0)).then(||point.into())
+        if !clear(physics::muzzle(r).0,point.into()){return None;}
+        let inverse=axis.inverse();
+        let exposed=|u:f64,v:f64|{
+            let q=point+right*u+up*v;
+            inside_detector(inverse*(q-eye)) && clear(eye.into(),q.into())
+        };
+        let mut seen=0;
+        for k in 0..16 {
+            if exposed(((k%4) as f64-1.5)*0.25,((k/4) as f64-1.5)*0.25){seen+=1;}
+            if seen>10{return Some(point.into());}
+            if seen+15-k<6{return None;}
+        }
+        // Resolve partial cover using the same staggered grid as the lens.
+        seen=0;
+        for k in 0..100 {
+            let (x,y)=(k/10,k%10);
+            let u=((10*x+(3*x+y)%10) as f64+0.5)*0.01-0.5;
+            let v=((10*y+(7*y+x)%10) as f64+0.5)*0.01-0.5;
+            if exposed(u,v){seen+=1;}
+            if seen>=50{return Some(point.into());}
+            if seen+99-k<50{return None;}
+        }
+        None
     }
 
     pub(super) fn camera_rotation(r: &Robot) -> UnitQuaternion<f64> {

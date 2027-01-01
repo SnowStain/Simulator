@@ -31,6 +31,13 @@ fn rolling_balance(power: f64) -> Engine {
     // Compare flicks at the original rolling entry speeds. The new full-stick
     // launch reaches top speed within this approach. A separate run below
     // tests a turn from full cruise, with enough room for the braking arc.
+    // Assist raises available torque, not the referee speed reference.
+    // At 60 W the 122 mm wheels top out below the 3.4 m/s entry.
+    if power == 200. {
+        m.robots[0].level = 5;
+        m.apply_performance_2027(0, false);
+        assert_eq!(m.robots[0].power_limit, 80.);
+    }
     let entry = if power == 200. { 3.4 } else { 2.0 };
     for _ in 0..23 {
         if drive_balance(&mut m, 0., power).vx >= entry { break; }
@@ -134,14 +141,51 @@ fn take_riser(id:&str,slot:&str,model:u32,fitted:bool) {
 }
 
 #[test]
-fn heavy_climbs_all_four_player_terrain_risers() {
-    let mut m=Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
-    let i=m.robots.iter().position(|r|r.id=="red-1").unwrap();
+fn heavy_climbs_all_four_player_terrain_risers() { heavy_stair_run(0.,2711); }
+#[test]
+fn dogleg_corrects_oblique_approach() { for model in [2711,2712,2771]{heavy_stair_run(0.22,model);} }
+#[test]
+fn dogleg_descends_oblique_stair() {
+    for model in [2712,2771,2711]{descend_stair(model);}
+}
+fn stair_engine(model:u32)->(Engine,usize,String){
+    let slot=if model==2771 {7}else{1};
+    let teams=["red","blue"].map(|team|(team.to_owned(),vec![Deployment{slot,model}]));
+    let m=Engine::new_with_terrain(42,420.,"rmuc2027",Some(teams.into()),None,true).unwrap();
+    let i=m.robots.iter().position(|r|r.team=="red"&&r.model_slot==Some(model)).unwrap();
+    (m,i,slot.to_string())
+}
+fn descend_stair(model:u32) {
+    let (mut m,i,slot)=stair_engine(model);
+    let r=&mut m.robots[i];
+    r.x=1.42;
+    r.y=3.55;
+    r.z=height_at(&m.court,r.x,r.y);
+    let yaw=std::f64::consts::FRAC_PI_2+0.22;
+    r.heading=yaw;
+    r.quaternion=[0.,0.,(yaw/2.).sin(),(yaw/2.).cos()];
+    m.physics=Some(physics::PhysicsWorld::new(&m.court,&m.robots,&config().robot_designs));
+    m.advance(&json!({"player_drive":true,"player_field":true}));
+    for _ in 0..140 {
+        let r=&m.robots[i];
+        assert!(r.upright>0.9,"model={model} y={} up={}",r.y,r.upright);
+        let walk=r.y<5.5;
+        m.advance(&json!({"red":{(slot.as_str()):{"move":[0.,if walk {1.} else {0.}],"heading":yaw}}}));
+    }
+    let r=&m.robots[i];
+    assert!(r.y>5.35 && (r.z-height_at(&m.court,r.x,r.y)).abs()<0.03 && r.upright>0.98 && r.grounded,"model={model} {} {} {} {}",r.x,r.y,r.z,r.upright);
+}
+fn heavy_stair_run(offset:f64,model:u32) {
+    let (mut m,i,slot)=if offset==0. {
+        let m=Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
+        let i=m.robots.iter().position(|r|r.id=="red-1").unwrap();
+        (m,i,"1".to_owned())
+    }else{stair_engine(model)};
     let r=&mut m.robots[i];
     r.x=1.42;
     r.y=5.35;
     r.z=height_at(&m.court,r.x,r.y);
-    let heading=-std::f64::consts::FRAC_PI_2;
+    let heading=-std::f64::consts::FRAC_PI_2+offset;
     r.heading=heading;
     r.quaternion=[0.,0.,(heading/2.).sin(),(heading/2.).cos()];
     m.physics=Some(physics::PhysicsWorld::new(&m.court,&m.robots,&config().robot_designs));
@@ -150,13 +194,13 @@ fn heavy_climbs_all_four_player_terrain_risers() {
     // South stair: three narrow treads and the final high point.
     for _ in 0..152 {
         let walk=m.robots[i].y>3.55;
-        m.advance(&json!({"red":{"1":{"move":[0.,if walk {-1.} else {0.}],"climb":1.,"heading":heading}}}));
+        m.advance(&json!({"red":{(slot.as_str()):{"move":[0.,if walk {-1.} else {0.}],"climb":1.,"heading":heading}}}));
         for e in &m.events {
-            if e["type"]=="step_climb" && e["robot"]=="red-1" { rises.push(e["rise"].as_f64().unwrap()); }
+            if e["type"]=="step_climb" && e["robot"]==m.robots[i].id { rises.push(e["rise"].as_f64().unwrap()); }
         }
     }
     let r=&m.robots[i];
-    assert_eq!(rises.len(),4);
+    assert_eq!(rises.len(),4,"model={model} y={} z={} yaw={}",r.y,r.z,r.heading);
     assert!(rises.iter().all(|rise|(rise-0.2).abs()<0.001));
     assert!(r.y<3.75 && r.z>0.8 && r.upright>0.98 && r.grounded);
     assert!(r.wheel_loads_n.iter().all(|&load|load>0.));
@@ -225,8 +269,7 @@ fn player_dogleg_mounts_the_measured_road_from_rest() {
 // Reproduce with cargo test --manifest-path simulation/Cargo.toml --lib balance_power -- --nocapture
 fn bench_speed(model:u32) -> f64 {
     match model {
-        305 => 9085. * 17. / 268. * std::f64::consts::TAU * 0.06 / 60.,
-        2735 => 9085. * 17. / 268. * std::f64::consts::TAU * 0.055 / 60.,
+        305 | 2735 => 9085. * 17. / 268. * std::f64::consts::TAU * 0.061 / 60.,
         _ => unreachable!(),
     }
 }
@@ -294,6 +337,7 @@ fn balance_power_cruise_braking_spin_and_depleted_assist() {
             for tick in 0..hold + 28 {
                 let r = &m.robots[0];
                 let battery = r.battery_remaining_wh;
+                let auxiliary = m.physics.as_ref().unwrap().auxiliary_j(0);
                 let cap = r.supercap_energy_j;
                 let mut action = json!({"move":[0.,0.],"aim":0.,"pitch":0.,"heading":0.});
                 if spinning {
@@ -337,8 +381,10 @@ fn balance_power_cruise_braking_spin_and_depleted_assist() {
                     );
                     if tick == 39 {
                         assert!((r.vx-bench_speed(model)).abs()<0.08);
-                        let draw = if model == 305 {190.0..245.0} else {75.0..85.0};
-                        assert!(draw.contains(&(1800. - r.supercap_energy_j)));
+                        // The two drives now have the same 122 mm tread and reduction.
+                        // Net discharge includes charging again before the 2 s mark.
+                        let draw = 1800. - r.supercap_energy_j;
+                        assert!((124.0..129.).contains(&draw), "{model}: {draw} J");
                     }
                 }
                 if tick == 39 {
@@ -358,7 +404,11 @@ fn balance_power_cruise_braking_spin_and_depleted_assist() {
                     if mode == "ordinary" {
                         assert!((r.vx-bench_speed(model)).abs()<0.08 && speed > 3.);
                         assert!((r.motor_power_w - 35.).abs() < 1. && (r.power_w - r.motor_power_w - 35.).abs() < 1e-6);
-                        assert!((watts - r.power_w - 18.).abs() < 1.);
+                        // In addition to the 18 W holding load, positive suspension
+                        // work and joint losses draw from the battery outside the bus.
+                        let extra = (m.physics.as_ref().unwrap().auxiliary_j(0) - auxiliary) / DT;
+                        assert!((18.-1e-6..19.).contains(&extra), "{model}: {extra} W");
+                        assert!((watts - r.power_w - extra).abs() < 1e-6);
                         assert!((190.0..197.).contains(&peak) && r.supercap_energy_j > cap);
                     } else if mode == "manual" {
                         assert!(peak > 200. && speed > bench_speed(model)-0.58);
@@ -385,7 +435,8 @@ fn balance_power_cruise_braking_spin_and_depleted_assist() {
             }
             println!("{model} {mode} brake={brake:.1} lateral={lateral:.2}");
             if mode == "ordinary" {
-                let expected = if model==305 {95.0..101.} else {82.0..88.};
+                // Brake from the shared rotor-limited cruise speed.
+                let expected = if model == 305 { 95.0..101. } else { 92.0..96. };
                 assert!(expected.contains(&brake),"{model}: {brake}");
                 assert!(m.robots[0].vx.abs() < 0.05);
             }
@@ -409,18 +460,38 @@ fn balance_power_external_overload_still_cuts_the_chassis_and_recovers() {
         let now = m.time();
         m.before_step_2027(&mut actions, None);
         assert!((m.robots[0].power_cutoff_until - now - 5.).abs() < 1e-8);
+        let standing = m.robots[0].z;
+        let battery = m.robots[0].battery_remaining_wh;
         let mut worst = 1_f64;
         for tick in 0..140 {
             m.advance(&json!({"red":{"4":{"move":[0.,0.],"heading":0.,"aim":0.}}}));
             let r = &m.robots[0];
             if tick < 98 {
-                assert!(!r.powered && r.motor_power_w == 0.);
+                assert!(!r.powered && r.motor_power_w == 0. && r.power_w == 0.);
+                assert_eq!(r.battery_remaining_wh, battery);
+                assert!(r.hip_angle.unwrap().abs() > 0.1);
+                if tick >= 60 {
+                    // A released serial hip can fold all the way onto the rollers
+                    // while the deck itself stays close to level.
+                    let support = if model == 305 { 0.152 - 0.015 } else {
+                        physics::folding_infantry::pose(2735, 0.)[1] - 0.063 - 0.017
+                    };
+                    assert!((r.z + support).abs() < 0.003 && standing - r.z > 0.03);
+                    assert!(r.grounded && r.hip_angle.unwrap() > 1.);
+                    assert!(r.wheel_loads_n.iter().sum::<f64>() < 0.01);
+                    assert!(r.vz.abs() < 0.01 && r.vx.abs() < 0.01);
+                }
             }
             worst = worst.min(r.upright);
         }
         let r = &m.robots[0];
         println!("{model} cutoff min upright={worst} recovered={}", r.upright);
-        assert!(worst < 0.95 && r.powered && r.upright > 0.95);
+        // The narrow 305 roller spacing permits more rocking than ORIGIN.
+        let rocking = if model == 305 { 0.96..0.98 } else { 0.99..0.999 };
+        assert!(rocking.contains(&worst), "{model} {worst}");
+        assert!(r.powered && r.grounded && r.upright > 0.99);
+        assert_eq!(r.hip_angle, Some(0.));
+        assert!((r.z - standing).abs() < 0.003);
     }
 }
 
@@ -451,6 +522,177 @@ fn balance_step(m: &mut Engine, tick: usize, action: Action) {
         &m.court, &mut m.robots, &[action, Action::default()],
         &[physics::ArmGoal::default(), physics::ArmGoal::default()], now, &m.sim,
     );
+}
+
+#[test]
+fn balance_station_corrections_remain_local_and_release_on_drive() {
+    for model in [305, 2735] {
+        let mut m = balance_bench(model);
+        let (x, y) = (m.robots[0].x, m.robots[0].y);
+        let (mut low, mut high) = (0_f64, 0_f64);
+        for tick in 0..840 {
+            balance_step(&mut m, tick, Action { heading: Some(0.), ..Default::default() });
+            let r = &m.robots[0];
+            low = low.min(r.x - x);
+            high = high.max(r.x - x);
+            assert!(r.upright > 0.995 && (r.y - y).abs() < 0.003);
+            assert!(r.wheel_loads_n[..2].iter().all(|&load| load > 0.));
+            assert!(r.power_w <= r.power_limit + 1e-6);
+        }
+        println!("station {model}: {low:.5}..{high:.5} m");
+        // A fully settled gearbox has no excitation on a level floor.
+        assert!(low > -0.001 && high < 0.001);
+        for tick in 840..900 {
+            balance_step(&mut m, tick, Action { mv: [1., 0.], ..Default::default() });
+        }
+        assert!(m.robots[0].x > x + 0.1);
+    }
+}
+
+#[test]
+fn balance_stationary_cutout_settles_on_rollers_then_rises() {
+    for model in [305, 2735] {
+        let mut m = balance_bench(model);
+        let standing = m.robots[0].z;
+        m.robots[0].power_cutoff_until = m.time() + 3.;
+        for tick in 0..540 {
+            balance_step(&mut m, tick, Action::default());
+            let r = &m.robots[0];
+            assert!(r.alive && r.z <= standing + 0.005);
+            if (120..350).contains(&tick) {
+                assert!(!r.powered && r.motor_power_w == 0. && r.grounded);
+                assert!(r.hip_angle.unwrap().abs() > 1. && r.vz.abs() < 0.01);
+                assert!(r.z < standing - 0.03);
+                // Same residual damper tolerance as the unpowered death test.
+                assert!(r.wheel_loads_n.iter().sum::<f64>() < 0.01);
+            }
+        }
+        let r = &m.robots[0];
+        assert!(r.powered && r.grounded && r.upright > 0.99 && !r.self_righting);
+        assert!(r.hip_angle == Some(0.) && (r.z - standing).abs() < 0.003);
+    }
+}
+
+#[test]
+fn balance_recovers_after_side_roof_and_nose_impacts() {
+    let s = 0.5_f64.sqrt();
+    for model in [305, 2735] {
+        for q in [[s,0.,0.,s], [0.,1.,0.,0.], [0.,s,0.,s]] {
+            let mut m = balance_bench(model);
+            m.robots[0].z = 0.62;
+            m.robots[0].quaternion = q;
+            let mut righted = false;
+            for tick in 0..480 {
+                balance_step(&mut m, tick, Action::default());
+                let r = &m.robots[0];
+                if tick < 12 { assert!(!r.self_righting); }
+                righted |= r.self_righting;
+            }
+            let r = &m.robots[0];
+            assert!(righted && !r.self_righting && r.upright > 0.99 && r.grounded, "{model} {q:?}");
+            assert!(r.wheel_loads_n[..2].iter().all(|&load| load > 0.));
+        }
+    }
+}
+
+#[test]
+fn balance_running_high_jump_clears_the_diagonal_kerb() {
+    // Midpoint and inward normal of the six measured central_red_kerb_upper sections.
+    let yaw = 0.6109826535047725_f64;
+    let (sy, cx) = yaw.sin_cos();
+    let (x, y) = (11.18372364643413, 3.7760545539960786);
+    for model in [305, 2735] {
+        for (drive, lead) in [(0.53, 0.70), (1., 1.15), (1., 1.30)] {
+            let mut m = balance_at_ledge(model, x - 3.2 * cx, y - 3.2 * sy, yaw);
+            let mut pressed = false;
+            let mut airborne = false;
+            let mut cleared = false;
+            let mut jumps = 0;
+            for tick in 0..460 {
+                let r = &m.robots[0];
+                let along = (r.x - x) * cx + (r.y - y) * sy;
+                let fire = !pressed && along >= -lead;
+                if fire {
+                    println!("{model} Z lead {:.3} m, speed {:.3} m/s", -along, r.vx * cx + r.vy * sy);
+                    pressed = true;
+                }
+                if pressed && !r.grounded { airborne = true; }
+                if airborne && along > 0.45 && r.grounded && r.upright > 0.97 {
+                    cleared = true;
+                }
+                let mv = if along < 1.3 { [cx * drive, sy * drive] } else { [0.; 2] };
+                balance_step(&mut m, tick, Action {
+                    mv, heading: Some(yaw), aim: Some(yaw), jump: if fire { 0.5 } else { 0. },
+                    ..Action::default()
+                });
+                jumps += m.physics.as_mut().unwrap().take_arm_events().iter()
+                    .filter(|e| e["type"] == "jump").count();
+            }
+            let r = &m.robots[0];
+            assert!(cleared && jumps == 1 && r.z > 0.30 && r.grounded && r.upright > 0.97,
+                "{model} lead {lead} at ({:.3}, {:.3}, {:.3}) upright {:.3}", r.x, r.y, r.z, r.upright);
+        }
+    }
+}
+
+#[test]
+fn balance_short_jump_cannot_relaunch_from_belly_and_can_back_off() {
+    use rapier3d::na::{Quaternion, UnitQuaternion, Vector3};
+    let yaw = std::f64::consts::FRAC_PI_2;
+    for model in [305, 2735] {
+        let mut m = balance_at_ledge(model, 8.316, 12.1, yaw);
+        let mut jumps = 0;
+        let mut airborne = false;
+        for tick in 0..720 {
+            let mut a = Action::default();
+            if tick < 150 { a.mv = [0., 0.4]; }
+            if tick == 50 { a.jump = 0.25; }
+            if tick == 360 { a.jump = 0.5; }
+            if (400..520).contains(&tick) {
+                a.mv = [0., -0.4];
+                a.heading = Some(yaw);
+            }
+            balance_step(&mut m, tick, a);
+            jumps += m.physics.as_mut().unwrap().take_arm_events().iter()
+                .filter(|e| e["type"] == "jump").count();
+            let r = &m.robots[0];
+            airborne |= tick > 50 && tick < 120 && !r.grounded;
+            // Signed clearance to the solid corner, not just height at the
+            // chassis origin. Include both sides through impact and reverse.
+            let [i, j, k, w] = r.quaternion;
+            let rot = UnitQuaternion::from_quaternion(Quaternion::new(w, i, j, k));
+            let face = 12.91;
+            let supports: &[[f64; 4]] = if model == 305 {
+                &[[0.23057, 0.1265, 0.17455, 0.], [0.18772, 0.00715, 0.194, 0.],
+                  [0.15345, 0.097, 0.16915, 0.015]]
+            } else {
+                &[[0.235, 0.103, 0.105, 0.017], [0.069685, 0.14266, 0.147085, 0.038865]]
+            };
+            for &[x, y, z, radius] in supports {
+                for side in [-y, y] {
+                    let p = rot * Vector3::new(x, side, z);
+                    let dy = face - r.y - p.y;
+                    let top = height_at(&m.court, r.x + p.x, (r.y + p.y).max(face + 1e-6));
+                    let dz = r.z + p.z - top;
+                    let gap = if dy > 0. && dz > 0. { dy.hypot(dz) } else { dy.max(dz) } - radius;
+                    assert!(gap >= 0., "{model} step {tick} at {x} / {side}: {gap} m");
+                }
+            }
+            if tick == 359 {
+                assert!(r.y < 12.91 && r.upright < 0.95 && r.grounded);
+                assert!(r.wheel_loads_n[..2].iter().sum::<f64>() < 0.8 * r.mass_kg * 9.81);
+                if model == 305 {
+                    for y in [-0.1355, 0.1355] {
+                        let p = rot * Vector3::new(-0.2575, y, 0.184);
+                        let gap = r.z + p.z - 0.015 - height_at(&m.court, r.x + p.x, r.y + p.y);
+                        assert!(gap.abs() < 0.003, "roller clearance {gap} m");
+                    }
+                }
+            }
+        }
+        let r = &m.robots[0];
+        assert!(airborne && jumps == 1 && r.y < 12.4 && r.upright > 0.99 && r.grounded);
+    }
 }
 
 #[test]
@@ -567,9 +809,9 @@ fn origin_wheel_clearance_in_motion() {
             let axle = if r.transform_progress == 0. {
                 Vector3::new(a[4]-l*spin.sin(),side*a[6],0.178-l*spin.cos())
             } else {
-                Vector3::new(a[4],side*a[6],0.055)
+                Vector3::new(a[4],side*a[6],0.061)
             };
-            let h = r.z + (q * axle).z - 0.055;
+            let h = r.z + (q * axle).z - 0.061;
             worst = worst.min(h);
             if r.wheel_loads_n[i]>10. && r.transform_progress==0. && r.vz.abs()<0.4 {
                 gap = gap.max(h);
@@ -688,15 +930,22 @@ fn balance_two_second_meter() {
                             if manual {
                                 assert!(at < 1.85 && peak <= limit + 244.8 + 1e-6);
                             } else {
-                                let interval = if model==305 {1.8..=2.} else {0.9..=1.3};
-                                assert!(interval.contains(&at),"{model} {limit} {at}");
+                                // 98% arrival, sampled at 20 Hz. Allow one sample either
+                                // side of the 122 mm launch on the 195 W converter map.
+                                assert!((at - 1.35).abs() <= DT + 1e-9, "{model} {limit} {at}");
+                                let demand = 195. * (limit / 80.).min(1.);
+                                assert!((peak - demand).abs() < 1e-6, "{model} {limit} {peak}");
                             }
                         } else if store == 0. {
-                            if model==305 {
-                                assert!(r.vx > 2. && r.vx < target-0.3);
-                            } else {
-                                assert!(r.vx>0.75*target && r.vx<target, "empty {limit} {}",r.vx);
-                            }
+                            // Empty capacitor: battery-only acceleration at each
+                            // referee level. Check speed and the mechanical energy bound.
+                            let expected = match limit as u32 {
+                                45 => 2.06, 60 => 2.43, 80 => 2.85, 100 => 3.22,
+                                _ => unreachable!(),
+                            };
+                            assert!((r.vx - expected).abs() < 0.03 && r.vx < target - 0.3,
+                                "empty {model} {limit} {}", r.vx);
+                            assert!(0.5 * r.mass_kg * r.vx * r.vx <= 0.8 * motor);
                         } else {
                             assert!(r.vx > 3.3_f64.min(target-0.05));
                         }

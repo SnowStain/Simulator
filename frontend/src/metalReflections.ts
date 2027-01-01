@@ -21,11 +21,11 @@ const finals=/* glsl */`
   if(ray.y>.04){
     // Underside of the hanging scoreboard. Edge softness grows with
     // angular roughness and distance from the reflecting surface.
-    float distanceToBoard=(6.56-pos.y)/ray.y;
+    float distanceToBoard=(7.98-pos.y)/ray.y;
     vec2 board=pos.xz+ray.xz*distanceToBoard;
     float blur=max(.015,rough*abs(distanceToBoard));
-    float cover=step(0.,distanceToBoard)*(1.-smoothstep(3.3-blur,3.3+blur,max(abs(board.x),abs(board.y))));
-    vec2 tile=vec2(430.,218.)+vec2(405.,185.)*clamp(board/3.3,-1.,1.);
+    float cover=step(0.,distanceToBoard)*(1.-smoothstep(4.015-blur,4.015+blur,max(abs(board.x),abs(board.y))));
+    vec2 tile=vec2(430.,218.)+vec2(405.,185.)*clamp(board/4.015,-1.,1.);
     vec3 face=textureLod(uVenueAtlas,tile/2048.,clamp(2.+blur*4.,2.,5.)).rgb;
     reflected=mix(reflected,face*1.85,cover);
   }
@@ -47,7 +47,7 @@ const league=/* glsl */`
 
 export type VenueAtlas={value:THREE.Texture|null};
 const metal=new Set(['FieldAlloy','EdgeFrame','VentGrid']);
-export function bindVenueMetal(root:THREE.Object3D,atlas:VenueAtlas,rmul:boolean,field=false){
+export function bindVenueMetal(root:THREE.Object3D,atlas:VenueAtlas,rmul:boolean,field=false,lights?:string){
   const originals=new Map<THREE.MeshStandardMaterial,()=>void>();
   root.traverse(o=>{
     if(!(o instanceof THREE.Mesh)||!(o.material instanceof THREE.MeshStandardMaterial))return;
@@ -55,12 +55,13 @@ export function bindVenueMetal(root:THREE.Object3D,atlas:VenueAtlas,rmul:boolean
     if(originals.has(m)||(field?!metal.has(m.name):!robotSurface(o)))return;
     const previous=m.onBeforeCompile,key=m.customProgramCacheKey,cache=key.call(m);
     const finish=field?'float alloyResponse=.72;':'';
-    m.customProgramCacheKey=()=>cache+(rmul?'-league':'-finals')+(field?'-trim':'-metal');
+    m.customProgramCacheKey=()=>cache+(rmul?'-league':'-finals')+(field?'-trim':'-metal')+(lights?'-active-lights':'');
     m.onBeforeCompile=(shader,renderer)=>{
       previous.call(m,shader,renderer);
       // Joint batches delegate to the source material, which may have
       // installed the same uniforms already.
       if(shader.uniforms.uVenueAtlas)return;
+      if(lights)shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_begin>',lights);
       shader.uniforms.uVenueAtlas=atlas;
       shader.fragmentShader=(rmul?'':'uniform sampler2D uVenueAtlas;\n')+shader.fragmentShader
         .replace('#include <lights_fragment_maps>',`

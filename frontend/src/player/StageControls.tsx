@@ -1,8 +1,13 @@
-import {useLayoutEffect,useRef,useState,type ReactNode} from 'react';
-import {Box,RotateCcw,SlidersHorizontal} from 'lucide-react';
+import {useLayoutEffect,useRef,useState,type ReactNode,type RefObject} from 'react';
+import {createPortal} from 'react-dom';
+import {Box,ChevronDown,Hand,MousePointerClick,RotateCcw,SlidersHorizontal} from 'lucide-react';
 import type {RobotHardware} from '../types';
 import {touch} from '../mobile/device';
-import {tr} from './options';
+import {keyLabel,options,tr,type Action} from './options';
+import {balanceInfantry,foldsHead,lowersChassis} from '../pilotHud';
+import {strikeSteps} from './galleryFlight';
+import {isDemonstration,isCourse} from './galleryMotion';
+import {directions,sections,sectionOf,type Section,type galleryArm} from './galleryArm';
 import {views,type Stage} from './hangarView';
 import {shortcuts,travel,oreSteps,type Clip} from './showMotion';
 
@@ -15,6 +20,7 @@ export function stageHint(parts:boolean){
 
 function quickLabel(label:string){
   const names:Record<string,[string,string,string]>={
+    '无人机撞击':['無人機撞擊','Strike','衝突'],'四机弹射':['四機彈射','Launch all','一斉発進'],
     '展臂':['展臂','Unfold','展開'],'双臂取矿':['雙臂取礦','Pick up','採取'],'安装模块':['安裝模組','Mount','装着'],
     '取矿':['取礦','Pick up','採取'],'兑矿':['兌礦','Exchange','交換'],'快换':['快換','Swap','換装'],
     '四级兑矿':['四級兌礦','Level 4','レベル4'],
@@ -34,13 +40,199 @@ function quickLabel(label:string){
   return tr(label,...names[label]);
 }
 
-export function StageControls({model,stage,reduced,gallery,children}:{
+function galleryKey(slot:number,label:string){
+  const bound=(action:Action)=>({code:options.keys[action],label:keyLabel(action)});
+  switch(label){
+    case '普通跳':return bound('Space');
+    case '大跳':return balanceInfantry(slot)?bound('KeyZ'):undefined;
+    case '登阶':return bound('KeyX');
+    case '过洞收展':return foldsHead(slot)||lowersChassis(slot)?bound('KeyE'):undefined;
+    case '前进':return bound('KeyW');
+    case '后退':return bound('KeyS');
+    case '左移':return bound('KeyA');
+    case '右移':return bound('KeyD');
+    case '小陀螺':return {code:'ShiftLeft',label:'Shift'};
+    case '自瞄':return {code:undefined,label:'右键'};
+    case '发射':return {code:undefined,label:'左键'};
+    case '取矿':case '双臂取矿':return {code:'KeyI',label:'I'};
+    case '快换':case '安装模块':return {code:'KeyJ',label:'J'};
+    case '吊射瞄具':return {code:'KeyR',label:'R'};
+  }
+}
+
+const caption=(label:string)=>label==='发射'?'射击':label==='兑矿'?'三级兑矿':label;
+function GalleryHints({slot,clips,active,choose,section,stage}:{
+  stage:Stage;
+  slot:number;clips:Clip[];active?:Clip;choose:(clip:Clip)=>void;section?:Section;
+}){
+  const [expanded,expand]=useState(false);
+  const row=useRef<HTMLDivElement>(null);
+  const keys=new Map(clips.map(clip=>[clip,galleryKey(slot,clip.label)]));
+  const motion=stage.pose.clock.gallery;
+  const demos=clips.filter(c=>isDemonstration(c.label));
+  const directions=demos.filter(c=>['前进','后退','左移','右移'].includes(c.label));
+  const featured=clips.some(c=>c.label==='无人机撞击')?
+    clips.filter(c=>['无人机撞击','四机弹射','机位 1 起降','平台升降','旋翼对转'].includes(c.label)):
+    section==='机械臂'?[]:section==='发射'?clips.filter(c=>c.label==='安装模块'||c.label==='快换'||c.label==='吊射瞄具'):
+    section?clips.filter(c=>!demos.includes(c)):balanceInfantry(slot)?clips.filter(c=>keys.get(c)&&!demos.includes(c)):
+    [...new Set([...clips.filter(c=>isCourse(c.label)),...shortcuts(clips)])].slice(0,3);
+  const primary=[...demos.filter(c=>!directions.includes(c)),...featured.filter(c=>c.label!=='底盘行驶')];
+  const more=clips.filter(c=>!primary.includes(c)&&!directions.includes(c)&&c.label!=='底盘行驶');
+  useLayoutEffect(()=>{
+    if(expanded)row.current?.querySelector('.pose-more')?.scrollIntoView({block:'nearest'});
+  },[expanded]);
+  useLayoutEffect(()=>{
+    // The import preview also mounts Hangar, but has its own keyboard controls.
+    if(!row.current?.closest('.atlas'))return;
+    const release=()=>{
+      if(motion?.inputs.size){motion.inputs.clear();stage.changed();stage.invalidate();}
+    };
+    stage.control=(source,label)=>{
+      if(!motion)return;
+      if(!label){
+        if(!motion.inputs.delete(source))return;
+      }else{
+        if(!clips.some(c=>c.label===label)||motion.inputs.has(source))return;
+        if(stage.pose.active&&!isCourse(stage.pose.active.label))stage.pose.set(undefined,0,false);
+        if(stage.preset==='工位'||stage.coverOff)stage.select('立体');
+        motion.inputs.set(source,label);
+        if(label==='发射')motion.pressFire();
+      }
+      stage.changed();stage.invalidate();
+    };
+    const modal=()=>{if(row.current?.closest('.atlas')?.querySelector('dialog[open]'))release();};
+    const up=(e:KeyboardEvent)=>stage.control(e.code);
+    const press=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
+      if(e.target instanceof Element&&e.target.closest('input:not([type=range]),select,textarea,dialog,[contenteditable]'))return;
+      // The picker returns focus to its opener. A bound Space must still jump.
+      const code=e.code==='ShiftRight'?'ShiftLeft':e.code;
+      const clip=clips.find(c=>keys.get(c)?.code===code);
+      if(!clip)return;
+      e.preventDefault();
+      if(e.repeat)return;
+      if(isDemonstration(clip.label))stage.control(e.code,clip.label);
+      else{
+        choose(clip);
+        if(clip.label==='登阶')stage.control(e.code,clip.label);
+      }
+    };
+    window.addEventListener('keydown',press);
+    window.addEventListener('keyup',up);
+    window.addEventListener('blur',release);document.addEventListener('visibilitychange',release);
+    document.addEventListener('focusin',modal);
+    return()=>{
+      stage.control=()=>{};motion?.inputs.clear();
+      window.removeEventListener('keydown',press);window.removeEventListener('keyup',up);
+      window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',release);
+      document.removeEventListener('focusin',modal);
+    };
+  },[stage,section,slot]);
+  function hint(clip:Clip){
+    const key=keys.get(clip);
+    const hold=isDemonstration(clip.label);
+    const climb=clip.label==='登阶';
+    return <button key={clip.label} aria-label={caption(clip.label)} data-hold={hold}
+      aria-pressed={hold?motion?.held(clip.label):active===clip}
+      onPointerDown={hold||climb||isCourse(clip.label)?e=>{
+        if(e.button!==0)return;
+        if(!hold)choose(clip);
+        if(!hold&&!climb)return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        stage.control('pad'+e.pointerId,clip.label);
+      }:undefined}
+      onPointerUp={hold||climb?e=>stage.control('pad'+e.pointerId):undefined}
+      onPointerCancel={hold||climb?e=>stage.control('pad'+e.pointerId):undefined}
+      onLostPointerCapture={hold||climb?e=>stage.control('pad'+e.pointerId):undefined}
+      onKeyDown={hold?e=>{if(e.code==='Enter'){e.preventDefault();stage.control('Enter',clip.label);}}:undefined}
+      onClick={hold?undefined:e=>{
+        if(!e.detail||!isCourse(clip.label))choose(clip);
+      }}>
+      {touch?<Hand aria-hidden size={15}/>:key?<kbd>{key.label}</kbd>:<MousePointerClick aria-hidden size={16}/>}
+      {caption(clip.label)}
+    </button>;
+  }
+  return <div ref={row} className="pose-list">
+    {!!directions.length&&<div className="pose-drive" aria-label="平动">{directions.map(hint)}</div>}
+    <div className={primary.length>4&&!clips.some(c=>c.label==='无人机撞击')?'pose-many':undefined}>{primary.map(hint)}
+      {!!more.length&&<button aria-expanded={expanded} onClick={()=>expand(!expanded)}>
+        {expanded?'收起':section==='机械臂'?'关节演示':'更多动作'}<ChevronDown aria-hidden size={15}/>
+      </button>}
+    </div>
+    {expanded&&<div className="pose-more">{more.map(hint)}</div>}
+  </div>;
+}
+
+function ArmPad({stage,arm,readout}:{stage:Stage;arm:NonNullable<ReturnType<typeof galleryArm>>;readout:RefObject<HTMLOutputElement|null>}){
+  const row=useRef<HTMLDivElement>(null);
+  const {pose}=stage;
+  function change(code:string,down:boolean){
+    if(down){
+      if(pose.active)pose.set(undefined,0,false);
+      arm.keys.add(code);
+      // A tap can start and end between two frames. Always take one small step.
+      arm.update(1/60);
+    }else arm.keys.delete(code);
+    stage.changed();stage.invalidate();
+  }
+  useLayoutEffect(()=>{
+    if(!row.current?.closest('.atlas'))return;
+    const release=()=>{arm.keys.clear();stage.changed();};
+    function key(e:KeyboardEvent){
+      if(!Object.hasOwn(directions,e.code))return;
+      if(e.type==='keydown'){
+        if(e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||e.isComposing||e.repeat)return;
+        if(e.target instanceof Element&&e.target.closest('input:not([type=range]),select,textarea,dialog,[contenteditable]'))return;
+        e.preventDefault();
+      }
+      change(e.code,e.type==='keydown');
+    }
+    const modal=()=>{if(row.current?.closest('.atlas')?.querySelector('dialog[open]'))release();};
+    window.addEventListener('keydown',key);window.addEventListener('keyup',key);
+    window.addEventListener('blur',release);document.addEventListener('visibilitychange',release);
+    document.addEventListener('focusin',modal);
+    return()=>{
+      window.removeEventListener('keydown',key);window.removeEventListener('keyup',key);
+      window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',release);
+      document.removeEventListener('focusin',modal);arm.keys.clear();
+    };
+  },[stage,arm]);
+  return <div ref={row} className="pose-list arm-pad" role="group" aria-label="机械臂末端">
+    <div className={arm.hands.length===1?'arm-single':undefined}>
+      {arm.hands.length===2&&[[-1,'左臂'],[0,'双臂'],[1,'右臂']].map(([side,label])=>
+        <button key={side} aria-pressed={arm.side===side} onClick={()=>{
+          arm.side=Number(side);pose.set(undefined,0,false);stage.changed();stage.invalidate();
+        }}>{label}</button>)}
+      {!pose.active&&<button onClick={()=>{arm.reset();stage.changed();stage.invalidate();}}><RotateCcw size={15}/>复位</button>}
+    </div>
+    <output ref={readout}/>
+    <div className="arm-directions">{Object.entries(directions).map(([code,label])=>
+      <button key={code} data-sound="none" aria-label={'末端'+label} aria-pressed={arm.keys.has(code)}
+        onPointerDown={e=>{if(e.button===0){e.currentTarget.setPointerCapture(e.pointerId);change(code,true);}}}
+        onPointerUp={()=>change(code,false)}
+        onPointerCancel={()=>change(code,false)}
+        onLostPointerCapture={()=>{if(arm.keys.has(code))change(code,false);}}
+        onClick={e=>{if(!e.detail){change(code,true);change(code,false);}}}>
+        {!touch&&<kbd>{code.slice(3)}</kbd>}{touch?({前:'前进',后:'后退',左:'左移',右:'右移',降:'下降',升:'上升'})[label]:label}
+      </button>)}</div>
+  </div>;
+}
+
+export function StageControls({model,stage,reduced,gallery,hintHost,children}:{
+  hintHost?:HTMLDivElement|null;
   model:RobotHardware;stage:Stage;reduced:boolean;gallery:boolean;children?:ReactNode;
 }){
   const {clips,pose,hover}=stage;
+  const motion=pose.clock.gallery,arm=motion?.arm,section=arm?.section;
+  const course=!!motion&&!!pose.active&&isCourse(pose.active.label);
+  const status=useRef<HTMLSpanElement>(null);
+  const running=motion?[...new Set(motion.inputs.values())].map(caption):[];
+  const driveAndFire=section==='底盘运动'||section==='发射';
+  const visible=section?clips.filter(c=>sectionOf(c.label)===section||driveAndFire&&isDemonstration(c.label)):clips;
   const [expanded,expand]=useState(false);
   const [,refresh]=useState(0);
   const dial=useRef<HTMLInputElement>(null),value=useRef<HTMLOutputElement>(null);
+  const readout=useRef<HTMLOutputElement>(null);
   const steps=useRef<HTMLDivElement>(null);
   const hint=hover?[
     hover.x&&hover.x!==hover.y?'↔ '+quickLabel(hover.x.label):'',
@@ -49,10 +241,25 @@ export function StageControls({model,stage,reduced,gallery,children}:{
   useLayoutEffect(()=>{
     if(reduced&&pose.playing)pose.set(pose.active,pose.position,false);
   },[reduced,pose]);
-  const operation=pose.active&&oreSteps[pose.active.label];
+  const operation=pose.active&&(pose.active.label==='无人机撞击'?strikeSteps:oreSteps[pose.active.label]);
   useLayoutEffect(()=>{
     stage.changed=()=>refresh(n=>n+1);
     stage.readout=()=>{
+      if(arm&&readout.current){
+        const display=arm.hands.filter(h=>!arm.side||h.s===arm.side).map(h=>{
+          const {point,home}=h;
+          return [point.x-home.x,point.z-home.z,point.y-home.y].map(v=>Math.round(v*1000)).join(' / ');
+        });
+        const offset=display.length===2&&display[0]!==display[1]?'右 '+display[0]+'　左 '+display[1]:display[0];
+        const text=pose.active?'按下方向提示，继续控制末端':(arm.limited?'到达边界':'前 / 右 / 高')+'　'+offset+' mm';
+        if(readout.current.value!==text)readout.current.value=text;
+      }
+      if(status.current&&motion){
+        const terrain=motion.terrain.state;
+        const message=motion.held('自瞄')?(motion.state.hit?'命中':motion.state.guidance?'已锁定':'搜索中'):
+          terrain.kind?terrain.notice:'';
+        if(status.current.textContent!==message)status.current.textContent=message;
+      }
       const n=Math.round(pose.position*1000);
       if(dial.current&&dial.current.valueAsNumber!==n)dial.current.valueAsNumber=n;
       const text=Math.round(n/10)+'%';
@@ -69,29 +276,37 @@ export function StageControls({model,stage,reduced,gallery,children}:{
     };
     stage.readout();
     return()=>{stage.changed=stage.readout=()=>{};};
-  },[stage,pose,pose.active]);
+  },[stage,pose,pose.active,section,hintHost]);
   function choose(clip?:Clip){
+    arm?.keys.clear();
     const same=clip===pose.active;
-    if(clip&&(oreSteps[clip.label]||gallery&&clip.label==='弹链传动')){
-      if(!same&&clip.label==='四级兑矿'&&stage.preset==='立体'&&!stage.detail)stage.select('工位');
-      if(reduced)pose.set(clip,travel(clip).stop,false);
-      else if(same&&pose.playing)pose.set(clip,pose.position,false);
-      else pose.play(clip);
-      stage.pulse++;stage.changed();stage.invalidate();
-      return;
-    }
-    if(!clip||(!gallery&&same))pose.set(undefined,0,!reduced);
-    else if(!gallery&&!reduced)pose.play(clip);
-    else{
-      const range=travel(clip);
-      pose.set(clip,same&&pose.target>0?range.min:range.stop,!reduced);
-    }
+    if(gallery){
+      if(clip&&motion&&isCourse(clip.label)){
+        if(!same){
+          const inputs=[...motion.inputs];
+          motion.reset();motion.terrain.select(clip.label);
+          for(const [key,label] of inputs)if(label!=='登阶')motion.inputs.set(key,label);
+          pose.set(clip,0,false);
+          if(stage.coverOff||stage.preset==='工位')stage.select('立体');
+        }else if(clip.label!=='登阶'||balanceInfantry(model.slot))motion.terrain.trigger();
+        stage.changed();stage.invalidate();return;
+      }
+      motion?.reset();
+      if(!clip)pose.set(undefined,0,false);
+      else{
+        if(!same&&clip.label==='四级兑矿'&&stage.preset==='立体')stage.select('工位');
+        if(same&&pose.playing&&operation)pose.set(clip,pose.position,false);
+        else if(!same||!pose.playing)pose.play(clip,true);
+      }
+    }else if(!clip||same)pose.set(undefined,0,!reduced);
+    else if(!reduced)pose.play(clip);
+    else pose.set(clip,travel(clip).stop,false);
     stage.pulse++;
     stage.changed();stage.invalidate();
   }
-  const button=(clip:Clip)=><button key={clip.label} aria-pressed={pose.active===clip} data-ore={!!oreSteps[clip.label]}
-    onClick={()=>choose(clip)}>{gallery?clip.label:quickLabel(clip.label)}</button>;
   if(!gallery){
+    const button=(clip:Clip)=><button key={clip.label} aria-pressed={pose.active===clip} data-ore={!!oreSteps[clip.label]}
+      onClick={()=>choose(clip)}>{quickLabel(clip.label)}</button>;
     const reset=tr('重置视角和姿态','重設視角與姿態','Reset view and pose','視点と姿勢をリセット');
     const actions=tr('机体动作','機體動作','Mechanisms','機構操作');
     const compact=!touch&&model.role!=='heavy';
@@ -107,6 +322,13 @@ export function StageControls({model,stage,reduced,gallery,children}:{
         <button title={reset} aria-label={reset} onClick={()=>{choose();stage.select('立体');}}><RotateCcw size={16}/></button>
       </div>;
   }
+  const actions=<section className="atlas-pose" aria-label="机构操控">
+    {hintHost&&<h3>操作提示</h3>}
+    {arm&&section==='机械臂'&&<ArmPad stage={stage} arm={arm} readout={readout}/>}
+    <GalleryHints stage={stage} key={model.slot+(section??'')} slot={model.slot} clips={visible} active={pose.active} choose={choose} section={section}/>
+    {hintHost&&<small>{course?'按住前进接近地形，再按对应动作键':section==='机械臂'?'按住移动末端，松开保持姿态':section==='兑矿'?'点按演示，再点暂停或继续':driveAndFire?'移动、小陀螺、自瞄和射击可同时按住':motion?'按住移动、旋转或射击，可组合操作':'点按演示动作'}
+      <br/>{touch?'拖动空白处旋转视角':'中键拖动视角　·　滚轮缩放'}</small>}
+  </section>;
   return <>
     <div className="atlas-tools">
       <div role="group" aria-label="观察角度">{views.map(name=>
@@ -121,20 +343,48 @@ export function StageControls({model,stage,reduced,gallery,children}:{
         <button aria-label="放大" disabled={stage.zoom>=3} onClick={()=>stage.magnify(stage.zoom+.2)}>＋</button>
       </div>
     </div>
+    {arm&&<div className="atlas-sections" role="group" aria-label="重装演示">
+      {sections.map(name=><button key={name} aria-pressed={section===name} onClick={()=>{
+        if(name===section)return;
+        arm.keys.clear();arm.section=name;motion?.reset();
+        pose.set(undefined,0,false);
+        stage.hover=undefined;
+        stage.select('立体');
+      }}>{name}</button>)}
+    </div>}
     <section className="atlas-view">
       {children}
-      {operation?<div ref={steps} className="atlas-steps" role="group" aria-label="装配步骤">
+      {operation?<div ref={steps} className="atlas-steps" role="group" aria-label={pose.active?.label==='无人机撞击'?'飞行阶段':'装配步骤'}>
         {operation.map(([name,end])=><button key={name} onClick={()=>{
           const clip=pose.active!;
           pose.set(clip,end/clip.duration,false);stage.readout();stage.invalidate();
         }}>{name}</button>)}
-      </div>:<small>{hint||stageHint(!!clips.length)}{!touch&&'　·　滚轮缩放'}　·　{stage.detail?'点倍率回到整车':'双击零件看特写'}</small>}
+      </div>:null}
     </section>
-    <section className="atlas-pose" aria-label="机构操控">
-      <div className="pose-tools">
-        <h3><SlidersHorizontal size={16}/>机构操控</h3>
-        {pose.active?<label>
-          <span>{pose.active.label}</span>
+    <div className="atlas-playback">
+      {(!pose.active||course)&&motion&&section!=='机械臂'&&<div className="pose-tools pose-live">
+        <span>{course?pose.active!.label:running.join(' ＋ ')}</span>
+        {course&&<button className="terrain-action"
+          onPointerDown={e=>{
+            if(e.button!==0)return;
+            if(pose.active!.label!=='登阶'||balanceInfantry(model.slot)){
+              choose(pose.active);return;
+            }
+            e.currentTarget.setPointerCapture(e.pointerId);
+            stage.control('climb'+e.pointerId,'登阶');
+          }} onPointerUp={e=>stage.control('climb'+e.pointerId)}
+          onPointerCancel={e=>stage.control('climb'+e.pointerId)}
+          onLostPointerCapture={e=>stage.control('climb'+e.pointerId)}
+          onClick={e=>{if(!e.detail)choose(pose.active);}}>
+          {pose.active!.label==='过洞收展'?(motion.terrain.state.low?'展开':'收车'):
+            pose.active!.label==='登阶'&&!balanceInfantry(model.slot)?'按住登阶':'起跳'}
+        </button>}
+        <span ref={status} aria-live="polite"/>
+        <button onClick={()=>choose()}><RotateCcw size={15}/>复位</button>
+      </div>}
+      {pose.active&&!course&&<div className="pose-tools">
+        <label>
+          <span>{caption(pose.active.label)}</span>
           <input type="range" data-sound="none" aria-label="调整姿态" min={travel(pose.active).min*1000} max="1000"
             defaultValue={Math.round(pose.position*1000)} ref={dial}
             onInput={e=>{
@@ -144,10 +394,10 @@ export function StageControls({model,stage,reduced,gallery,children}:{
               stage.readout();stage.invalidate();
             }}/>
           <output ref={value}/>
-        </label>:<small>直接拖动部件，或选动作调行程</small>}
-        <button disabled={!pose.active} onClick={()=>choose()}><RotateCcw size={15}/>复位</button>
-      </div>
-      <div key={model.slot} className="pose-list">{clips.map(button)}</div>
-    </section>
+        </label>
+        <button onClick={()=>choose()}><RotateCcw size={15}/>复位</button>
+      </div>}
+    </div>
+    {hintHost?createPortal(actions,hintHost):actions}
   </>;
 }

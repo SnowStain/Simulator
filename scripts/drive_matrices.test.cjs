@@ -11,7 +11,159 @@ function load(name){
   return deps['./'+name]=scope.exports;
 }
 const {batchMobileHardware,batchMatchJoints}=load('matchBatches');
-const {bindDriveMatrices}=load('driveMatrices');
+const {bindDriveMatrices,renderDriveFrame}=load('driveMatrices');
+
+test('driver projection preserves visibility, layers, group order, casters and live graph ownership',()=>{
+  const scene=new T.Scene(),cam=new T.PerspectiveCamera(),roots=scene.children;
+  const arm=new T.Group(),joint=new T.Object3D(),pin=new T.Mesh(),lamp=new T.PointLight();
+  const hidden=new T.Mesh(),ordered=new T.Group(),panel=new T.Mesh(),custom=new T.Group();
+  arm.layers.set(2);pin.castShadow=true;hidden.layers.disableAll();ordered.renderOrder=4;
+  custom.updateMatrixWorld=function(force){T.Group.prototype.updateMatrixWorld.call(this,force);};
+  scene.add(arm,ordered,custom);arm.add(joint);joint.add(pin,hidden,lamp);ordered.add(panel);
+  const restore=bindDriveMatrices(scene);
+  const before=scene.onBeforeRender=function(){assert.equal(this.children,roots);};
+  let seen,fail=false;
+  const gl={xr:{enabled:false},render(s,c){
+    s.updateMatrixWorld();s.onBeforeRender(this,s,c,null);
+    seen=Array.from(s.children);
+    assert.equal(pin.parent,joint);assert.equal(arm.parent,s);
+    if(fail)throw Error('draw interrupted');
+  }};
+  function check(expected){
+    renderDriveFrame(gl,scene,cam);
+    assert.equal(scene.children,roots);assert.equal(scene.onBeforeRender,before);
+    assert.equal(seen.length,expected.length);
+    expected.forEach((o,i)=>assert.equal(seen[i],o));
+  }
+  check([pin,lamp,ordered,custom]);
+  arm.visible=false;check([ordered,custom]);arm.visible=true;
+  const extra=new T.Mesh();joint.add(extra);check([pin,lamp,extra,ordered,custom]);
+  joint.remove(extra);ordered.renderOrder=0;check([pin,lamp,panel,custom]);
+  cam.layers.set(2);check([]);
+  const alternate=new T.Mesh();alternate.layers.set(2);custom.add(alternate);
+  check([custom]);cam.layers.set(0);
+  fail=true;assert.throws(()=>renderDriveFrame(gl,scene,cam),/draw interrupted/);
+  assert.equal(scene.children,roots);assert.equal(scene.onBeforeRender,before);fail=false;
+  check([pin,lamp,panel,custom]);
+  gl.xr.enabled=true;check([arm,ordered,custom]);gl.xr.enabled=false;
+  restore();check([arm,ordered,custom]);
+});
+
+test('driver projection keeps nested render order, LOD selection and shadow order across layer changes',()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(),rig=new T.Group(),rack=new T.Group();
+  const boom=new T.Mesh(),pin=new T.Mesh(),light=new T.PointLight(),lod=new T.LOD();
+  const near=new T.Mesh(),far=new T.Mesh(),shield=new T.Mesh();
+  scene.add(rig);rig.add(rack,light,shield);rack.add(boom,lod);boom.add(pin);
+  lod.addLevel(near,0);lod.addLevel(far,10);
+  boom.layers.set(1);shield.layers.set(1);
+  for(const part of [pin,near,far,shield])part.castShadow=true;
+  const restore=bindDriveMatrices(scene);
+  function order(){
+    const items=[],shadows=[];
+    function visit(o,group){
+      if(!o.visible)return;
+      if(o.layers.test(camera.layers)){
+        if(o.isGroup)group=o.renderOrder;
+        if(o.isLOD)o.update(camera);
+        if(o.isMesh||o.isLight)items.push([o.id,group]);
+        if(o.isMesh&&o.castShadow)shadows.push(o.id);
+      }
+      for(const child of o.children)visit(child,group);
+    }
+    visit(scene,0);
+    return {items,shadows};
+  }
+  let expected;
+  const gl={xr:{enabled:false},render(s,c){
+    s.updateMatrixWorld();s.onBeforeRender(this,s,c,null);
+    assert.deepEqual(order(),expected);
+  }};
+  for(let i=0;i<32;i++){
+    rig.renderOrder=i&1?3:0;rack.renderOrder=i&2?5:0;
+    rack.visible=!(i&4);camera.layers.mask=i&8?3:1;
+    camera.position.z=i&16?20:1;camera.updateMatrixWorld();
+    scene.updateMatrixWorld();expected=order();
+    near.visible=far.visible=false;
+    renderDriveFrame(gl,scene,camera);
+    assert.equal(pin.parent,boom);assert.equal(lod.parent,rack);
+  }
+  restore();
+});
+
+test('a rail outside the eye stays in the light and re-enters on the first camera or pose change',()=>{
+  const scene=new T.Scene(),cam=new T.PerspectiveCamera(),lens=new T.Frustum();
+  const g=new T.BoxGeometry(.1,8,.1);g.computeBoundingBox();
+  const rail=new T.Mesh(g,new T.MeshStandardMaterial());
+  rail.position.set(2,0,-2);rail.castShadow=true;scene.add(rail);
+  const restore=bindDriveMatrices(scene,lens);
+  const shadowMap={enabled:true,needsUpdate:false,autoUpdate:false,type:T.PCFShadowMap};
+  let seen;
+  const gl={xr:{enabled:false},shadowMap,render(s,c){
+    s.updateMatrixWorld();s.onBeforeRender(this,s,c,null);seen=s.children.includes(rail);
+  }};
+  function draw(expected,right=1){
+    lens.setFromProjectionMatrix(new T.Matrix4().makeOrthographic(-1,right,1,-1,.1,10));
+    renderDriveFrame(gl,scene,cam);
+    assert.equal(seen,expected);assert.equal(scene.children[0],rail);
+  }
+  draw(false);draw(true,2);draw(false);
+  shadowMap.needsUpdate=true;draw(true);shadowMap.needsUpdate=false;
+  shadowMap.autoUpdate=true;draw(true);
+  rail.castShadow=false;rail.receiveShadow=true;draw(false);
+  shadowMap.type=T.VSMShadowMap;draw(true);shadowMap.autoUpdate=false;
+  rail.position.x=.99;draw(true);rail.position.x=2;draw(false);
+  rail.material.displacementMap=new T.Texture();draw(true);rail.material.displacementMap=null;
+  rail.material.onBeforeCompile=()=>{};draw(true);
+  rail.material=new T.MeshStandardMaterial();draw(false);
+  g.attributes.position.setUsage(T.DynamicDrawUsage);draw(true);
+  g.attributes.position.setUsage(T.StaticDrawUsage);draw(false);
+  g.attributes.position.needsUpdate=true;draw(true);
+  rail.add(new T.Mesh());draw(true);
+  restore();
+});
+
+test('shadow-only hardware returns with the latest pose after moving and hiding siblings',()=>{
+  for(const casts of [true,false]){
+    const scene=new T.Scene(),cam=new T.PerspectiveCamera(),lens=new T.Frustum(),mount=new T.Group();
+    lens.setFromProjectionMatrix(new T.Matrix4().makeOrthographic(-1,1,1,-1,.1,10));
+    scene.add(mount);
+    const pieces=Array.from({length:4},()=>{
+      const mesh=new T.Mesh(new T.BoxGeometry(.1,.1,.1),new T.MeshStandardMaterial({name:'TeamGlow'}));
+      mesh.geometry.clearGroups();
+      mesh.castShadow=casts;mount.add(mesh);return mesh;
+    });
+    const cleanup=batchMobileHardware(scene,lens,new Set(),true,1024),restore=bindDriveMatrices(scene,lens);
+    const batch=scene.getObjectByName('MobileHardware');
+    const gl={xr:{enabled:false},shadowMap:{enabled:true,needsUpdate:false},render(s,c){
+      s.updateMatrixWorld();s.onBeforeRender(this,s,c,null);
+      assert.equal(s.children.includes(batch),expected);
+    }};
+    let expected=false;
+    mount.position.set(4,0,-2);renderDriveFrame(gl,scene,cam);
+    gl.shadowMap.needsUpdate=true;expected=casts;renderDriveFrame(gl,scene,cam);
+    mount.visible=false;expected=false;renderDriveFrame(gl,scene,cam);
+    gl.shadowMap.needsUpdate=false;mount.visible=true;pieces[1].visible=false;
+    mount.position.x=5;renderDriveFrame(gl,scene,cam);
+    mount.position.x=.625;expected=true;renderDriveFrame(gl,scene,cam);
+    assert.equal(batch.geometry.drawRange.count,108);
+    assert.equal(batch.poses[12],.625);
+    pieces[1].visible=true;renderDriveFrame(gl,scene,cam);assert.equal(batch.geometry.drawRange.count,144);
+    restore();cleanup();
+  }
+});
+
+test('a mount added during lighting uses the original graph until the next projection',()=>{
+  const scene=new T.Scene(),cam=new T.PerspectiveCamera(),arm=new T.Group(),pin=new T.Mesh();
+  scene.add(arm);
+  const restore=bindDriveMatrices(scene),gl={xr:{enabled:false},render(s,c){
+    s.updateMatrixWorld();s.onBeforeRender(this,s,c,null);
+    assert.equal(s.children[0],expected);
+  }};
+  let expected=arm;
+  scene.onBeforeRender=()=>{if(!pin.parent)arm.add(pin);};
+  renderDriveFrame(gl,scene,cam);expected=pin;renderDriveFrame(gl,scene,cam);
+  assert.equal(pin.parent,arm);restore();
+});
 
 function compare(node,parent=new T.Matrix4()){
   const local=node.matrixAutoUpdate?new T.Matrix4().compose(node.position,node.quaternion,node.scale):node.matrix;

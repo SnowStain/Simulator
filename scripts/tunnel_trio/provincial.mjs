@@ -56,12 +56,18 @@ export function provincialCorner(body,i,s,k){
  for(const z of [-1,1])box(top,steel,78.5,-10.25,25.75*z,120,9,6.5)
  const guard=group(fork,'NjustGuard'+i)
  const support=assembly(steering,'fork')
- support(guard,carbon,[2,4,10,11,40,43])
+ // Fixed outer race, impact guard, 6020 housing and its mounting plate.
+ support(guard,carbon,[4,10,40,43])
  const seat=group(guard,'SteeringSeat'+i,66.97,108.175,-34.425)
  geo(seat,steel,steeringSeat())
- support(guard,black,[1,5,24,26,32,33,35,37])
- support(guard,steel,[0,3,6,8,9,15,16,18,19,20,22,23,25,28,29,30,31,34,36,38,39,41,42])
- const mount=group(fork,'WheelBase'+i,66.861532,-37.4,-2.488634)
+ support(guard,black,[1])
+ support(guard,steel,[0])
+ // KA030 inner race carries the slides, drive motor, gearbox and tyre.
+ const steer=group(fork,'ProvincialSteer'+i,67,0,-2.3)
+ support(steer,carbon,[2,11],-67,0,2.3)
+ support(steer,black,[5,24,26,32,33,35,37],-67,0,2.3)
+ support(steer,steel,[3,6,8,9,15,16,18,19,20,22,23,25,28,29,30,31,34,36,38,39,41,42],-67,0,2.3)
+ const mount=group(steer,'WheelBase'+i,66.861532-67,-37.4,-2.488634+2.3)
  mount.rotation.y=Math.atan2(.591743584,.806126250)
  const tyre=group(mount,'Omni'+i)
  tyre.userData.cad=steering.wheel_13[0]

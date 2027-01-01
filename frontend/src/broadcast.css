@@ -81,6 +81,9 @@
 .bc-card-hp{position:absolute;left:0;right:0;top:72px;height:8px;background:#1a1d22;border:1px solid rgba(255,255,255,.25);overflow:hidden}
 .bc-card-hp>i{position:absolute;inset:0 auto 0 0;background:linear-gradient(180deg,#ff6b63,var(--r));transition:width .2s}.blue .bc-card-hp>i{background:linear-gradient(180deg,#6dbaff,var(--b))}
 html:not(.handset) .bc-card-hp>i,html:not(.handset) .bc-basebar>.fill{width:100%;transform-origin:left;transition-property:transform}
+/* Keep the tiny moving fills ready before the first damage tick.
+   Hidden enemy bars are constant, and phone bars animate width. */
+html:not(.handset) .bc-card-hp:not(.muted)>i,html:not(.handset) .bc-basebar>.fill{will-change:transform}
 html:not(.handset) .red .bc-basebar>.fill{transform-origin:right}
 /* A pilot's enemy card keeps its health bar but never publishes the value: a flat grey track. */
 .bc-card-hp.muted{background:#2a2f35;border-color:rgba(255,255,255,.16)}
@@ -388,3 +391,5 @@ html:not(.handset) .red .bc-basebar>.fill{transform-origin:right}
 @keyframes bc-p1-pulse{0%,100%{box-shadow:0 0 0 2px #000a,0 0 10px #7fd0ff88}50%{box-shadow:0 0 0 2px #000a,0 0 18px #7fd0ffe0}}
 /* RMUC 2027 control positions and control degree. */
 .bc-position{font-size:9px;letter-spacing:.5px;padding:1px 5px;border-radius:3px;background:#0008}.bc-position.red{color:#f2a597}.bc-position.blue{color:#9fd2ef}
+
+.li-id h3,.mvp-id span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

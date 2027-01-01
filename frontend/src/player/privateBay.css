@@ -239,3 +239,5 @@
   .rig-bay .rig-fields>*{flex-basis:84px}
 }
 @media(prefers-reduced-motion:reduce){.rig-bay button{transition:none}}
+
+.rig-controls b,.rig-scene-title h2{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

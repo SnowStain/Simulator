@@ -1,4 +1,4 @@
-import {useMemo,useRef} from 'react';
+import {useEffect,useMemo,useRef} from 'react';
 import {useFrame} from '@react-three/fiber';
 import * as THREE from 'three';
 import {lightCue} from './hangarLightCue';
@@ -101,8 +101,14 @@ function Streaks({values,count}:{values:ReturnType<typeof uniforms>;count:number
   </instancedMesh>;
 }
 
-export function HangarLights({stage,reduced}:{stage:Stage;reduced:boolean}){
+export function HangarLights({stage,reduced,gallery}:{stage:Stage;reduced:boolean;gallery:boolean}){
   const cue=useMemo(lightCue,[stage]);
+  // Keep the dial alive without forcing the idle CAD view to run at monitor refresh.
+  useEffect(()=>{
+    if(!gallery||reduced)return;
+    const timer=setInterval(()=>{if(!document.hidden)stage.invalidate();},1000/24);
+    return ()=>clearInterval(timer);
+  },[gallery,reduced,stage]);
   const floor=useMemo(()=>uniforms(false),[]),port=useMemo(()=>uniforms(true),[]);
   const dock=useRef<THREE.Group>(null),rise=useRef<THREE.Group>(null),ring=useRef<THREE.Mesh>(null);
   const light=useRef<THREE.PointLight>(null);
@@ -132,7 +138,7 @@ export function HangarLights({stage,reduced}:{stage:Stage;reduced:boolean}){
       ring.current!.rotation.x=-Math.PI/2+lift*.23;
       ring.current!.scale.setScalar(.38+.4*lift+seat*contact*3.2);
     }
-    if(cue.running)invalidate();
+    if(cue.running&&(!gallery||cue.energy>0||cue.entry<1||cue.seat<1))invalidate();
   },-.25);
   return <>
     <mesh position={[0,.008,0]} rotation={[-Math.PI/2,0,0]} renderOrder={2}>

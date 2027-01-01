@@ -1,3 +1,4 @@
+import {isLeague,SEASON_MAPS} from './types';
 import {fillDoglegMagazine,fillFrontMagazine} from './doglegMagazine';
 import rm26Assets from './rm26Assets.json';
 import {wireUW01} from './uw01Cable';
@@ -81,7 +82,9 @@ export function useRobotScene(url:string){
 export const skinFor=(metadata:Metadata|null|undefined,team:TeamId,model:number|undefined):RobotSkin|undefined=>model===undefined?undefined:metadata?.skins?.[team]?.[String(model)];
 // Shows uploaded appearances in a frame: each robot keeps its simulated hardware and takes the chosen mesh.
 export function applySkins<T extends Frame|null|undefined>(frame:T,metadata:Metadata|null|undefined):T{
-  if(!frame||!metadata?.skins)return frame;
+  if(!frame)return frame;
+  if(metadata&&(frame.court?.name===SEASON_MAPS['2027']||isLeague(frame)))frame.armor_style=metadata.armor_style==='matrix'?'matrix':'classic';
+  if(!metadata?.skins)return frame;
   for(const r of frame.robots){const skin=skinFor(metadata,r.team,r.model_slot??r.slot);if(skin)r.model_asset=skin.asset;}
   return frame;
 }

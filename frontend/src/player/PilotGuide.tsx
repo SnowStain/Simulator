@@ -37,6 +37,7 @@ export function PilotGuide({catalog,league,choose,close,sound,toggleSound,seat}:
   }
   const mute=sound?tr('关闭游戏声音','關閉遊戲聲音','Mute','ミュート'):tr('开启游戏声音','開啟遊戲聲音','Unmute','ミュート解除');
   return <dialog className="pilot-guide" ref={dialog} aria-label={guideTitle()} onCancel={e=>{e.preventDefault();if(mode===undefined)finish();}}>
+    <div className="guide-screen">
     {mode===undefined?<GuideBriefing choose={setMode}/>:
       <Suspense fallback={<div className="guide-loading">正在连接训练场…</div>}>
         <Live catalog={catalog} league={mode} finish={finish} seat={seat} sound={sound} onSound={toggleSound}/>
@@ -44,6 +45,7 @@ export function PilotGuide({catalog,league,choose,close,sound,toggleSound,seat}:
     <div className="guide-head">
       <button title={mute} aria-label={mute} onClick={toggleSound}>{sound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button>
       <button data-sound="back" onClick={()=>finish()}>{tr('跳过教程','跳過教學','Skip tutorial','スキップ')}<ChevronsRight size={17}/></button>
+    </div>
     </div>
   </dialog>;
 }

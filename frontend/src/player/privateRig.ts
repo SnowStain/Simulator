@@ -13,7 +13,7 @@ export const armorSides=['front','right','rear','left'];
 export type Plate={link:number;xyz:Vec;normal:Vec;up:Vec};
 export const mountKeys=['aim','vt03','speed'] as const;
 export type MountKey=typeof mountKeys[number];
-export type Rig={baseModel?:number;exitOffset?:number;mounts?:Partial<Record<MountKey,Plate>>;armor?:(Plate|null)[];motions?:Motion[];name:string;links:{joint:Joint;visuals:Visual[]}[];lift:number;scale:number};
+export type Rig={displayName?:string;baseModel?:number;exitOffset?:number;mounts?:Partial<Record<MountKey,Plate>>;armor?:(Plate|null)[];motions?:Motion[];name:string;links:{joint:Joint;visuals:Visual[]}[];lift:number;scale:number};
 export const sources:Record<string,string>={template:'原机同名节点姿态',zero:'固定位置',yaw:'云台相对偏航',pitch:'俯仰',fold:'变形进度 0–1',forward:'前进速度',left:'左移速度',shot:'射击脉冲',time:'比赛时间',constant:'常量 1'};
 for(let n=0;n<4;n++)sources['wheel'+n]='轮速 '+(n+1);
 for(let n=0;n<7;n++)sources['arm'+n]='机械臂关节 '+(n+1);
@@ -89,6 +89,7 @@ function bytes(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 function positions(s:string){return new Float32Array(bytes(s).buffer);}
 export function validate(r:Rig){
   check(r.baseModel===undefined||Number.isSafeInteger(r.baseModel),'基础机型编号无效');
+  check(r.displayName===undefined||(typeof r.displayName==='string'&&r.displayName.length<=12&&!/[\r\n]/.test(r.displayName)),'展示简称最多 12 个字符，请使用单行文字');
   check(typeof r.name==='string'&&r.name.trim().length>0&&r.name.length<=100&&finite(r.lift)&&finite(r.scale)&&r.scale>0);
   check(Array.isArray(r.links)&&r.links.length>0&&r.links.length<=128,'最多支持 128 个连杆');
   let count=0,triangles=0;

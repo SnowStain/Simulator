@@ -20,7 +20,11 @@ function renderer(scene,capture){
     setRenderTarget:value=>{target=value;},
     clear(){},
     warmups:0,
-    async compileAsync(){this.warmups++;this.warmedTarget=target;},
+    compile(world,lens){
+      assert.equal(world,scene);
+      assert.ok(lens.isPerspectiveCamera);
+      this.warmups++;this.warmedTarget=target;
+    },
     displays:0,
     render(world,eye){
       if(world===scene)return capture(eye,target);

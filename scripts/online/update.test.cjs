@@ -66,7 +66,7 @@ function menu(read,response=1) {
   const w={isDestroyed:()=>false,webContents:{on:(_,cb)=>load=cb,getURL:()=>origin+'/'}};
   const prompts=[],opened=[];
   const check=install(origin,()=>w,{
-    dialog:{showMessageBox:(_,opts)=>{prompts.push(opts);return {response};}},
+    ask:(_,title,message,action)=>{prompts.push({title,message,action});return response===0;},
     shell:{openExternal:url=>opened.push(url)}
   },read);
   return {prompts,opened,load,check,w};
@@ -86,7 +86,7 @@ test('only yes on a newer release opens a fixed project page in the system brows
   for (const choice of [0,1]) {
     const {check,prompts,opened}=menu(async()=>'9.0.0',choice);
     await check.click();
-    assert.equal(prompts[0].type,'question');
+    assert.equal(prompts[0].action,'查看更新');
     assert.deepEqual(opened,choice===0?[page]:[]);
   }
   const {check,opened,w}=menu(async()=>'9.0.0',0);

@@ -1,11 +1,12 @@
-import {MenuHeading} from './MenuBar';
+import {MenuBar} from './MenuBar';
 import {tr} from './options';
 import {useEffect,useRef,useState} from 'react';
 import {offline,playerWindow} from '../mobile/device';
 import {CompetitionPicker} from './CompetitionPicker';
 import {RMUL_MAP,SEASON_MAPS} from '../types';
 import {RoomFinder} from './RoomFinder';
-import {ArrowRight,Check} from 'lucide-react';
+import {Transfer} from './Transfer';
+import {ArrowRight,Check,Network,Monitor,Terminal} from 'lucide-react';
 import {request} from './transport';
 import './multiplayer.css';
 
@@ -47,9 +48,12 @@ function Command({value}:{value:string}){
 
 export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'legacy'|'local'|'host';close:()=>void}){
   const {location}=playerWindow();
-  const tabs=[tr('加入房间','加入房間','Join room','参加'),offline?tr('创建房间','建立房間','Create room','部屋作成'):tr('本机开房','本機開房','Host room','部屋作成'),tr('Linux 部署','Linux 部署','Linux setup','Linux 設定')];
+  const tabs=[tr('加入房间','加入房間','Join room','参加'),tr('本机开房','本機開房','Host room','部屋作成'),tr('Linux 部署','Linux 部署','Linux setup','Linux 設定')];
   const dialog=useRef<HTMLDialogElement>(null);
   const [tab,setTab]=useState(0),[error,setError]=useState('');
+  const [connection,setConnection]=useState<{cancel:()=>void}>();
+  const content=useRef<HTMLDivElement>(null);
+  useEffect(()=>{content.current?.scrollTo(0,0);},[tab]);
   const [league,setLeague]=useState(false);
   const [busy,setBusy]=useState(false),[options,setOptions]=useState<Options>(),[ip,setIp]=useState('');
   useEffect(()=>{
@@ -72,19 +76,21 @@ export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'lega
     try{const result=await request<{port?:number}>('/api/local/hosting',{ip,map:league?RMUL_MAP:SEASON_MAPS['2027']});location.assign(panelUrl(result.port));}
     catch(e){setError((e as Error).message);setBusy(false);}
   }
-  return <dialog className="bay-dialog multiplayer" ref={dialog} aria-labelledby="room-title"
-    onCancel={e=>{e.preventDefault();if(!busy)close();}} onClick={e=>{if(!busy&&e.target===dialog.current)close();}}>
-    <div>
-      <MenuHeading id="room-title" category="MULTIPLAYER" title={tr('多人联机','多人連線','Multiplayer','マルチプレイ')} home={close} busy={busy}/>
-      <nav aria-label="联机方式">{tabs.map((label,i)=><button key={i} disabled={busy} aria-pressed={i===tab}
-        onClick={()=>{setTab(i);setError('');}}>{label}</button>)}</nav>
+  return <dialog className="bay-dialog multiplayer" ref={dialog} aria-label={tr('多人联机','多人連線','Multiplayer','マルチプレイ')}
+    onCancel={e=>{e.preventDefault();if(connection)connection.cancel();else if(!busy)close();}} onClick={e=>{if(!busy&&!connection&&e.target===dialog.current)close();}}>
+    <div className="network-page">
+      <MenuBar className="network-head" title={tr('多人联机','多人連線','Multiplayer','マルチプレイ')} back={close} busy={busy||!!connection}>
+        <small>MULTIPLAYER</small>
+      </MenuBar>
+      <div className="network-content" ref={content}>
+      <nav aria-label="联机方式">{tabs.map((label,i)=>{
+        if(offline&&i===1)return null;
+        const Icon=[Network,Monitor,Terminal][i];
+        return <button key={i} type="button" disabled={busy||!!connection} aria-pressed={i===tab}
+          onClick={()=>{setTab(i);setError('');}}><Icon size={18}/>{label}</button>;
+      })}</nav>
       <div className="room-body" key={tab}>
-      {tab===0?<RoomFinder discovery={discovery} installed={discovery} parse={roomAddress}/>:tab===1&&offline?<section>
-        <strong>创建云房间</strong>
-        <p>直接进入房间列表，选择赛制并创建房间。只有邀请房需要六位邀请码。</p>
-        <button className="bay-action" onClick={()=>location.assign('https://111.170.46.186:62719/')}>进入云房间<ArrowRight size={18}/></button>
-        <p>局域网开房请在 Windows 电脑选择「本机开房」，手机连接同一 Wi-Fi 后在「加入房间」填写玩家地址。</p>
-      </section>:tab===1?<section>
+      {tab===0?<RoomFinder discovery={discovery} installed={discovery} parse={roomAddress} onConnection={setConnection}/>:tab===1?<section>
         <strong>{tr('本机专职主持','本機專職主持','Dedicated host','専用ホスト')}</strong>
         <p>本机负责仿真和开赛，可选观众或裁判。其他电脑通过玩家地址入座，本机不能驾驶。仅在可信局域网开房，比赛期间请保留主持窗口。</p>
         {mode==='host'?options?.running?<a className="room-panel" href={panelUrl(options.port)}>返回正在运行的主持台 →</a>:<>
@@ -100,7 +106,7 @@ export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'lega
           <Command value={startWindows}/><a className="room-panel" href={panelUrl()}>已开房，打开本机主持台 →</a>
         </>}
       </section>:<section>
-        <strong>用 Linux 小电脑开房</strong>
+        <strong>Linux 主持端</strong>
         <p>在已安装 Git、uv、Python 3.10 及以上版本、Rust 和 C 链接器的小电脑上执行。按提示输入局域网 IP。</p>
         <Command value={linux}/>
         <p>首次启动会编译引擎。将终端显示的玩家网址填入「加入房间」，首位入座的玩家负责开赛。</p>
@@ -108,6 +114,8 @@ export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'lega
       </section>}
       {error&&<p role="alert">{error}</p>}
       </div>
+      </div>
+      {busy&&<Transfer title="正在启动主持台" detail={ip}/>}
       <footer>{offline?'手机可创建云房间，也可加入局域网房间':mode==='legacy'?'旧版单人服务 · 可加入房间，开房请使用新版启动器':mode==='host'?'本机单人模式 · 尚未进入房间':'本机单人模式 · 专职开房请使用主持脚本'}</footer>
     </div>
   </dialog>;

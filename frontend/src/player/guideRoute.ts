@@ -1,7 +1,7 @@
 import {course,dist,xy,type Point} from '../mobile/routes';
 import {isLeague,type Frame} from '../types';
 import {keyLabel} from './options';
-import {pilotFor,type Drill} from './guideMatch';
+import {jumpGate,pilotFor,type Drill} from './guideMatch';
 
 // The key hint points to the next corner. Ground markings show the route
 // beyond it too. Steering and throttle both come from the driver.
@@ -10,8 +10,7 @@ export function routeCue(d:Drill,f:Frame){
   if(d.done||s==='command'||d.arrived&&s!=='climb'&&s!=='jump')return;
   const start=xy(r),end:Point=d.arrived&&s==='climb'?[8.316,13.55]:xy(g);
   if(s==='jump'&&d.arrived){
-    const bumps=f.court.terrain.find(t=>t.id==='red_road_bumps')!;
-    end[0]=bumps.x+bumps.w-1;
+    end[0]=jumpGate(f).exit+2.05;
   }
   let next=end,stairs=false,down=false;
   let beyond:Point[]=[];
@@ -61,7 +60,7 @@ export function routeCue(d:Drill,f:Frame){
   const sector=(Math.round(turn*4/Math.PI)+8)%8;
   const w=keyLabel('KeyW'),a=keyLabel('KeyA'),b=keyLabel('KeyS'),right=keyLabel('KeyD');
   const keys=[w,w+' + '+right,right,b+' + '+right,b,b+' + '+a,a,w+' + '+a][sector];
-  const label=d.arrived?(s==='jump'?'跨越减速带':'公路上层'):d.retryClimb?'返回公路助跑区':stairs?'台阶入口 · 登阶':
+  const label=d.arrived?(s==='jump'?'跳过隧道横梁':'公路上层'):d.retryClimb?'返回公路助跑区':stairs?'台阶入口 · 登阶':
     down?s==='base'?'沿堡垒侧坡下行':'沿台阶下坡':final?g.label:'沿路标转弯';
   const path=[start,next];
   for(const p of [...beyond,end])if(dist(path[path.length-1],p)>.08)path.push(p);

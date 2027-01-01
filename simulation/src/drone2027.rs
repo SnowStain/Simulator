@@ -14,6 +14,9 @@ const HOVER_SPEED: f64 = 0.35;
 // side as the strategy's gantry exit, clear of the upright beside the pad.
 #[derive(Clone)]
 pub(crate) struct Homeward {
+    bypass: Option<[f64; 3]>,
+    outside: Option<[f64; 3]>,
+    climb_until: f64,
     via: [f64; 3],
     transit_z: f64,
     align: f64,
@@ -22,6 +25,13 @@ pub(crate) struct Homeward {
 }
 
 impl Drone {
+    fn blocks_launch(&self, clear_by: f64) -> bool {
+        // A grounded aircraft below the deck cannot use its retry slot.
+        // Keep the physical deck-clearance check in both launch schedulers.
+        self.approach.as_ref().is_some_and(|h| h.align <= clear_by
+            && !(h.climb_until > 0. && self.grounded && self.z < self.dock[2] - LIFT_STROKE))
+    }
+
     fn recall(&mut self, now: f64, court: &Court, team: &str, cfg: &Value) {
         let h = &court.hangars[team];
         let (x, y) = (n(h, "x"), n(h, "y"));
@@ -40,7 +50,18 @@ impl Drone {
         let transit_z = n(cfg, "ceiling_m") - 0.1;
         let lane = if self.is_as4 { transit_z - 0.10 * ((self.index-1)/2) as f64 }
             else { transit_z - 0.07 * (self.index-1) as f64 };
+        // Scouts return from the opposite half. Cross midfield outside
+        // the opposing deck and the rotating rune, on our hangar's side.
+        let bypass = (self.assignment.as_deref() == Some("scout")
+            && (self.x - x) * dx.signum() < -2.5).then_some([
+                x - dx.signum() * (1.7 + 0.25 * (self.index-1) as f64),
+                y + dy.signum() * (1.1 + 0.28 * (self.index-1) as f64),
+                transit_z,
+            ]);
         self.approach = Some(Homeward {
+            outside: bypass.map(|_| [x + dx.signum()*0.85, y + dy.signum()*1.1, transit_z]),
+            bypass,
+            climb_until: 0.,
             via: [self.dock[0] - dy * offset, self.dock[1] + dx * offset, lane],
             transit_z,
             align,
@@ -53,8 +74,11 @@ impl Drone {
     // slow vehicle inside its own cradle may latch at the end of the descent.
     pub(crate) fn home_target(&self, now: f64) -> Option<[f64; 3]> {
         let h = self.approach.as_ref()?;
+        if active_until(h.climb_until, now) {
+            return Some([self.x, self.y, h.via[2]]);
+        }
         if active_until(h.align, now) {
-            return Some(h.via);
+            return Some(h.bypass.or(h.outside).unwrap_or(h.via));
         }
         let smooth = |t: f64| {
             let u = t.clamp(0., 1.);
@@ -424,6 +448,37 @@ impl Engine {
                 continue;
             }
             let key = d.index.to_string();
+            if let Some(h) = &d.approach {
+                if h.bypass.is_none() && h.outside.is_some_and(|p| (d.x-p[0]).hypot(d.y-p[1]) < 0.55) {
+                    self.robots[i].drones[k].approach.as_mut().unwrap().outside = None;
+                    rpc["drones"][key] = Value::Null;
+                    continue;
+                }
+            }
+            if d.approach.as_ref().and_then(|h| h.bypass)
+                .is_some_and(|p| (d.x-p[0]).hypot(d.y-p[1]) < 0.65) {
+                self.robots[i].drones[k].approach.as_mut().unwrap().bypass = None;
+                rpc["drones"][key] = Value::Null;
+                continue;
+            }
+            // A missed capture must not keep sliding every other landing
+            // forward forever. Allow settling, then climb clear and rejoin
+            // behind the other reservations using the normal flight controller.
+            if d.approach.is_some() && now >= d.land_at + 1.0 {
+                let last = r.drones.iter().filter(|other| other.approach.is_some())
+                    .map(|other| other.land_at).fold(0., f64::max);
+                let d = &mut self.robots[i].drones[k];
+                let h = d.approach.as_mut().unwrap();
+                let restart = now.max(d.recover_until);
+                h.bypass = None;
+                h.outside = None;
+                h.climb_until = restart + n(flight, "launch_s");
+                h.descend = (restart + n(flight, "return_s") + n(flight, "align_s")).max(last);
+                h.align = h.descend - n(flight, "align_s");
+                d.land_at = h.descend + n(flight, "descent_s");
+                rpc["drones"][key] = Value::Null;
+                continue;
+            }
             if d.approach.is_some() || active_until(d.charge_until, now) {
                 rpc["drones"][key] = Value::Null;
                 continue;
@@ -602,7 +657,7 @@ impl Engine {
         if r.drones.iter().any(|d| {
             (d.state == "docked" && (matches!(d.mission, Mission::Dispatch { .. }) || d.lift_progress > 1e-6))
                 || (d.state == "flying" && (active_until(d.launch_until, now)
-                    || d.approach.as_ref().is_some_and(|h| h.align <= clear_by)
+                    || d.blocks_launch(clear_by)
                     || ((d.x - r.x).hypot(d.y - r.y) < 0.34 && d.z >= r.z)))
         }) {
             return;
@@ -918,4 +973,78 @@ fn mixed_hangars_follow_their_own_dispatch_and_landing_rules() {
     assert_eq!(launched,[4,4]);
     assert_eq!(launch_ticks[1],vec![60]);
     assert_eq!(recovered,[4,4]);
+}
+
+#[cfg(test)]
+#[test]
+fn scout_auto_return() {
+    for model in [2764, 2761] {
+        check_scout_cycles(model);
+    }
+}
+
+#[cfg(test)]
+fn check_scout_cycles(model: u32) {
+    let mut game = Engine::new_with_lineups(42, 200., "rmuc2027",
+        Some(["red","blue"].map(|team| (team.to_string(),vec![crate::Deployment {slot:6,model}])).into())).unwrap();
+    let mut returned = [[false;4];2];
+    let mut relaunched = [[0;4];2];
+    for tick in 0..3800 {
+        let mut cmd=json!({});
+        if tick==0 {
+            cmd["commander"]=json!(["red","blue"].map(|team| json!({
+                "team":team,"slot":6,"request_id":team,"action":{"drone_mode":"scout"}
+            })));
+        }
+        game.advance(&cmd);
+        if tick<700 {continue;}
+        for (i,r) in game.robots.iter().enumerate() {
+            for (k,d) in r.drones.iter().enumerate() {
+                returned[i][k] |= d.state=="docked" && d.charge_until>0.;
+                if returned[i][k] && d.state=="flying" {
+                    relaunched[i][k] += 1;
+                    returned[i][k] = false;
+                }
+            }
+        }
+    }
+    assert!(relaunched.iter().flatten().all(|&n| n>=2), "{model} {relaunched:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn drone_missed_touchdown_rejoins_after_other_bays() {
+    let mut game = Engine::new_with_lineups(42, 90., "rmuc2027", Some([
+        ("red".into(), vec![crate::Deployment {slot:6,model:2764}]),
+        ("blue".into(), vec![crate::Deployment {slot:6,model:2761}]),
+    ].into())).unwrap();
+    let mut displaced = [false;2];
+    let mut landed = [Vec::new(),Vec::new()];
+    for tick in 0..1500 {
+        let mut cmd=json!({});
+        if tick==0 || tick==490 {
+            let mode=if tick==0 {"scout"} else {"dock"};
+            cmd["commander"]=json!(["red","blue"].map(|team| json!({
+                "team":team,"slot":6,"request_id":format!("{team}-{tick}"),"action":{"drone_mode":mode}
+            })));
+        }
+        game.advance(&cmd);
+        if tick<490 {continue;}
+        for (i,r) in game.robots.iter().enumerate() {
+            let d=&r.drones[0];
+            if !displaced[i] && d.approach.is_some() && d.land_at-game.time() <= DT {
+                let [x,y,z]=d.dock;
+                game.physics.as_mut().unwrap().place_drone(i,0,[x+0.028,y,z],[0.;3]);
+                displaced[i]=true;
+            }
+            for d in &r.drones {
+                if d.state=="docked" && !landed[i].contains(&d.index) {
+                    landed[i].push(d.index);
+                }
+            }
+        }
+    }
+    assert_eq!(displaced,[true,true]);
+    assert_eq!(landed[0],vec![2,3,4,1]);
+    assert_eq!(landed[1].len(),4);
 }

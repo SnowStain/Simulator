@@ -1,3 +1,4 @@
+import {robotTeam,panelTeam} from './player/lineupNames';
 import {strategyName} from './strategyIdentity';
 import {useEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
 import type {Frame,Metadata,Robot,RobotHardware,Standing,TeamId} from './types';
@@ -54,7 +55,7 @@ function RobotShot({frame,metadata,r,index,count,length,ranges,models}:{frame:Fr
     <div className="li-reticle"><i/><i/><i/><i/><b/></div>
     <div className="li-spec">
       <div className="li-number">{String(r.slot).padStart(2,'0')}</div>
-      <div className="li-id"><span>{TEAM_LABEL[r.team]} · {ROLE_NAMES[r.role]}</span><h3>{(metadata?.driver&&r.design_name)||hw?.name||r.design_name||robotName(r)}</h3><small>{!metadata?.driver&&`${r.model_slot??r.slot} 型 · `}{(metadata?.driver&&r.design_focus)||hw?.focus||r.design_focus||''}</small></div>
+      <div className="li-id"><span>{TEAM_LABEL[r.team]} · {ROLE_NAMES[r.role]}</span><h3 title={r.design_name||hw?.name}>{robotTeam(r)||(hw?.name&&panelTeam(hw.name))||robotName(r)}</h3><small>{!metadata?.driver&&`${r.model_slot??r.slot} 型 · `}{(metadata?.driver&&r.design_focus)||hw?.focus||r.design_focus||''}</small></div>
       <div className="li-stats">{lines.map((l,i)=><Stat key={l.label} index={i} {...l}/>)}</div>
       <div className="li-chips">{chips.map((c,i)=><span key={c} style={{'--i':i} as CSSProperties}>{c}</span>)}</div>
     </div>

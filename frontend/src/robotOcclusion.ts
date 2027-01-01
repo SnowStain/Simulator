@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {inflateSync} from 'fflate';
 import {robotSurface} from './robotFinish';
 import {robotFinishes} from './teamMaterials';
+import {matrixBody} from './armorChassis';
 
 // Use the prepared link, after the weapon rollers and fixed hardware have
 // been separated. Split normals need different samples even at the same point.
@@ -49,6 +50,11 @@ export function attachRobotOcclusion(root:THREE.Object3D,links:ReturnType<typeof
     // with the rest of the joint batch, with no light blocked.
     const count=g.attributes.position.count;
     g.setAttribute('aOcclusion',samples?.count===count?samples:new THREE.BufferAttribute(new Int8Array(count*4),4));
+    const body=matrixBody(g,key);
+    if(body){
+      const matrixSamples=links.get(occlusionKey(body)!);
+      body.setAttribute('aOcclusion',matrixSamples&&matrixSamples.count===count?matrixSamples:new THREE.BufferAttribute(new Int8Array(count*4),4));
+    }
   });
   robotFinishes.set(root,(material,geometry,team)=>{
     finish(material,geometry,team);

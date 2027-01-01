@@ -119,12 +119,12 @@ export function installChassis(p,kit){
   });
   plate(shelf,edge,[[x,-halfWidth],[x+length,-halfWidth],[x+length,-.023],
     ...relief,[x+length,.023],[x+length,halfWidth],[x,halfWidth]],.002,0);
-  box(frame,carbon,x+.0015,y+.022,0,.003,.044,2*halfWidth);
+  box(frame,carbon,x+.0015,y+.022,0,.003,.044,.212);
   for(const s of [-1,1]){
-    box(frame,steel,x+length/2,y+.008,s*.119,length,.016,.024);
-    box(frame,edge,x+.006,y+.034,s*.123,.006,.036,.016);
-    box(frame,carbon,-.1295,.160,s*.133,.089,.166,.004);
-    box(frame,edge,-.1295,.241,s*.141,.089,.004,.018);
+    box(frame,steel,x+length/2,y+.004,s*.119,length,.008,.024);
+    box(frame,edge,x+.006,y+.034,s*.099,.006,.036,.012);
+    box(frame,carbon,-.1295,.116,s*.133,.089,.078,.004);
+    box(frame,edge,-.1295,.197,s*.107,.089,.082,.002);
     box(frame,edge,-.083,.187,s*.08,.004,.08,.106);
   }
   // Front electrical bay. The vented sill and cross rails support a

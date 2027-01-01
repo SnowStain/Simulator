@@ -1,8 +1,9 @@
+import {robotTeam} from './player/lineupNames';
 import {useEffect,useState,type CSSProperties,type RefObject} from 'react';
 import type {Frame,Metadata,Robot,RobotHardware,Standing,TeamId} from './types';
 import {MODE_LABELS,formatControl,frameSeason,isLeague,outpostHolder} from './types';
 import {ControlScore} from './ControlScore';
-import {TEAM_LABEL,TEAMS,nickname,robotName,verdict,type MatchStats,type Mvp} from './matchStats';
+import {TEAM_LABEL,TEAMS,robotName,verdict,type MatchStats,type Mvp} from './matchStats';
 import {ROLE_NAMES} from './types';
 import {clipClock,clipRole,clipStar,type HighlightClip} from './highlights';
 import {awardCrew} from './player/crew';
@@ -268,7 +269,7 @@ export function Highlights({clips,frame,metadata,images,onDone}:{clips:Highlight
       <div className="hl-star">
         {image?<img src={image} alt=""/>:<span className="hl-ghost"/>}
         <div className="hl-star-id">
-          {star&&<><em>{star.slot}</em><div><span>{TEAM_LABEL[star.team]} · {clipRole(clip,frame.robots)}</span><b>{robotName(star)}</b><small>{star.design_name||''}</small></div></>}
+          {star&&<><em>{star.slot}</em><div><span>{TEAM_LABEL[star.team]} · {clipRole(clip,frame.robots)}</span><b>{robotName(star)}</b><small>{robotTeam(star)}</small></div></>}
           <div className="hl-metrics">
             <span>{clip.kind==='siege'||clip.kind==='air'?'建筑伤害':clip.kind==='output'?'峰值伤害':'本段伤害'}<b>{Math.round(clip.damage)}</b></span>
             <span>击毁<b>{clip.victims.length}</b></span>
@@ -303,7 +304,7 @@ function AwardPortrait({role,character,name}:{role:string;character?:AwardCharac
 }
 
 export function MvpCard({mvp,metadata,image,onBack,onClose,closeLabel='回到战场'}:{mvp:Mvp;metadata:Metadata|null;image?:string;onBack:()=>void;onClose:()=>void;closeLabel?:string}){
-  const r:Robot=mvp.robot,team=r.team,{code,name}=nickname(r);
+  const r:Robot=mvp.robot,team=r.team,name=robotTeam(r);
   const crew=awardCrew(metadata,r);
   return <Stage className={`cer-mvp ${team}`} minHeight={1080}>
     <Sweep/><div className="mvp-bg"/><div className="mvp-streak"/>
@@ -316,7 +317,7 @@ export function MvpCard({mvp,metadata,image,onBack,onClose,closeLabel='回到战
       <div className="mvp-team"><TeamCrest team={team} size={244}/><h2>{teamName(metadata,team)}</h2></div>
       <div className="mvp-robot">{image&&<img src={image} alt=""/>}</div>
       <div className="mvp-panel">
-        <div className="mvp-id"><em>{r.slot}</em><div><span>{name}</span><b>{r.role==='aerial'?'指挥手':robotName(r)}</b></div>{code&&<small>{code}</small>}</div>
+        <div className="mvp-id"><em>{r.slot}</em><div><span>{name}</span><b>{r.role==='aerial'?'指挥手':robotName(r)}</b></div></div>
         {mvp.lines.map(l=><div key={l.label} className="mvp-line"><span>{l.label}</span><b>{l.value}{l.unit&&<small>{l.unit}</small>}</b></div>)}
         {mvp.note&&<p>{mvp.note}</p>}
       </div>

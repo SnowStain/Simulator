@@ -25,7 +25,7 @@ static class CloudEntry {
         Directory.CreateDirectory(stage);
         using (var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("Update.zip"))
         using (var archive = new ZipArchive(input, ZipArchiveMode.Read)) {
-            foreach (var file in new [] {"online/main.cjs","online/preload.cjs","online/choose.cjs","online/update.cjs","online/public.pem","online/THIRD_PARTY_NOTICES.md","online/room.json","package.json"}) {
+            foreach (var file in new [] {"online/decision.mjs","online/panel.cjs","online/main.cjs","online/preload.cjs","online/choose.cjs","online/update.cjs","online/public.pem","online/THIRD_PARTY_NOTICES.md","online/room.json","package.json"}) {
                 if (prior && file == "package.json") continue;
                 using (var src = archive.GetEntry(file).Open())
                 using (var dest = new FileStream(Path.Combine(stage,Path.GetFileName(file)),FileMode.CreateNew))

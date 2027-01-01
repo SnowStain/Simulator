@@ -23,11 +23,21 @@ export function mechanism(t:number){
 // within the closed branch up to the negative AD inclination.
 const start=-50*rad;
 const end=50*rad-acos((85**2+180**2-(190-47)**2)/(2*85*180));
+// Both axles and all skins bisect the same fixed interval. A path in
+// its first 12 levels always visits the same double-precision midpoint.
+// Memoize just that height, without interpolating the actual linkage.
+const heights=new Float64Array(1<<12).fill(NaN);
 export function atHeight(y:number){
-  let low=start,high=end;
+  let low=start,high=end,node=1;
   for(let i=0;i<25;i++){
     const mid=(low+high)/2;
-    if(mechanism(mid).wy<y)low=mid;else high=mid;
+    let h:number;
+    if(node<heights.length){
+      h=heights[node];
+      if(Number.isNaN(h))heights[node]=h=mechanism(mid).wy;
+    }else h=mechanism(mid).wy;
+    if(h<y){low=mid;node=node*2+1;}
+    else{high=mid;node*=2;}
   }
   return mechanism((low+high)/2);
 }

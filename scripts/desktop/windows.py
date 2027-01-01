@@ -33,8 +33,9 @@ def build(dest, dist, engine, assemble):
     (app / "package.json").write_text(json.dumps(dict(name="artinx-soul",
         productName="ARTINX-Soul", version=version, main="main.cjs")), encoding="utf8")
     shared = ROOT / "scripts/online"
-    for file in ("delta.cjs", "public.pem", "update.cjs"):
+    for file in ("panel.cjs", "delta.cjs", "public.pem", "update.cjs"):
         shutil.copyfile(shared / file, app / file)
+    shutil.copyfile(ROOT / "frontend/src/decision.mjs", app / "decision.mjs")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([compiler, "/nologo", "/target:winexe", "/codepage:65001",
                     "/out:" + str(app / "Apply.exe"), shared / "Apply.cs"], check=True)
@@ -62,11 +63,11 @@ def build(dest, dist, engine, assemble):
 def play(dist, engine, assemble):
     # Cache only local development builds. Public packages always start from scratch.
     fingerprint = hashlib.sha256()
-    for f in [Path(__file__), SRC / "main.cjs", SRC / "start.html", SRC / "splash.tsx",
+    for f in [Path(__file__), ROOT / "frontend/src/decision.mjs", SRC / "main.cjs", SRC / "start.html", SRC / "splash.tsx",
               ROOT / "website/media/2711.webp", ROOT / "scripts/package_full.py",
               ROOT / "package.json", ROOT / "build/play-inputs.json"]:
         fingerprint.update(f.read_bytes())
-    for file in ("delta.cjs", "public.pem", "update.cjs", "Apply.cs"):
+    for file in ("panel.cjs", "delta.cjs", "public.pem", "update.cjs", "Apply.cs"):
         fingerprint.update((ROOT / "scripts/online" / file).read_bytes())
     stamp = fingerprint.hexdigest()[:20]
     dest = ROOT / "build/electron-play" / stamp

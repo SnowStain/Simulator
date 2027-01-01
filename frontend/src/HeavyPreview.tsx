@@ -1,7 +1,9 @@
-import {studioStrips} from './robotStrips';
+import {bindGroundOptics} from './groundOptics';
+import {mountMatrixArmor} from './matrixArmor';
+import {robotStrips,studioStrips} from './robotStrips';
 import {bindLobSight} from './lobSight';
 import {heavyAxes,type ShowClock} from './player/showMotion';
-import {useEffect,useMemo,useRef,type MutableRefObject} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,type MutableRefObject} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import * as THREE from 'three';
 import {useRobotScene} from './customModels';
@@ -35,7 +37,7 @@ export function HeavyPreviewRound({ball}:{ball:MutableRefObject<THREE.Mesh|null>
   </mesh>;
 }
 
-export function HeavyPreview({team,demo,playing=true,playhead,onStage,clock}:{clock?:ShowClock;team:TeamId;demo:boolean;playing?:boolean;playhead:MutableRefObject<number>;onStage:(i:number)=>void}){
+export function HeavyPreview({matrix,team,demo,playing=true,playhead,onStage,clock}:{matrix?:boolean;clock?:ShowClock;team:TeamId;demo:boolean;playing?:boolean;playhead:MutableRefObject<number>;onStage:(i:number)=>void}){
   const source=useRobotScene(HEAVY_CONCEPT),unit=useMemo(heavyUnit,[]),core=useMemo(demoCore,[]);
   const lamps=useMemo(()=>lightControl(core),[core]);
   useEffect(()=>lamps.dispose,[lamps]);
@@ -49,24 +51,41 @@ export function HeavyPreview({team,demo,playing=true,playhead,onStage,clock}:{cl
     });
     return {asset,rig:bindHeavyConcept(asset,unit),ore:unit.clone(true)};
   },[source,unit,team]);
+  const optics=useMemo(()=>bindGroundOptics(asset),[asset]);
   const sight=useMemo(()=>bindLobSight(asset,true),[asset]);
   const studio=useThree(state=>state.scene);
+  useLayoutEffect(()=>matrix?mountMatrixArmor(robotStrips(asset,HEAVY_CONCEPT),'1'):undefined,[asset,matrix]);
   useEffect(()=>studioStrips(studio,asset,HEAVY_CONCEPT),[studio,asset]);
+  const frame=useRef<THREE.Group>(null);
   const socket=useRef<THREE.Group>(null),bench=useRef<THREE.Group>(null),ball=useRef<THREE.Mesh>(null);
   const stageRef=useRef(0);
   useFrame((_,dt)=>{
     if(demo&&playing)playhead.current+=Math.min(dt,.05);
     const action=clock?.action,p=clock?.phase??0,cycle=Math.sin(Math.PI*p)**2;
     const joint=action?heavyAxes.indexOf(action):-1;
-    const chassis=action===''||action==='底盘行驶'||action==='悬挂压缩';
+    const gallery=clock?.gallery,motion=gallery?.state;
+    const ready=!action&&(gallery?.arm?.section==='发射'||gallery?.arm?.section==='底盘运动'&&
+      (gallery.held('自瞄')||Number.isFinite(gallery.state.fire)||gallery.state.target>0));
+    const chassis=action===''&&!ready||action==='底盘行驶'||action==='悬挂压缩'||action==='登阶';
+    if(gallery){
+      // Keep the chassis origin at the track datum throughout the climb.
+      frame.current!.position.x=-(1-gallery.state.course)*.27/1.32;
+      gallery.optics=optics;
+      gallery.barrel=rig.launcher;
+      gallery.ready=ready;
+      asset.rotation.y=gallery.state.turn;
+    }
     const lob=action==='吊射瞄具';
-    const axis=action==='云台偏航'||action==='云台俯仰'||action==='摩擦轮'||lob?{
+    const axis=motion&&ready?{
+      yaw:motion.yaw-Math.atan2(Math.sin(motion.turn),Math.cos(motion.turn)),pitch:motion.pitch,spinTime:Number.isFinite(motion.fire)?motion.fire:0,age:motion.fire,
+    }:action==='云台偏航'||action==='云台俯仰'||action==='摩擦轮'||lob?{
       yaw:action==='云台偏航'?.65*Math.sin(2*Math.PI*p):0,
       pitch:.1+((action==='云台俯仰'||lob) ? .26*cycle : 0),
       lobLift:lob?cycle:0,
       spinTime:action==='摩擦轮'?p*480/482:0,
     }:undefined;
-    const {stage,t,age}=previewHeavy(rig,axis?20:chassis||joint>=0?0:playhead.current,demo&&!chassis,core,axis,joint,cycle);
+    const manual=gallery?.arm?.section==='机械臂'&&!action?gallery.arm.hands[0].angles:undefined;
+    const {stage,t,age}=previewHeavy(rig,axis?20:chassis||joint>=0?0:playhead.current,demo&&!chassis,core,axis,joint,cycle,manual);
     sight(lob?cycle:0);
     if(action==='兑矿'){
       // Leave the seated mineral on its pin for inspection after release.
@@ -80,17 +99,17 @@ export function HeavyPreview({team,demo,playing=true,playhead,onStage,clock}:{cl
     }
     if(clock){
       const travel=action==='悬挂压缩'?.02*cycle:0;
-      for(let i=0;i<2;i++)rig.suspension(i,travel,travel);
+      for(let i=0;i<2;i++)rig.suspension(i,travel-(motion?.rear??0),travel);
       asset.position.y=-travel;
-      for(const wheel of rig.wheels)wheel.rotation.z=action==='底盘行驶'?-p*Math.PI*8:0;
+      rig.wheels.forEach((wheel,i)=>{wheel.rotation.z=(action==='底盘行驶'?-p*Math.PI*8:0)-(gallery?.wheel(i)??0);});
     }
     if(stage!==stageRef.current){stageRef.current=stage;onStage(stage);}
     socket.current!.visible=demo&&!chassis&&joint<0&&(action==='取矿'||t<3.8);
     bench.current!.visible=demo&&stage===2;
     ore.visible=demo&&!chassis&&joint<0&&t<2.5;
-    poseHeavyShot(ball.current!,rig.launcher,rig.root,demo?age:Infinity);
+    poseHeavyShot(ball.current!,rig.launcher,rig.root,demo&&!Number.isFinite(motion?.fire)?age:Infinity);
   },-.5);
-  return <group scale={clock?1:demo?1.32:1.65} position={[clock?-.27/1.32:demo?-.27:-.23,0,0]}>
+  return <group ref={frame} scale={clock?1:demo?1.32:1.65} position={[clock?-.27/1.32:demo?-.27:-.23,0,0]}>
     <primitive object={asset}/>
     <primitive object={core.root}/>
     <group ref={socket}>

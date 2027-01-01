@@ -198,6 +198,67 @@ test('NJUST side VT03 and barrel HIK stay aligned throughout pitch and folding',
     close(pose.forward,pose.direction);
   }
 });
+test('serial legs use the 3.0 tread at full size on both sides and both 305 heads',async()=>{
+  for(const [model,url] of [[305,designs[305].asset],[305,'/assets/rm27/balance-three.glb'],[2735,designs[2735].asset]]){
+    const d=designs[model],asset=await load(url);
+    asset.updateMatrixWorld(true);
+    const hubs=['Wheel_0','Wheel_1'].map(name=>{
+      const wheel=asset.getObjectByName(name),hub=wheel.getWorldPosition(new T.Vector3());
+      let radius=0,width=0;
+      wheel.traverse(part=>{
+        if(!part.isMesh)return;
+        const p=new T.Vector3(),points=part.geometry.attributes.position;
+        for(let i=0;i<points.count;i++){
+          p.fromBufferAttribute(points,i).applyMatrix4(part.matrixWorld).sub(hub);
+          const r=Math.hypot(p.x,p.y);
+          radius=Math.max(radius,r);
+          if(r>.056)width=Math.max(width,2*Math.abs(p.z));
+        }
+      });
+      assert.ok(Math.abs(radius-.061)<1e-6&&Math.abs(radius-d.wheel_radius_m)<1e-6,url+' '+radius);
+      assert.ok(Math.abs(width-.025)<1e-6&&Math.abs(width-d.wheel_width_m)<1e-6,url+' '+width);
+      return hub;
+    });
+    assert.ok(Math.abs(hubs[0].distanceTo(hubs[1])-d.track_m)<1e-6,url);
+  }
+});
+test('serial leg contact culling preserves exact support on a sloped deck',async()=>{
+  const {terrainHeight}=require('../frontend/src/terrain.ts');
+  const court={width:28,height:15,floor_slope_deg:1.5,terrain:[
+    {x:12,y:6,w:4,h:3,plane_m:[.01,-.02,.45],polygon:[[12,6],[16,6],[16,9],[12,9]]},
+    {x:14.1,y:6,w:1,h:3,plane_m:[0,0,.8]},
+  ]};
+  for(const id of [305,2735]){
+    const url=designs[id].asset,asset=await load(url),root=new T.Group();
+    root.add(asset);
+    const wheels=[0,1].map(i=>asset.getObjectByName('Wheel_'+i)),rig=legRig(asset);
+    const fall=bindBalanceFall(url,asset,rig,wheels),fold=bindFoldingOmni(asset);
+    const z=terrainHeight(court,14,7.5),point=new T.Vector3();
+    for(const [time,angle] of [[0,1.5],[.1,2.7],[.2,3.14],[.3,1.5]]){
+      root.position.set(0,z+.15,0);root.rotation.set(angle,.2,.1);
+      if(id===305)poseLegs(rig,[.2,.17],wheels,.3);
+      else fold(0,[.2,.17],.3);
+      root.updateMatrixWorld(true);
+      let lift=0;
+      asset.traverse(m=>{
+        if(!m.isMesh||m.isInstancedMesh||m.geometry.hasAttribute('aJoint'))return;
+        const p=m.geometry.attributes.position;
+        for(let i=0;i<p.count;i++){
+          point.fromBufferAttribute(p,i).applyMatrix4(m.matrixWorld);
+          if(point.y+lift>=z+.05)continue;
+          const h=terrainHeight(court,point.x+14,point.z+7.5);
+          const floor=h>.7?(7.5-Math.abs(point.z))*Math.tan(Math.PI/120):h;
+          lift=Math.max(lift,floor-point.y);
+        }
+      });
+      // Isolate the CAD contact pass before the powered caster recovery.
+      const {x,y,w,z:qz}=root.quaternion;
+      const r={alive:true,powered:true,self_righting:false,quaternion:[-x,-qz,-y,w]};
+      fall(root,{frame:{time,court},generation:'slope'},r,r,1);
+      assert.ok(lift>0&&Math.abs(root.position.y-z-.15-lift)<1e-6,[id,angle,lift,root.position.y-z-.15].join(' '));
+    }
+  }
+});
 test('ORIGIN gas springs stay extended throughout the tunnel track after death',async()=>{
   const d=designs[2735],asset=await load(d.asset),fold=bindFoldingOmni(asset);
   const cad=asset.getObjectByName('Robot'),data=cad.userData.originLeg;
@@ -221,6 +282,8 @@ test('released hips roll out without pushing the chassis above its support rolle
     const legs=[designs[model].leg_max_m,designs[model].leg_max_m];
     assert.ok(fall);
     for(const time of [0,.1,1.5,.1]){
+      // A referee power cut leaves the robot alive with the same free hips.
+      r.alive=time===1.5;
       // An extended knee with an interpolated hip angle must not become a jack.
       root.position.y=model===305?-.1382:-.0894;
       if(model===305)poseLegs(rig,legs,wheels,0);
@@ -263,7 +326,7 @@ test('a 305 beside the assembly plinth stays on its rollers without scanning the
     assert.ok(Math.abs(root.position.y-r.z)<.003);
     for(const wheel of wheels){
       const p=wheel.getWorldPosition(v());
-      assert.ok(Math.abs(p.y-.06-terrainHeight(court,p.x+court.width/2,p.z+court.height/2))<.001);
+      assert.ok(Math.abs(p.y-designs[305].wheel_radius_m-terrainHeight(court,p.x+court.width/2,p.z+court.height/2))<.001);
     }
   }
   // Red 4, 228.25 s. Both a paused side fall and the active attempt to
@@ -293,6 +356,9 @@ test('ORIGIN retains the displayed wheel position at power loss mid-fold and acc
     const start=wheel.getWorldPosition(v());
     fold(progress,legs,.1,undefined,true);
     assert.ok(Math.abs(start.distanceTo(wheel.getWorldPosition(v()))-2*d.leg_max_m*Math.sin(.05))<1e-6);
+    const stopped=wheel.getWorldPosition(v());
+    fold(progress,legs,.1,undefined,true,{old:{alive:true,powered:false,legs},alpha:.5});
+    close(wheel.getWorldPosition(v()),stopped);
   }
 });
 for(const [model_slot,url] of [[305,designs[305].asset],[305,'/assets/rm27/balance-three.glb'],[2733,designs[2733].asset]]){
@@ -702,4 +768,53 @@ test('H01 VT03 rolls under the connector, stays level and sees flat arc targets'
       assert.ok(!hit,d+' m: '+hit?.object.name);
     }
   }
+});
+test('vision samples the plate surface through a moving intervening mesh, including a held lock',()=>{
+  const {lockTarget}=require('../frontend/src/aiming.ts');
+  const panel=new T.Group(),label=new T.Group();
+  label.name='ArmorNumber_0';label.position.set(4,.3,0);panel.add(label);panel.updateMatrixWorld();
+  const wall=new T.Mesh(new T.BoxGeometry(.0001,.3,.2),new T.MeshBasicMaterial());
+  const rigs=new Map([['blue-4',panel],['red-4',wall]]);
+  const target={id:'blue-4',slot:4,team:'blue',alive:true,role:'infantry',x:4.218,y:0,z:0,
+    quaternion:[0,0,0,1],chassis_size_m:[.5,.5,.5],armor_center_z_m:.3};
+  const court={width:28,height:15,terrain:[],obstacles:[]};
+  const block=visionObstacles(rigs,'red-3');
+  for(const [cover,expected] of [[0,true],[.49,true],[.5,true],[.51,false],[1,false],[0,true]]){
+    wall.position.set(2,.3,-.1+(cover-.5)*.135/2);wall.updateMatrixWorld();
+    const lens={eye:[0,0,.3],muzzle:[0,0,.3],forward:[1,0,0],up:[0,0,1],
+      blocked:block({vision:v(0,.3,0)},0,0)};
+    const hit=lockTarget({alive:true,team:'red'},[target],court,lens,{},target.id);
+    assert.equal(!!hit,expected,'covered '+cover);
+  }
+});
+test('offline fire control leads the plate, releases on reset and never fires on acquisition',()=>{
+  const {LocalPlateTrack}=require('../frontend/src/mobile/training.ts');
+  const t=new LocalPlateTrack(),target={id:'blue-4',x:5,y:0,z:0,vx:0,vy:2,vz:0};
+  const r={role:'infantry',aim:0,pitch:0,x:0,y:0,z:0,vx:0,vy:0,vz:0};
+  const sample=time=>t.sample({time,robots:[target]},r,target.id,[4.8,0,.3]);
+  const first=sample(0);
+  assert.ok(first.aim>.08&&!first.ready);
+  r.aim=first.aim;
+  assert.ok(sample(.05).ready);
+  t.reset();
+  assert.ok(!sample(.1).ready);
+  assert.ok(!sample(.25).ready);
+});
+test('the pilot arm masks the sensor while the cover glass stays clear',()=>{
+  const {lockTarget}=require('../frontend/src/aiming.ts');
+  const rig=new T.Group(),arm=new T.Mesh(new T.BoxGeometry(.025,.2,.2),new T.MeshBasicMaterial());
+  arm.position.set(.21,.3,0);rig.add(arm);rig.updateMatrixWorld();
+  const rigs=new Map([['red-3',rig],['blue-4',new T.Group()]]);
+  const target={id:'blue-4',slot:4,team:'blue',alive:true,role:'infantry',x:4.218,y:0,z:0,
+    quaternion:[0,0,0,1],chassis_size_m:[.5,.5,.5],armor_center_z_m:.3};
+  const court={width:28,height:15,terrain:[],obstacles:[]};
+  const block=visionObstacles(rigs,'red-3');
+  const lock=()=>lockTarget({alive:true,team:'red'},[target],court,
+    {eye:[0,0,.3],muzzle:[0,0,.3],forward:[1,0,0],up:[0,0,1],hasRig:id=>rigs.has(id),
+      blocked:block({vision:v(0,.3,0),visionForward:v(1,0,0)},0,0)}, {},target.id);
+  assert.equal(lock(),null);
+  arm.position.x=.0009;arm.scale.x=.004;rig.updateMatrixWorld();
+  assert.equal(lock()?.id,target.id);
+  rigs.delete(target.id);
+  assert.equal(lock(),null);
 });

@@ -3,7 +3,7 @@ import type {CameraMode,Frame,RenderFeed} from './types';
 import {GhostCamera} from './ghostCamera';
 import {touch} from './mobile/device';
 import {Hold,LookPad,Stick} from './mobile/TouchControls';
-import {roleTitle,teamTitle} from './player/formation';
+import {watchTarget} from './player/formation';
 import {BattleReport} from './player/BattleReport';
 import {WatchWheel,type Action} from './player/WatchWheel';
 import {sideNames,type HangarGimbal} from './commandView';
@@ -43,7 +43,7 @@ export function WatchControls({canvas,frame,mode,setMode,focus,setFocus,images={
     {mode==='ghost'&&<GhostControls ready ghost={()=>GhostCamera.forCanvas(canvas.current)}/>}
     {!touch&&<WatchWheel canvas={canvas} mode={mode} actions={[
       ...views.map(([id,label])=>({label,current:mode===id,run:()=>setMode(id)})),
-      {label:'观战目标',options:frame.robots.map(r=>({label:teamTitle(r.team)+' '+r.slot+' 号'+roleTitle(r),current:r.id===target.id,
+      {label:'观战目标',options:frame.robots.map(r=>({label:watchTarget(r),current:r.id===target.id,
         run:()=>{setFocus(r.id);setMode('fpv');}}))},
       ...(cameras?[{label:'机库云台',options:sideNames.map((label,i)=>({label,current:i===side,run:()=>setSide(i)}))}]:[]),
       ...actions

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {matrixDetail,matrixIndices,studioSources} from './armorChassis';
 import type {robotDetails} from './player/options';
 
 // Optical error budget for a distant robot, in metres. The baker and viewer
@@ -55,9 +56,11 @@ function variant(g:THREE.BufferGeometry,levels:Level){
     if(cached&&samples&&cached.attributes.aOcclusion!==samples)cached.setAttribute('aOcclusion',samples);
     return cached;
   }
+  const body=matrixDetail(g);
   let key=bakedKeys.get(g);
   if(key===undefined){
-    key=lodKey(g);
+    // Film correction moves vertices but preserves the baked index layout.
+    key=lodKey(body?.source??studioSources.get(g)??g);
     if(key!==undefined)bakedKeys.set(g,key);
   }
   const ix=key===undefined?undefined:levels.get(key);
@@ -67,7 +70,9 @@ function variant(g:THREE.BufferGeometry,levels:Level){
   const far=new THREE.BufferGeometry();
   for(const [name,attr] of Object.entries(g.attributes))far.setAttribute(name,attr);
   const panel=g.userData.numberPanel;
-  if(panel&&g.index){
+  if(body){
+    far.setIndex(matrixIndices(ix,body.ranges));
+  }else if(panel&&g.index){
     // The exterior bake keeps shell and panel disjoint. Use the exact
     // panel instead of triangles spanning the two recessed light windows.
     const body=[];

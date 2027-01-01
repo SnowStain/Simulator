@@ -11,7 +11,7 @@ import {TrainingClock} from './trainingClock';
 type Order={team:TeamId;slot:number;request_id:string;action:unknown};
 type Reply=Frame&{countdown_distance?:number;error?:string};
 type Step={op:'countdown_drive'|'step';commands:object;extraSteps?:number;held?:object};
-export type TrainingRecord={start:object;metadata:ReturnType<typeof trainingSetup>['metadata'];steps:Step[];duration:number};
+export type TrainingRecord={matchId:string;start:object;metadata:ReturnType<typeof trainingSetup>['metadata'];steps:Step[];duration:number};
 export let lastTraining:TrainingRecord|undefined;
 
 const createEngine=()=>new Worker(new URL('./engine.worker.ts',import.meta.url),{type:'module'});
@@ -36,7 +36,8 @@ export async function prepareTraining(){
 export async function localMatch(plan:Formation,catalog:Catalog):Promise<DriverConnection>{
   const {metadata,init:base}=trainingSetup(plan,catalog);
   const init={...base,...privateHardware(plan)};
-  const record:TrainingRecord={start:{...init,modes:plan.modes,driver:{team:plan.team,slot:plan.slot}},metadata,steps:[],duration:0};
+  const matchId=crypto.getRandomValues(new Uint32Array(4)).join('-');
+  const record:TrainingRecord={matchId,start:{...init,modes:plan.modes,driver:{team:plan.team,slot:plan.slot}},metadata,steps:[],duration:0};
   let pendingStep:Step|undefined;
   const league=init.map===RMUL_MAP;
   // RMUL §3.1.2. The bundled profiles.json is for RMUC.
@@ -60,7 +61,7 @@ export async function localMatch(plan:Formation,catalog:Catalog):Promise<DriverC
   }catch(e){worker.terminate();throw e;}
   const {team,slot}=plan;
   const me=()=>frame.robots.find(r=>r.team===team&&r.slot===slot)!;
-  const matchId=crypto.getRandomValues(new Uint32Array(4)).join('-');
+
   let accept:((next:ServerState)=>void)|undefined;
   let timer=0,revision=0,sequence=0,ready=false,paused=false,closed=false,pending=false;
   let input:PilotAction|undefined,stamp=0,tap=false,jump:PilotAction['jump'],order:PilotAction['buy_ammo'];

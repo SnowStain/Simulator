@@ -14,7 +14,7 @@ function source(key){
   const {report,config}=JSON.parse(readFileSync(join(dir,key+'.json'),'utf8'));
   if(config!=='默认')throw Error(config);
   const buffer=readFileSync(join(dir,key+'.bin'));
-  return (name,parent,material,transform)=>{
+  return (name,parent,material,transform,rearMotor=false)=>{
     const part=report.find(x=>x.name===name);
     if(!part||part.suppressed||part.hide||part.mode!=='part'||!part.length)throw Error(name);
     const {offset,length,xf:t}=part;
@@ -54,14 +54,28 @@ function source(key){
     if(name==='顶梁长铝方-1'||name==='顶梁长铝方-2'){
       for(let i=1;i<pos.length;i+=3)if(Math.abs(pos[i+1]-.27647455)<.00001)pos[i+1]=.27447455;
     }
+    // The 98 mm case seats through the side sheets. Open the existing
+    // concentric bore without moving the linkage or scaling the motor.
+    if(key==='frame'&&(name==='侧板-1'||name==='侧板-2')){
+      for(let i=0;i<pos.length;i+=3){
+        const x=pos[i]+.13498372,y=pos[i+1]-.20818559,r=Math.hypot(x,y);
+        if(r<.056){
+          const k=(.050+Math.max(0,r-.04127)*.006/(.056-.04127))/r;
+          pos[i]+=(k-1)*x;pos[i+1]+=(k-1)*y;
+        }
+      }
+    }
     const welded=mergeVertices(g,1e-6);
     // The two TB48 cradles are behind the solid rear wall of the hopper.
     // Spend the close-view mesh budget on the exposed fingers and rollers.
     const enclosed=name==='TB48电池架-1';
     const sidePlate=name==='侧板-1'||name==='侧板-2';
-    const tolerance=enclosed?.0015:sidePlate?.00058:throat?.00016:.00032;
+    // Keep the slip ring and elbow bore precise. Flat panels tolerate
+    // more simplification than the curved silhouettes of the arm.
+    const tolerance=rearMotor ? .00085 : enclosed ? .0015 : sidePlate ? .00075 : throat ? .00016 : .00055;
+    const target=rearMotor ? 2400 : enclosed ? 0 : Math.floor(length/(throat ? 120 : 270))*3;
     const [ix]=MeshoptSimplifier.simplify(Uint32Array.from(welded.index.array),
-      welded.attributes.position.array,3,enclosed?0:Math.floor(length/120)*3,tolerance,['ErrorAbsolute']);
+      welded.attributes.position.array,3,target,tolerance,['ErrorAbsolute']);
     welded.setIndex(Array.from(ix));
     parent.add(new T.Mesh(toCreasedNormals(welded,Math.PI/5),material));
   };
@@ -113,7 +127,15 @@ export function fixedShoulder(p,joints,{collar,group,carbon,steel,blue,edge,allo
 // Subset of 底盘2.3.SLDASM in extraction order. Mirror the single saved
 // suspension and armor carrier across the chassis centre plane.
 export function frameDetails(frame,groups,{carbon,edge,steel,blue,black}){
-  const part=source('frame');
+  const part=source('frame'),arm=source('link');
+  // Link CAD datum to the centre of the output face. Keep the can on the
+  // fixed chassis and the coupler on the crank, in the existing GLB batches.
+  for(const [i,{Drive}] of groups.entries()){
+    const sign=i?1:-1;
+    const mount=new T.Matrix4().set(0,0,1,Drive.position.x,
+      0,1,0,Drive.position.y, -sign,0,0,sign*(.16698+.026), 0,0,0,1);
+    arm('达妙8009P_RAU50051201-1',frame,black,mount,true);
+  }
   const {report}=JSON.parse(readFileSync(join(process.argv[3]??'build/h01-native-6294','frame.json'),'utf8'));
   const map=new T.Matrix4().set(0,0,1,-.178725217205,0,1,0,.12647455,-1,0,0,0,0,0,0,1);
   const links=['Thigh','Drive','Shank','Thigh','Thigh','Thigh','Shank','Shank'];

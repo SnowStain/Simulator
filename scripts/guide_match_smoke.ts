@@ -220,10 +220,12 @@ function play(league:boolean){
         d.yaw=Math.PI/2;wait(16);
         key('KeyW');key('KeyX');break;
       case 'jump':
-        d.yaw=Math.PI;wait(14);
+        d.yaw=0;wait(14);
         tap('Space');wait(25);assert(!d.done,'A short hop cannot pass');
         tap('KeyZ');wait(25);assert(!d.done,'Jumping in place cannot pass');
-        key('KeyW');wait(8);tap('KeyZ');break;
+        key('KeyW');
+        for(let i=0;i<60&&pilot().x-d.goal(f).x<.65;i++)step();
+        tap('KeyZ');break;
       case 'rune':{
         const hub=f.court.rune!,g=d.goal(f),r=pilot();
         assert(hub.axis_yaw!==undefined&&hub.face_offset_m!==undefined);

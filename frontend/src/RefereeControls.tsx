@@ -1,3 +1,4 @@
+import {askSoul} from './decision.mjs';
 import {useRef,useState,type FormEvent} from 'react';
 import {teamTitle,roleTitle,sides} from './player/formation';
 import {request} from './player/transport';
@@ -131,8 +132,8 @@ export function RefereeControls({live,grant,offline,refresh,revoke,roomSequence}
     else if(coins)command[action]=number;
     else if(!ruling)command.values={[action]:flag?amount==='1':number};
     if(reason.trim())command.reason=reason.trim();
-    if(action!=='air_stop'&&(ruling||action==='hp'&&number===0)&&!window.confirm('确认执行「'+fields[action]+(ruling?'':'清零')+'」？\n'+
-      (byRobot&&robot?unitName(robot):both?'双方':teamTitle(team))))return;
+    if(action!=='air_stop'&&(ruling||action==='hp'&&number===0)&&!await askSoul('执行「'+fields[action]+(ruling?'':'清零')+'」？','操作对象为'+
+      (byRobot&&robot?unitName(robot):both?'双方':teamTitle(team)),'确认执行'))return;
     setSending(true);setError('');
     try{
       const token=typeof grant==='string'?grant:await grant();

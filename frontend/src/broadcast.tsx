@@ -270,6 +270,14 @@ const TeamHeading=memo(function TeamHeading({team,metadata,pilot}:{team:TeamId;m
   return <div className="bc-team-name"><span>{pilot?PLAYER_TEAM_NAMES[team]:teamName(metadata,team)}</span>{subtitle&&<small>{subtitle}</small>}</div>;
 });
 const HudCrest=memo(TeamCrest);
+
+const KillRow=memo(function KillRow({team,from,to,fromImage,toImage,fromSlot,toSlot}:{
+  team:TeamId;from:TeamId;to:TeamId;fromImage?:string;toImage?:string;fromSlot?:number;toSlot?:number;
+}){
+  return <div className={`bc-kill ${team}`}>
+    <span className={`bc-kill-bot ${from}`}>{fromImage&&<img src={fromImage} alt=""/>}<em>{fromSlot??'?'}</em></span><b>摧毁</b>
+    <span className={`bc-kill-bot ${to}`}>{toImage&&<img src={toImage} alt=""/>}<em>{toSlot??'?'}</em></span></div>;
+});
 // The centre clock and team scores change independently. Keep the two
 // side panels mounted when only moving robots or the timer have advanced.
 const ScoreSide=memo(function ScoreSide({team,metadata,pilot,outpost,holder,controller,control,rebuild,health,fill,shield,protectedBase,open,capture}:{
@@ -392,9 +400,9 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
       <div className="bc-toasts">{cards}</div>
       {banner&&<div key={banner.key} className={`bc-banner ${banner.team}`}><span>{banner.title}</span></div>}
     </div>
-    <div className="bc-killfeed">{kills.map(k=>{const killer=find(k.killer),victim=find(k.victim);return <div key={k.key} className={`bc-kill ${k.team}`}>
-      <span className={`bc-kill-bot ${killer?.team||other(k.team)}`}>{image(killer)&&<img src={image(killer)} alt=""/>}<em>{killer?.slot??'?'}</em></span><b>摧毁</b>
-      <span className={`bc-kill-bot ${victim?.team||other(k.team)}`}>{image(victim)&&<img src={image(victim)} alt=""/>}<em>{victim?.slot??'?'}</em></span></div>;})}</div>
+    <div className="bc-killfeed">{kills.map(k=>{const killer=find(k.killer),victim=find(k.victim);
+      return <KillRow key={k.key} team={k.team} from={killer?.team||other(k.team)} to={victim?.team||other(k.team)}
+        fromImage={image(killer)} toImage={image(victim)} fromSlot={killer?.slot} toSlot={victim?.slot}/>;})}</div>
     <div className="bc-mini">{notice}{mapVisible&&<MiniMap frame={frame} selected={selected} team={pilot||undefined} ghosts={pilot?ghosts:undefined} pin={pin} layered={!!pilot}/>}{pilot&&!touch&&<InputStrip/>}</div>    <div className="bc-plate"><span>{league?'高校联盟赛 · 3V3':'对抗赛 · 策略联赛'}</span><b>ROBOMASTER {season}</b></div>
   </Stage>;
 }

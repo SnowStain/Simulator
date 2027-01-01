@@ -39,6 +39,9 @@ export function displayMesh(bytes,id){
   for(const [i,node] of doc.nodes.entries()){
     if(node.mesh===undefined||node.name==='HCRollPlate')continue;
     const group=parents.get(i);
+    // fitWheels already seats each public roller mesh at its own axle
+    // height. A second coordinate profile would move the tyre contact.
+    if(heavy&&['HCWheel0','HCWheel1','HCWheel2','HCWheel3'].includes(group))continue;
     if(!heavy&&['Turret_Black','GunPitch_Rubber','GunPitch_Black','GunPitch_Steel','VT03Inverted','LightBarMain','GunPitch_Lens','GunPitch_Optic'].includes(node.name))continue;
     if(heavy?['HCFeedDisk','HCFeedTray','HCConnector','VT03','HCCameraDeck','HCCameraServo','HCCameraFollower','HCLock0','HCLock1','HCLock2','HCPinion','HCSpin0','HCSpin1','HCSpin2','HCRound','MuzzleSpeedModule','HCSideGrip','HCJaw0','HCJaw1'].includes(group):
         !['Chassis','Turret','GunPitch','FoldArm','SmallYaw'].includes(group))continue;

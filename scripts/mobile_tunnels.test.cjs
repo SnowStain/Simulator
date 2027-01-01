@@ -69,8 +69,16 @@ test('balance infantry use the small jump on steps and the big jump for direct e
       f.time=0;
       nav.crossing={a,b,kind};
       Object.assign(r,{powered:true,grounded:true,wheel_loads_n:[100,100,0,0]});
-      assert.equal(drive(.9).climb,undefined);
-      const lead=kind==='highland' ? .70 : kind==='farRoof' ? .60 : kind==='stepsDown' ? .35 : .45;
+      if(kind==='highland'){
+        // At the same normal velocity, the longer run needs two decisions
+        // to reach the line. Trim the request so the second isn't late.
+        const far=drive(1.02),near=drive(.90);
+        const request=m=>r.speed_reference_mps*(m.move[0]*ux+m.move[1]*uy);
+        assert.ok(!far.jump&&!near.jump&&!near.climb);
+        assert.ok(request(far)<request(near)&&request(far)>=1.55-1e-8&&request(near)<=2.05);
+      }else assert.equal(drive(.9).climb,undefined);
+      const lead=kind==='highland' ? .70 : kind==='farRoof' ? .60 : kind==='stepsDown' ? .35 :
+        kind==='steps'&&model===305 ? .52 : .45;
       r.wheel_loads_n[1]=0;
       assert.equal(drive(lead).jump,undefined);
       r.wheel_loads_n[1]=100;
@@ -92,6 +100,22 @@ test('balance infantry use the small jump on steps and the big jump for direct e
         nav.crossing={a,b,kind};
         const late=drive(.39);
         assert.ok(nav.crossing.reverse&&!late.jump&&!late.climb);
+      }
+      if(kind==='highland'||kind==='steps'){
+        const before=kind==='highland' ? .79 : .535;
+        nav.crossing={a,b,kind};
+        assert.equal(drive(before).jump,strength);
+        nav.crossing={a,b,kind};
+        r.wheel_loads_n[1]=0;
+        assert.equal(drive(before).jump,undefined);
+        r.wheel_loads_n[1]=100;
+        const missed=drive(before-2*dt*v);
+        assert.ok(nav.crossing.reverse&&!missed.jump&&!missed.climb);
+        if(kind==='steps'&&model===305){
+          nav.crossing={a,b,kind};
+          assert.equal(drive(.45).jump,undefined);
+          assert.ok(nav.crossing.reverse);
+        }
       }
     }
   }

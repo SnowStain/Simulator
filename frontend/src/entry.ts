@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
-import {nativeHandset,offline,touch,webBuild} from './mobile/device';
+import {nativeHandset,offline,touch,webBuild,playerWindow} from './mobile/device';
+
+import {listenForUpdates} from './decision.mjs';
 
 type PhoneScreen=ScreenOrientation & {lock?:(orientation:'landscape')=>Promise<void>};
 
@@ -64,4 +66,7 @@ function landscape(){
 // The APK's LAN and training pages share a landscape WebView. A second
 // viewport is only needed for browsers that have to handle rotation.
 if(touch&&!nativeHandset&&(webBuild||!offline)&&window===window.top&&Math.min(screen.width,screen.height)<=810)landscape();
-else void import('./main');
+else {
+  listenForUpdates(playerWindow());
+  void import('./main');
+}

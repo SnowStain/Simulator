@@ -52,7 +52,8 @@ test('armour needs a front-facing centre inside both 30 degree edges, even on a 
     return aiming.lockTarget(shooter,[],f.court,lens,f,'blue_base');
   };
   for(const sign of [-1,1]){
-    assert.equal(pick(sign*30,sign*30)?.plate.face,4);
+    assert.equal(pick(sign*30,sign*30),null); // quarter of the face in frame
+    assert.equal(pick(sign*30,0)?.plate.face,4);
     assert.equal(pick(sign*30.01,0),null);
     assert.equal(pick(0,sign*30.01),null);
   }
@@ -197,4 +198,47 @@ test('rune assist holds a lit arm through a pair and drops expired, hidden and b
   field.court={...court(),rune:{axis_yaw:0}};
   field.runes.red.status='idle';
   assert.equal(pick(),null);
+});
+
+test('rendered plate samples check shifted cover again on each acquisition',()=>{
+  const eye=[2,7.5,.3],wall=box(5.99,7.53,.02,.1);
+  const field=court([wall]);
+  let offset=0;
+  const lens={eye,muzzle:eye,forward:[1,0,0],up:[0,0,1],
+    blocked:([x,y,z],id,visible)=>!visible([x,y+offset,z])};
+  for(const shift of [0,.13,0]){
+    offset=shift;
+    const sight=aiming.plateSight(field,lens);
+    sight.consider('blue-3',[10,7.5,.3],[-1,0,0],2,0,.135,.125);
+    assert.equal(!!sight.resolve('blue-3'),shift===0);
+  }
+});
+
+test('plate corridor agrees with full field rays on slopes, ridges and steps',()=>{
+  const field=require('../config/rules.json').maps.rmuc2027;
+  for(let i=0;i<160;i++){
+    const eye=[1+i*7%25,1+i*11%13,.15+i%7*.15];
+    const center=[1+i*17%25,1+i*3%13,.12+i%9*.12];
+    let clear=0;
+    for(let u=0;u<4;u++)for(let v=0;v<4;v++){
+      const p=[center[0],center[1]+((u+.5)/4-.5)*.135,center[2]+((v+.5)/4-.5)*.125];
+      if(!aiming.sightBlocked(field,eye,p,0))clear++;
+    }
+    // Close calls switch to the fine grid, so compare the coarse rays
+    // only when the full-field result is outside the refinement band.
+    if(clear<6||clear>10)assert.equal(aiming.plateExposure(field,eye,center,[-1,0,0],.135,.125),clear/16);
+  }
+});
+
+test('a held lock requires half of one face through the live camera',()=>{
+  const eye=[2,7.5,.3],other=chassis({}),f=frame({robots:[other]});
+  const lens={eye,muzzle:eye,forward:[1,0,0],up:[0,0,1]};
+  for(const keep of [null,other.id]){
+    for(const [cover,expected] of [[.49,true],[.5,true],[.51,false],[.6,false],[1,false],[0,true]]){
+      lens.blocked=p=>p[1]<7.5+(cover-.5)*.135;
+      const hit=aiming.lockTarget(shooter,f.robots,f.court,lens,f,keep);
+      assert.equal(!!hit,expected);
+      if(cover===.5)assert.equal(hit.exposure,.5);
+    }
+  }
 });

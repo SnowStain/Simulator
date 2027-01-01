@@ -89,7 +89,7 @@ test('a dropped frame does not make the spring ring',()=>{
   assert.ok(previous<1e-4,`not settled: ${previous}`);
 });
 
-test('a 42 mm shot kicks the barrel harder than a 17 mm shot but stays under the cap',()=>{
+test('only a 42 mm shot kicks the lens and stays under the cap',()=>{
   const peak=(role)=>{
     const state=createShakeState(),idle=body({role});
     shakeOf(state,idle,1/60);
@@ -100,9 +100,10 @@ test('a 42 mm shot kicks the barrel harder than a 17 mm shot but stays under the
   };
   const small=peak('infantry'),large=peak('heavy');
   assert.ok(large<=SHAKE_LIMITS.pitch+1e-6,`heavy pitch ${large}`);
-  assert.ok(small<large,`17 mm ${small} should be softer than 42 mm ${large}`);
-  // The model gives the 42 mm slightly more than twice the impulse; the spring response keeps the ratio.
-  assert.ok(large/small>1.7,`kick ratio ${large/small}`);
+  assert.equal(small,0);
+  assert.equal(peak('sentry'),0);
+  assert.ok(large>0);
+  assert.equal(peak('hero'),large);
 });
 
 // ---- Eye height --------------------------------------------------------------------------------

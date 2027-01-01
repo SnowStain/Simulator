@@ -6,6 +6,133 @@ import {terrainHeight} from './terrain';
 
 const smooth=(x:number)=>x*x*(3-2*x);
 const forward=new T.Vector3(1,0,0);
+
+// Keep the render indices untouched. Group spatial neighbours in a private
+// contact buffer so that a single low point doesn't flag an entire CAD part.
+type PatchBounds={xyz:Float32Array;bounds:Float32Array};
+const patchCache=new WeakMap<T.BufferGeometry,PatchBounds>();
+const patchSize=64;
+function contactPatches(g:T.BufferGeometry){
+  let cached=patchCache.get(g);
+  if(cached)return cached;
+  const src=g.attributes.position;
+  const xyz=new Float32Array(src.count*3),bounds=new Float32Array(6*Math.ceil(src.count/patchSize));
+  if(src.count>=512){
+    const {min,max}=g.boundingBox!;
+    const sx=15.99999/(max.x-min.x||1),sy=15.99999/(max.y-min.y||1),sz=15.99999/(max.z-min.z||1);
+    const offsets=new Uint32Array(4096),cells=new Uint16Array(src.count);
+    for(let i=0;i<src.count;i++){
+      const cell=((src.getX(i)-min.x)*sx|0)|(((src.getY(i)-min.y)*sy|0)<<4)|(((src.getZ(i)-min.z)*sz|0)<<8);
+      cells[i]=cell;offsets[cell]++;
+    }
+    for(let i=0,sum=0;i<offsets.length;i++){
+      const count=offsets[i];offsets[i]=sum;sum+=count;
+    }
+    for(let i=0;i<src.count;i++){
+      const k=3*offsets[cells[i]]++;
+      xyz[k]=src.getX(i);xyz[k+1]=src.getY(i);xyz[k+2]=src.getZ(i);
+    }
+  }else for(let i=0;i<src.count;i++){
+    xyz[3*i]=src.getX(i);xyz[3*i+1]=src.getY(i);xyz[3*i+2]=src.getZ(i);
+  }
+  for(let i=0;i<src.count;i++){
+    const b=6*Math.floor(i/patchSize);
+    for(let k=0;k<3;k++){
+      const v=xyz[3*i+k];
+      if(i%patchSize===0)bounds[b+k]=bounds[b+k+3]=v;
+      else{bounds[b+k]=Math.min(bounds[b+k],v);bounds[b+k+3]=Math.max(bounds[b+k+3],v);}
+    }
+  }
+  cached={xyz,bounds};patchCache.set(g,cached);return cached;
+}
+
+// Contact solver snapshots are 3D. While rolling over, the interpolated
+// gun, knee or tyre can enter the ground between two valid contacts.
+function bindRollSupport(asset:T.Object3D,parts:T.Mesh[]){
+  // Cache at rig binding so the first fall has no full-model vertex walk.
+  const links=parts.map(mesh=>({mesh,...contactPatches(mesh.geometry)}));
+  const box=new T.Box3(),nearby:Court['terrain']=[],planes:Court['terrain']=[];
+  let last=0;
+  return (court:Court,group:T.Group)=>{
+    asset.updateWorldMatrix(true,true);
+    const dy=court.height/2,dx=court.width/2;
+    const slope=Math.tan((court.floor_slope_deg??0)*Math.PI/180);
+    const base=terrainHeight(court,group.position.x+dx,group.position.z+dy);
+    const flat=!court.terrain.length&&!slope;
+    const top=flat?base:base+Math.abs(slope)+.02;
+    let lift=0;
+    const start=last;
+    for(let i=0;i<links.length;i++){
+      const index=(start+i)%links.length;
+      const {mesh,xyz,bounds}=links[index];
+      const m=mesh.matrixWorld.elements;
+      box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld);
+      if(box.min.y+lift>=top)continue;
+      const x=m[1],y=m[5],z=m[9];
+      const ix=x<0?3:0,iy=y<0?4:1,iz=z<0?5:2;
+      // Never project the top of an adjacent plinth onto a lower vehicle.
+      // The whole link shares a conservative footprint. Reject disjoint
+      // platforms once, keeping the original order and exact vertex tests.
+      nearby.length=0;
+      const left=box.min.x+dx-1e-7,right=box.max.x+dx+1e-7;
+      const front=box.min.z+dy-1e-7,back=box.max.z+dy+1e-7;
+      for(const t of court.terrain){
+        if(t.x<=right&&t.x+t.w>=left&&t.y<=back&&t.y+t.h>=front)nearby.push(t);
+      }
+      // On the bare mat its highest point lies at the ridge or one of the
+      // two ends. Retain the legacy implicit floor angle for older replays.
+      const bare=!nearby.length&&(court.floor_slope_deg!=null||court.name!=='rmuc2026');
+      const high=slope>=0?Math.min(dy,back,court.height-front):Math.min(front,court.height-back);
+      // On ramps and decks bound the plane over the intersection, even
+      // for polygons. Always run the original exact polygon test below.
+      let upper=high*slope;
+      planes.length=0;
+      let planar=true;
+      for(const t of nearby){
+        if(!t.plane_m){upper=top;planar=false;break;}
+        const [a,b,c]=t.plane_m;
+        const tx=a>0?Math.min(right,t.x+t.w):Math.max(left,t.x);
+        const ty=b>0?Math.min(back,t.y+t.h):Math.max(front,t.y);
+        const lowX=a>0?Math.max(left,t.x):Math.min(right,t.x+t.w);
+        const lowY=b>0?Math.max(front,t.y):Math.min(back,t.y+t.h);
+        if(a*lowX+b*lowY+c-1e-7*(Math.abs(a)+Math.abs(b))>top)continue;
+        planes.push(t);
+        upper=Math.max(upper,a*tx+b*ty+c+1e-7*(Math.abs(a)+Math.abs(b)));
+      }
+      const implicit=court.floor_slope_deg==null&&court.name==='rmuc2026';
+      const ceiling=(implicit?top:Math.min(top,upper+1e-8))-m[13];
+      const before=lift;
+      for(let b=0,j=0;b<bounds.length;b+=6,j+=3*patchSize){
+        if(x*bounds[b+ix]+y*bounds[b+iy]+z*bounds[b+iz]+lift>=ceiling)continue;
+        const end=Math.min(xyz.length,j+3*patchSize);
+        for(let k=j;k<end;k+=3){
+          const a=xyz[k],c=xyz[k+1],e=xyz[k+2],h=x*a+y*c+z*e;
+          if(h+lift>=ceiling)continue;
+          if(flat){lift=ceiling-h;continue;}
+          const v=m[2]*a+m[6]*c+m[10]*e+m[14]+dy;
+          const plane=Math.min(v,court.height-v)*slope;
+          const u=m[0]*a+m[4]*c+m[8]*e+m[12]+dx;
+          // Only a surface in (current support, top] can improve the
+          // result. Keep all overlapping polygons for the final height
+          // query, since a higher polygon can still mask a lower one.
+          if(planar&&!implicit&&plane-h-m[13]<=lift){
+            let possible=false;
+            for(let j=0;j<planes.length;j++){
+              const p=planes[j].plane_m!;
+              const height=p[0]*u+p[1]*v+p[2];
+              if(height<=top+1e-9&&height-h-m[13]>lift-1e-9){possible=true;break;}
+            }
+            if(!possible)continue;
+          }
+          const floor=bare||planar&&!planes.length&&!implicit?plane:terrainHeight(court,u,v,nearby);
+          lift=Math.max(lift,(floor<=top?floor:plane)-h-m[13]);
+        }
+      }
+      if(lift>before)last=index;
+    }
+    return lift;
+  };
+}
 function attitude(r:Robot){
   const q=r.quaternion;
   return q?new T.Quaternion(-q[0],-q[2],-q[1],q[3]).normalize():new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),-r.heading);
@@ -75,7 +202,7 @@ function bindSupports(asset:T.Object3D,wheels:T.Object3D[]){
     }
     return lift;
   }
-  return {support,hull};
+  return {support,hull,rollSupport:bindRollSupport(asset,parts)};
 }
 
 // Rapier already resolves the rigid deck against walls. Correct only the
@@ -158,9 +285,9 @@ export function bindBalanceFall(url:string,asset:T.Object3D,legs:LegRig|null,whe
   const level=new T.Quaternion(),original=new T.Quaternion();
   const chassis=asset.getObjectByName('Chassis_CAD')!;
   const sole=origin?0:new T.Box3().setFromObject(chassis,true).min.y;
-  // ORIGIN's wheel scale is set by the folding rig, which can bind after us.
-  const radius=origin?.055:new T.Box3().setFromObject(wheels[0],true).getSize(new T.Vector3()).y/2;
-  const {support,hull}=bindSupports(asset,wheels);
+  const radius=wheels[0].userData.driveTyre?.diameter_mm/2000 ||
+    new T.Box3().setFromObject(wheels[0],true).getSize(new T.Vector3()).y/2;
+  const {support,hull,rollSupport}=bindSupports(asset,wheels);
   const casterSupport=bindCasterSupport(asset.getObjectByName('Chassis')!,origin);
   const {hip_height_m:hip,cadRadiusDelta:delta=0}=rig.geometry;
   const releasedLengths=[0,0],angles=[0,0],hub=new T.Vector3();
@@ -179,7 +306,8 @@ export function bindBalanceFall(url:string,asset:T.Object3D,legs:LegRig|null,whe
     const time=frame.time+(alpha-1)*span;
     generation=feed.generation;lastTime=frame.time;
     if(reset){clear();on=true;saved=null;prior=null;settled=false;}
-    if(!r.alive&&r.quaternion){
+    const tilted=group.quaternion.x**2+group.quaternion.z**2>.005;
+    if((!r.alive||r.powered===false)&&r.quaternion){
       // Only the rigid parts can move the body. Linear interpolation of
       // stroke and hip angle between two contacts cuts across the rolling
       // arc. Resolve that error at the free hip, including the folded deck.
@@ -205,7 +333,11 @@ export function bindBalanceFall(url:string,asset:T.Object3D,legs:LegRig|null,whe
         angles[k]=vertical+Math.acos(T.MathUtils.clamp(drop/(reach*scale),-1,1));
       }
       poseLegs(rig,releasedLengths,wheels,angles);
+      if(tilted)group.position.y+=rollSupport(court,group);
       return;
+    }
+    if(r.quaternion&&(tilted||r.self_righting||old.self_righting)){
+      group.position.y+=rollSupport(court,group);
     }
     if(origin)return;
     if(r.quaternion){

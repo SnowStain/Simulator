@@ -106,6 +106,11 @@ const bridge='http://127.0.0.1:' +entry.port+'/api/';
 assert.equal((await fetch(bridge+'host/state')).status,404);
 assert.equal((await post(bridge+'lan/state',{directory:'enter',id:room.id,code:room.code})).status,200);
 const join=await(await post(bridge+'lan/join',{team:'blue',slot:7,model:2771,name:'test',room_number:1,create:false})).json();assert(join.player_id);assert(!join.players[0].host);
+const armor={armor_style:'matrix',room_number:1};
+assert.equal((await post(bridge+'lan/armor',{...armor,player_id:join.player_id})).status,409);
+assert.equal((await web('/api/lan/armor',{cookie,body:{...armor,room_number:0}})).status,409);
+assert.equal((await web('/api/lan/armor',{cookie,body:armor})).status,200);
+assert.equal((await (await post(bridge+'lan/state',{player_id:join.player_id})).json()).armor_style,'matrix');
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true})).status,200);
 const panel='http://127.0.0.1:'+port+'/api/host/';
 assert.equal((await post(bridge+'lan/start',{player_id:join.player_id})).status,409);
@@ -129,6 +134,8 @@ async function waitFor(predicate,ms=8000){
  }
 }
 await waitFor(()=>true);
+assert.equal(last.metadata.armor_style,'matrix');
+assert.equal((await web('/api/lan/armor',{cookie,body:{...armor,armor_style:'classic'}})).status,409);
 assert.deepEqual(last.frame.player_seats,[['blue',7,null]]);
 if(process.argv.includes('--settlement')){
  const match_id=st.match.match_id,player_id=join.player_id;

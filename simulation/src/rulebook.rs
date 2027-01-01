@@ -246,6 +246,7 @@ impl Engine {
             h.update(include_bytes!("field_envelopes.in"));
             h.update(include_bytes!("wheel_forces.rs"));
             h.update(include_bytes!("balance_legs.rs"));
+            h.update(include_bytes!("balance_model.in"));
             h.update(include_bytes!("passive_balance.rs"));
             h.update(include_bytes!("arm_contact.rs"));
             h.update(include_bytes!("folding_infantry.rs"));

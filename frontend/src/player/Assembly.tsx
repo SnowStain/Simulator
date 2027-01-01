@@ -1,6 +1,6 @@
 import {equip,equipped} from './garage';
 import type {Rig} from './privateRig';
-import {lineupNames} from './lineupNames';
+import {modelTeam,rigLabel} from './lineupNames';
 import {GimbalPicker} from './GimbalPicker';
 import {stageHint} from './StageControls';
 import {touch} from '../mobile/device';
@@ -15,7 +15,7 @@ type Props=BrowseProps&{
   team:TeamId;setEditing:(side:TeamId|undefined)=>void;catalog:Catalog;plan:Plan;setPlan:(plan:Plan)=>void;
   focus:number;spectate:boolean;setSpectate:(value:boolean)=>void;start:()=>void;
 };
-export function Assembly({catalog,plan,setPlan,focus,pending,preview,setPreview,sound,start,spectate,setSpectate,team,setEditing}:Props){
+export function Assembly({matrix,catalog,plan,setPlan,focus,pending,preview,setPreview,sound,start,spectate,setSpectate,team,setEditing}:Props){
   const labels={ai:tr('AI 接管','AI 接管','AI','AI操作'),idle:tr('原地待机','原地待機','Idle','待機'),off:tr('不上场','不上場','Off','不参加')};
   const {season,squads}=plan,teams=squads[season],squad=teams[team],pilot=teams[plan.team];
   const {lineup,skins}=squad,rules=catalog.seasons[season],model=catalog.models[lineup[focus]];
@@ -75,7 +75,7 @@ export function Assembly({catalog,plan,setPlan,focus,pending,preview,setPreview,
           {rules.slots.map(slot=>{
             const item=catalog.models[roster.lineup[slot]],selected=side===team&&focus===slot;
             const ownRig=equipped(rules,side,slot,item.slot);
-            const shortName=ownRig?['私人',ownRig.name]:lineupNames.get(item.name);
+            const teamLabel=ownRig?rigLabel(ownRig):modelTeam(item);
             const asset=portraitAsset(catalog,roster,item);
             const player=driver(side,slot),mode=modeFor(side,slot),canDrive=own&&canPilot(rules,slot)&&mode!=='off';
             const label=teamTitle(side)+' '+slot+' 号'+roleTitle(item);
@@ -86,8 +86,8 @@ export function Assembly({catalog,plan,setPlan,focus,pending,preview,setPreview,
               <button className="bay-member" data-slot={slot} data-sound-model={item.slot} aria-pressed={selected}
                 data-control={player?'player':mode} title={(canDrive?tr('选用','選用','Play ','選択 ')+label:editLabel)+' · '+(ownRig?'私人 · '+ownRig.name:item.name)}
                 onClick={()=>canDrive?drive(side,slot):edit(side,slot)}>
-                <b>{slot}</b>{mode==='off'?<div className="bay-art"><Plus/></div>:<UnitArt asset={asset} team={side} slot={slot}/>}
-                <div key={item.slot}><strong>{mode==='off'?roleTitle(item):shortName?.[0]??roleTitle(item)}</strong><small data-wide={shortName?.[1]==="过洞大小 yaw 哨兵"}>{mode==='off'?tr('空位','空位','Empty','空き'):shortName?.[1]??item.name}</small></div>
+                <b>{slot}</b>{mode==='off'?<div className="bay-art"><Plus/></div>:<UnitArt matrix={matrix&&item.role!=='aerial'} asset={asset} team={side} slot={slot}/>}
+                <div key={item.slot}><strong>{mode==='off'?tr('空位','空位','Empty','空き'):teamLabel}</strong></div>
                 {player&&<><i key={asset} aria-hidden="true" className="bay-flow"/><span className="bay-driver">{badge}</span></>}
               </button>
               {!player&&<button className="bay-edit" data-edit-slot={slot} aria-label={editLabel+' · '+labels[mode]} title={editLabel}
@@ -95,14 +95,14 @@ export function Assembly({catalog,plan,setPlan,focus,pending,preview,setPreview,
             </div>;
           })}
         </div>
-        <p>{spectate?'点机位调整车型和上场状态':league?(own?'1、3 号可驾驶，7 号全自动':'每队至少两台，可调整对手车型'):own?tr('点机位驾驶，点状态调整上场方式','點機位駕駛，點狀態調整上場方式','Select a seat or edit its status','機体で操縦、右端で味方を設定'):
+        <p>{spectate?'点机位调整车型和上场状态':league?(own?'点 1、3、7 号机位驾驶，未选机位默认由 AI 操控':'每队至少两台，可调整对手车型'):own?tr('点机位驾驶，点状态调整上场方式','點機位駕駛，點狀態調整上場方式','Select a seat or edit its status','機体で操縦、右端で味方を設定'):
           tr('点机位调整对手车型和上场方式','點機位調整對手陣容','Pick a slot to edit your opponent','機体を選んで相手を設定')}</p>
       </section>;
     })}
     <div className="bay-unit-title" aria-live="polite">
       <div key={team+focus+status}>{teamTitle(team)} {focus} 号 · {title}
         {driving?<em><Gamepad2 size={17}/>{status}</em>:status}{preview!==undefined&&<em>{tr('预览','預覽','Preview','プレビュー')}</em>}</div>
-      <h2 key={team+focus+'-'+shown.slot}>{rig?'私人 · '+rig.name:shown.name}</h2>
+      <h2 key={team+focus+'-'+shown.slot} title={rig?.name??shown.name}>{rig?'私人 · '+rigLabel(rig):shortName(shown)}</h2>
       <p>{spectate?'点机位调整车型和上场状态':league?shown.role==='heavy'?'工作台安装 42 mm 发射机构，首发后提升性能':shown.role==='sentry'?'750 发，局内不可补弹':'补给区兑换弹量，争夺中央和双方高地':skins[shown.slot]==='taurus-national'?'单大 Yaw 带动云台和后置电脑仓转动':shown.focus}</p>
     </div>
     <section className="bay-console" aria-label={teamTitle(team)+' '+focus+' 号'+title}>
@@ -118,7 +118,7 @@ export function Assembly({catalog,plan,setPlan,focus,pending,preview,setPreview,
       </div>
     </section>
     <div className="bay-tray">
-      <ModelStrip key={team+focus} {...{team,catalog,squad,variants,choose,stepSeat,preview,setPreview,sound,pending}} slot={focus}/>
+      <ModelStrip matrix={matrix} key={team+focus} {...{team,catalog,squad,variants,choose,stepSeat,preview,setPreview,sound,pending}} slot={focus}/>
       <div className="bay-equipment">
       <GimbalPicker catalog={catalog} id={model.slot} skin={skins[model.slot]}
         choose={id=>update(team,{skins:{...skins,[model.slot]:id}})}/>

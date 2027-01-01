@@ -1,18 +1,31 @@
 import * as T from 'three'
 export const v=(...a)=>new T.Vector3(...a),pi=Math.PI,tan=Math.tan(pi/24),cos=Math.cos(pi/24),sg=[-1,1]
 export const gray=0x788396,light=0xc3cbd6,dark=0x252539,ink=0x10111b,gold=0xf7ab36,purple=0x7850da,cord=0x49e5d2,red=0xe9455e,blue=0x597eff,white=0xe3e6fa
-export function group(parent,x=0,y=0,z=0){let g=new T.Group();g.position.set(x,y,z);parent.add(g);return g}
+// Share immutable shapes within one deck only. The four mechanisms still
+// have independent transforms, visibility, and animation state.
+const shapes=new WeakMap()
+function part(parent,key,make){
+ const pool=shapes.get(parent)
+ if(!pool)return make()
+ if(!pool.has(key))pool.set(key,make())
+ return pool.get(key)
+}
+export function group(parent,x=0,y=0,z=0){
+ const g=new T.Group(),pool=shapes.get(parent)
+ if(pool)shapes.set(g,pool)
+ g.position.set(x,y,z);parent.add(g);return g
+}
 export const mats=new Map()
 export function mesh(g,geo,col,x,y,z){
  if(!mats.has(col))mats.set(col,new T.MeshStandardMaterial({color:col,metalness:.28,roughness:.44}))
  let m=new T.Mesh(geo,mats.get(col));m.position.set(x,y,z);g.add(m);return m}
-export const box=(g,c,x,y,z,w,h,d)=>mesh(g,new T.BoxGeometry(w,h,d),c,x,y,z)
+export const box=(g,c,x,y,z,w,h,d)=>mesh(g,part(g,'box:'+[w,h,d],()=>new T.BoxGeometry(w,h,d)),c,x,y,z)
 export function cyl(g,c,x,y,z,rad,len,axis='z',n=40){
- let m=mesh(g,new T.CylinderGeometry(rad,rad,len,n),c,x,y,z)
+ let m=mesh(g,part(g,'cyl:'+[rad,len,n],()=>new T.CylinderGeometry(rad,rad,len,n)),c,x,y,z)
  if(axis==='z')m.rotation.x=pi/2
  if(axis==='x')m.rotation.z=pi/2
  return m}
-export function wire(g,c,points,rad=.6){return mesh(g,new T.TubeGeometry(new T.CatmullRomCurve3(points.map(a=>v(...a))),40,rad,8,false),c,0,0,0)}
+export function wire(g,c,points,rad=.6){return mesh(g,part(g,'wire:'+JSON.stringify([points,rad]),()=>new T.TubeGeometry(new T.CatmullRomCurve3(points.map(a=>v(...a))),40,rad,8,false)),c,0,0,0)}
 export function bolt(g,x,y,z,s=1){
  cyl(g,light,x,y,z,1.9*s,1.6*s);cyl(g,ink,x,y,z+.82*s,1*s,.1, 'z',6)}
 
@@ -30,7 +43,7 @@ function gear(x,y,z,n,c){
  let a=(j+u)*2*pi/n;s.lineTo((rad+d)*Math.cos(a),(rad+d)*Math.sin(a))}
  s.closePath()
  if(n>20)for(let j=0;j<6;j++){let h=new T.Path();h.absarc(14*Math.cos(j*pi/3),14*Math.sin(j*pi/3),5,0,pi*2,true);s.holes.push(h)}
- mesh(g,new T.ExtrudeGeometry(s,{depth:4,bevelEnabled:false,curveSegments:16}),c,0,0,-2)
+ mesh(g,part(g,'gear:'+n,()=>new T.ExtrudeGeometry(s,{depth:4,bevelEnabled:false,curveSegments:16})),c,0,0,-2)
  cyl(g,light,0,0,0,n>20?7:3,6);cyl(g,ink,0,0,3.1,2,.4,'z',6)
  box(g,white,0,rad-2.1,2.05,1.3,1.6,.15)
  return g}
@@ -122,7 +135,7 @@ function makeRig(q){
   cyl(hub,light,0,0,-q*(parent===trolley?.76:.3),1.36,parent===trolley?3.55:2.5)
   box(wheel,white,0,R*.78,q*.88,.86,1.78,.16)
   // A half wrap on the correct side of the wheel, tangent to both straight runs.
-  const arc=mesh(hub,new T.TorusGeometry(R,.40,10,48,pi),rate>0&&parent===trolley?returnColor:cord,0,0,0)
+  const arc=mesh(hub,part(hub,'arc:'+R,()=>new T.TorusGeometry(R,.40,10,48,pi)),rate>0&&parent===trolley?returnColor:cord,0,0,0)
   if(!over)arc.rotation.z=pi
   rotors.push({wheel,rate})
  }
@@ -180,17 +193,17 @@ function makeRig(q){
   box(fixed,gray,x,foot,0,9,2,1.9)
   box(fixed,gray,x+side*2.5,high,-q*1.11,14,2,.64)
   box(fixed,gold,x-side*2.5,high,0,1.5,2,1.8)
-  const spring=[]
-  for(let i=0;i<=432;i++){let a=i*pi/6;spring.push([1.92*Math.cos(a),i*.1,.63*Math.sin(a)])}
-  const coil=wire(fixed,0xff7046,spring,.24)
-  coil.geometry.dispose()
-  coil.geometry=new T.TubeGeometry(new T.CatmullRomCurve3(spring.map(p=>v(...p))),648,.23,6,false)
+  const coil=mesh(fixed,part(fixed,'coil',()=>{
+   const spring=[]
+   for(let i=0;i<=432;i++){let a=i*pi/6;spring.push(v(1.92*Math.cos(a),i*.1,.63*Math.sin(a)))}
+   return new T.TubeGeometry(new T.CatmullRomCurve3(spring),648,.23,6,false)
+  }),0xff7046,0,0,0)
   coil.position.set(x,0,0)
   coil.position.y=foot+1
   const springCup=box(fixed,light,x,0,0,4.3,.62,1.7)
   const lines=[-2.5,2.5,7.5].map(d=>cyl(fixed,0xffdf89,x+side*d,0,0,.29,1,'y',10))
   for(const [hub,offset] of [[turn,pi],[top,0]]){
-   let rim=mesh(hub,new T.TorusGeometry(2.5,.29,8,30,pi),0xffdf89,0,0,0);rim.rotation.z=offset
+   let rim=mesh(hub,part(hub,'rim',()=>new T.TorusGeometry(2.5,.29,8,30,pi)),0xffdf89,0,0,0);rim.rotation.z=offset
   }
   box(trolley,light,x+7.5*side,0,-q*1.8,1.6,2,3.0)
   elastic.push((stroke,s)=>{
@@ -236,7 +249,7 @@ for(let q of sg){
   hole.moveTo(left(low),low);hole.lineTo(right(low),low);hole.lineTo(right(high),high);hole.lineTo(left(high),high)
   hole.closePath();s.holes.push(hole)
  }
- mesh(g,new T.ExtrudeGeometry(s,{depth:2,bevelEnabled:false}),purple,0,0,-1)
+ mesh(g,part(g,'sidePlate',()=>new T.ExtrudeGeometry(s,{depth:2,bevelEnabled:false})),purple,0,0,-1)
  makeRig(q)
  // Two skids joined by a transverse bridge, with corner access for charging.
  box(fork,gold,0,-3,q*67,123,6,6)
@@ -613,7 +626,9 @@ export function buildCommand(sc){
 // Keep the articulated hierarchy off scene. Draw repeated fittings with shared
 // instances; put reflection on the batch parent, never on an instance matrix.
 export function gameDeck(team,multiDraw=false){
- const root=new T.Group(),model=new T.Group(),base=buildBase(model),mast=buildCommand(model)
+ const root=new T.Group(),model=new T.Group()
+ shapes.set(model,new Map())
+ const base=buildBase(model),mast=buildCommand(model)
  root.name='Hangar'
  const pads=[]
  for(const row of sg)for(const side of sg){

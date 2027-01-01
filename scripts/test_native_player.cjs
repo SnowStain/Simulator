@@ -25,7 +25,7 @@ const roster=Array.from({length:rounds},(_,round)=>{
   }));
 });
 assert.deepEqual(new Set(roster.flatMap(lineup=>Object.values(lineup))),new Set(ids));
-async function test(lan,lineup){
+async function test(lan,lineup,league=false){
 const detailed=lan||lineup===roster[0];
 const cwd=require('./test_directory.cjs')('test-player-');
 const child=spawn(exe,['--dist',dist,'--port','0',...(lan?['--lan']:[])],{cwd,windowsHide:true,stdio:['ignore','pipe','inherit']});
@@ -52,13 +52,20 @@ for(const slot of [3,4]) for(const model of infantry){
   await api('lan/leave',{player_id:seat.player_id});
 }
 for(const team of ['red','blue']){
-const seat=await api('lan/join',{team,slot:7,model:2771,name:team,friction_wheels:team==='red'?3:2});
+const seat=await api('lan/join',{...(league?{map:'rmul2027'}:{}),team,slot:7,model:2771,name:team,friction_wheels:team==='red'?3:2});
 const {player_id}=seat;
 assert.equal(seat.you.friction_wheels??2,team==='red'?3:2);
 await api('lan/ready',{player_id,ready:true});auth.push({player_id,team,slot:7,sequence:0});
 }
 await api('lan/start',{player_id:auth[1].player_id},409);
-const state=await api('lan/start',{player_id:auth[0].player_id,detailed_mechanisms:detailed});
+const [owner,guest]=auth.map(a=>({player_id:a.player_id}));
+assert.equal((await api('lan/state',guest)).armor_style,'classic');
+await api('lan/armor',{...guest,armor_style:'matrix'},409);
+await api('lan/armor',{...owner,armor_style:'invalid'},409);
+await api('lan/armor',{...owner,armor_style:'matrix'});
+assert.equal((await api('lan/state',guest)).armor_style,'matrix');
+const state=await api('lan/start',{...owner,detailed_mechanisms:detailed,armor_style:'classic'});
+await api('lan/armor',{...owner,armor_style:'classic'},409);
 for(const a of auth)a.match_id=state.match.match_id;
 }else{
 const data=await api('drive/start',{season:'2027',team:'blue',slot:7,lineup,blue_skins:{2771:'dogleg-three'},
@@ -88,6 +95,25 @@ const delay=()=>new Promise(resolve=>setTimeout(resolve,30));
 async function wait(fn){for(let i=0;i<520;i++){if(latest&&fn(latest))return;await delay()}throw Error('timeout '+JSON.stringify(latest?.prematch)+' '+latest?.error)}
 const control=async(command)=>{for(const a of auth){a.sequence++;await api('drive/control',{player_id:a.player_id,match_id:a.match_id,sequence:a.sequence,command})}};
 await wait(s=>s.prematch?.lineup);
+assert.equal(latest.metadata.armor_style,lan?'matrix':'classic');
+if(lan){
+  assert.equal(latest.metadata.map,league?'rmul2027':'rmuc2027');
+  const inspect=(route,request)=>new Promise((resolve,reject)=>{
+    const socket=new WebSocket(url.replace('http:','ws:')+'api/'+route);
+    const timer=setTimeout(()=>{socket.close();reject(Error(route+' timeout'));},8000);
+    socket.onopen=()=>socket.send(JSON.stringify(request));
+    socket.onmessage=e=>{
+      const data=JSON.parse(e.data);
+      if(data.type!=='snapshot')return;
+      clearTimeout(timer);socket.close();resolve(data.state.metadata.armor_style);
+    };
+  });
+  const {match_id,player_id}=auth[1];
+  assert.deepEqual(await Promise.all([inspect('drive/ws',{match_id,player_id}),inspect('lan/watch',{match_id})]),['matrix','matrix']);
+}
+// The league smoke check ends after both players and the observer have
+// received the host's choice. Full replay checks below use the UC lineup.
+if(league){ws.close();return;}
 if(localFlow){
   // Simulate a blocked renderer for longer than the engine's write timeout.
   await new Promise(resolve=>setTimeout(resolve,3200));
@@ -133,6 +159,7 @@ const file=path.join(cwd,'.soul_data/native',auth[0].match_id+'.json');
 for(let i=0;i<60&&!fs.existsSync(file);i++)await delay();
 const replay=JSON.parse(fs.readFileSync(file));assert(replay.actions.some(a=>a.blue['7'].move[0]===1));
 assert.equal(replay.metadata.detailed_mechanisms,detailed);
+assert.equal(replay.metadata.armor_style,lan?'matrix':'classic');
 assert.equal(replay.frames.at(-1).robots.some(r=>r.mechanical_joints>0),detailed);
 assert(replay.frames.at(-1).robots.every(r=>r.self_contacts===0));
 if(checkFlight)assert(replay.frames.some(f=>f.robots.some(r=>r.id==='blue-6'&&r.drones.some(d=>d.state==='flying'&&d.power_w>0))));
@@ -154,4 +181,4 @@ const clips=await api('highlights',{match_id:auth[0].match_id,at:[0],seconds:0.1
 assert.deepEqual(clips.frames,replay.frames.slice(0,2));
 console.log(require('node:child_process').execFileSync(verify,['--verify-replay',file],{encoding:'utf8',windowsHide:true}));
 }finally{child.kill()}}
-(async()=>{for(const lineup of roster)await test(false,lineup);await test(true)})().catch(e=>{console.error(e);process.exitCode=1})
+(async()=>{for(const lineup of roster)await test(false,lineup);await test(true);await test(true,undefined,true)})().catch(e=>{console.error(e);process.exitCode=1})

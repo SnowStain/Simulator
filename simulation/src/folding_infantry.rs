@@ -32,10 +32,10 @@ pub(crate) fn plates(slot:u32,p:f64)->[[f64;3];PLATE_COUNT] {
     let sample=pose(slot,p);
     std::array::from_fn(|i|std::array::from_fn(|j|sample[7+i*3+j]))
 }
-const ORIGIN_HULL: (f64,f64,f64,f64) = (0.202,0.106,0.052,0.055);
-// ORIGIN.glb drive tread is 27.3 mm wide. The Ø34 front rollers have
+const ORIGIN_HULL: (f64,f64,f64,f64) = (0.202,0.106,0.052,0.061);
+// The 3.0 drive tread is 25 mm wide. The Ø34 front rollers have
 // 14 mm of tread (the wider axle caps are not rolling surfaces).
-pub(super) const ORIGIN_HALF_TREAD: f64 = 0.01365;
+pub(super) const ORIGIN_HALF_TREAD: f64 = 0.0125;
 pub(super) const ROLLER_HALF_TREAD: f64 = 0.007;
 
 pub(super) fn hull(slot:u32,p:f64,legs:Option<[f64;2]>,hip:f64)->ColliderBuilder {

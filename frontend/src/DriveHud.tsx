@@ -1,3 +1,4 @@
+import {robotTeam} from './player/lineupNames';
 import {tr,keyLabel,movement} from './player/options';
 import {createContext,useContext,useEffect,useRef,useState} from 'react';
 import {Settings,Monitor,Radio,Cpu,Keyboard,Signal,Coins,Flag,Gamepad2,Maximize2,Minimize2,RotateCcw,Volume2,VolumeX,X} from 'lucide-react';
@@ -96,7 +97,7 @@ export function SeatSettings({robot,league,portrait,lan,sound,onSound,fullscreen
   const pre=status!==undefined;
   return <div className="seat-settings">
         <header><Settings/>设置面板
-          {options?.mainMenu&&<button onClick={options.mainMenu}>{tr('回到主页','回到主頁','Home','ホーム')}</button>}
+          {options?.mainMenu&&<button onClick={options.mainMenu}>{tr('返回首页','返回首頁','Home','ホーム')}</button>}
           {touch&&<button data-sound="none" onClick={onSound} aria-pressed={sound}>{sound?'关闭声音':'开启声音'}</button>}
           <button onClick={close}>{!touch&&'P / Esc　'}{pre?'收起':'关闭'}</button></header>
         <div className="seat-columns">
@@ -104,7 +105,7 @@ export function SeatSettings({robot,league,portrait,lan,sound,onSound,fullscreen
             <h3><Monitor/>驾驶席</h3>
             <div className="seat-identity"><TeamCrest team={robot.team} size={47}/>{PLAYER_TEAM_NAMES[robot.team]}　{String(robot.slot).padStart(2,'0')}</div>
             <div className="seat-machine">{portrait?<img src={portrait} alt={roleName(robot)}/>:roleName(robot)}</div>
-            <div className="seat-state">{lan?'联机驾驶':'单人驾驶'}　·　{pre?robot.design_name:paused?'已暂停':lan?'比赛进行中':'驾驶中'}</div>
+            <div className="seat-state">{lan?'联机驾驶':'单人驾驶'}　·　{pre?robotTeam(robot):paused?'已暂停':lan?'比赛进行中':'驾驶中'}</div>
             {touch&&!pre&&!masked&&<div className="seat-telemetry">
               <span>HP {Math.max(0,Math.ceil(robot.hp))} / {robot.max_hp}</span><span>弹量 {robot.ammo}</span>
               <span>热量 {Math.round(robot.heat)} / {robot.max_heat}</span><span>速度 {Math.hypot(robot.vx,robot.vy).toFixed(1)} m/s</span>

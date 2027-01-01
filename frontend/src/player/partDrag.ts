@@ -1,6 +1,7 @@
 import {MathUtils,Mesh,Raycaster,Vector2,type Camera,type Object3D,type Vector3} from 'three';
 import {dualAxes,heavyAxes,travel,type Clip} from './showMotion';
 import type {Stage} from './hangarView';
+import {sectionOf} from './galleryArm';
 
 export type Handle={x?:Clip;y?:Clip;down?:boolean};
 
@@ -35,7 +36,7 @@ export function partHandles(root:Object3D,clips:Clip[]){
   }
   for(const i of [0,1,2,3]){
     bind(['Wheel_'+i,'HCWheel'+i],'底盘行驶');
-    bind(['SteerModule_'+i],'舵轮转向');
+    bind(['SteerModule_'+i,'ProvincialSteer'+i],'舵轮转向');
     bind(['Rotor_'+i],'旋翼对转');
     bind(['DroneBay_'+i,'LiftStage_'+i,'LiftDrive_'+i],'','平台升降',true);
   }
@@ -110,7 +111,10 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
   let dragged=false;
   const pick=(e:MouseEvent)=>{
     const rect=canvas.getBoundingClientRect();
-    return stage.pick?.(camera,2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height);
+    const hit=stage.pick?.(camera,2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height);
+    const arm=stage.pose.clock.gallery?.arm,clip=hit?.handle?.x??hit?.handle?.y;
+    if(hit&&arm&&clip&&sectionOf(clip.label)!==arm.section)hit.handle=undefined;
+    return hit;
   };
   function hover(handle?:Handle){
     if(stage.hover===handle)return;
@@ -120,6 +124,7 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
   }
   function down(e:PointerEvent){
     const mouse=e.pointerType==='mouse',right=mouse&&e.button===2;
+    if(mouse&&gallery)return;
     if(!e.isPrimary||(!right&&e.button!==0)||drag)return;
     cancelAnimationFrame(frame);frame=0;
     // Decide once at press time. Right drag never picks a joint, even over a moving part.
@@ -134,7 +139,7 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
   }
   function move(e:PointerEvent){
     if(!drag){
-      if(e.pointerType==='mouse'&&!e.buttons&&stage.clips.length){
+      if(!gallery&&e.pointerType==='mouse'&&!e.buttons&&stage.clips.length){
         latest=e;
         if(!frame)frame=requestAnimationFrame(()=>{frame=0;hover(pick(latest)?.handle);});
       }
@@ -169,18 +174,34 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
     }
     stage.pulse++;stage.invalidate();stage.inspect();
   }
-  function detail(e:MouseEvent){
-    if(e.button!==0||dragged)return;
-    const hit=pick(e);
-    if(!hit)return;
-    stage.detail={node:hit.object,point:hit.object.worldToLocal(hit.point.clone())};
-    stage.magnify(3);
+  // Pointer events only report the first button down and the last button up.
+  // Mouse events give each edge of a chord independently.
+  let middle:{x:number;y:number}|undefined;
+  function press(e:MouseEvent){
+    if(e.button>2)return;
+    e.preventDefault();
+    if(e.button===1){
+      middle={x:e.clientX,y:e.clientY};canvas.style.cursor='grabbing';
+    }else stage.control('mouse'+e.button,e.button===0?'发射':'自瞄');
+  }
+  function rotate(e:MouseEvent){
+    if(!(e.buttons&1))stage.control('mouse0');
+    if(!(e.buttons&2))stage.control('mouse2');
+    if(!middle)return;
+    if(!(e.buttons&4)){middle=undefined;canvas.style.cursor='';return;}
+    orbit(e.clientX-middle.x,e.clientY-middle.y);
+    middle.x=e.clientX;middle.y=e.clientY;
+  }
+  function release(e:MouseEvent){
+    if(e.button===1){middle=undefined;canvas.style.cursor='';}
+    else if(e.button===0||e.button===2)stage.control('mouse'+e.button);
   }
   function leave(){
     cancelAnimationFrame(frame);frame=0;
     if(!drag)hover();
   }
   function cancel(){
+    if(middle){middle=undefined;canvas.style.cursor='';}
     if(drag&&canvas.hasPointerCapture(drag.id))canvas.releasePointerCapture(drag.id);
     if(drag?.move===orbit)canvas.style.cursor='';
     drag=undefined;leave();
@@ -194,7 +215,11 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
   canvas.addEventListener('pointercancel',up);
   canvas.addEventListener('lostpointercapture',up);
   window.addEventListener('blur',cancel);
-  if(gallery)canvas.addEventListener('dblclick',detail);
+  if(gallery){
+    canvas.addEventListener('mousedown',press);
+    window.addEventListener('mousemove',rotate);
+    window.addEventListener('mouseup',release);
+  }
   return ()=>{
     canvas.removeEventListener('contextmenu',contextMenu);
     canvas.removeEventListener('pointerdown',down);
@@ -204,7 +229,9 @@ export function bindStagePointer(canvas:HTMLCanvasElement,camera:Camera,stage:St
     canvas.removeEventListener('pointercancel',up);
     canvas.removeEventListener('lostpointercapture',up);
     window.removeEventListener('blur',cancel);
-    canvas.removeEventListener('dblclick',detail);
+    canvas.removeEventListener('mousedown',press);
+    window.removeEventListener('mousemove',rotate);
+    window.removeEventListener('mouseup',release);
     cancel();
   };
 }

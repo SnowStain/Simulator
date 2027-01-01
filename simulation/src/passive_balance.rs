@@ -2,15 +2,10 @@
 //! the angle of the leg to the chassis. Rapier integrates the trunk.
 use super::*;
 
-pub(super) fn applies(r: &Robot) -> bool {
-    !r.alive && matches!(r.model_slot, Some(305 | 2735))
-}
-
 struct Linkage {
     pivot: Point<f64>,
     axle_y: [f64; 2],
     radius: f64,
-    extra: f64,
     swing: f64,
     span: f64,
 }
@@ -25,17 +20,14 @@ impl Linkage {
             let radius = n(d, "wheel_radius_m");
             let dx = pivot.x - a[4];
             let dz = pivot.z - radius;
-            Self { pivot, axle_y: [-a[6], a[6]], radius, extra: 0., swing: dx.atan2(dz), span: dx.hypot(dz) }
+            Self { pivot, axle_y: [-a[6], a[6]], radius, swing: dx.atan2(dz), span: dx.hypot(dz) }
         } else {
-            // balance.glb uses a 60 mm tyre. poseLegs adds the radius
-            // difference to the simulated 305 stroke along the rotating leg.
-            let radius = 0.060;
+            let radius = n(d, "wheel_radius_m");
             Self {
                 pivot: point![0., 0., n(d, "hip_height_m")],
                 // Wheel_1 and Wheel_0 are not symmetric on the CAD chassis.
                 axle_y: [-0.22355, 0.22235],
                 radius,
-                extra: n(d, "wheel_radius_m") - radius,
                 swing: 0.,
                 span: n(d, "leg_nominal_m"),
             }
@@ -45,7 +37,7 @@ impl Linkage {
         body.position() * point![self.pivot.x, self.axle_y[k], self.pivot.z]
     }
     fn arm(&self, angle: f64, length: f64) -> Vector<f64> {
-        vector![-angle.sin(), 0., -angle.cos()] * (length + self.extra)
+        vector![-angle.sin(), 0., -angle.cos()] * length
     }
 }
 
@@ -102,7 +94,7 @@ pub(super) fn support(body: &mut RigidBody, court: &Court, r: &mut Robot, d: &Va
     r.wheel_loads_n = [0.; 4];
     for k in 0..2 {
         let hip = link.hip(body, k);
-        let hub = hip - axis * (r.legs[k] + link.extra);
+        let hub = hip - axis * r.legs[k];
         if axis.z <= 0. || hub.z - link.radius > height_at(court, hub.x, hub.y) + 1e-6 {
             continue;
         }
@@ -110,7 +102,14 @@ pub(super) fn support(body: &mut RigidBody, court: &Court, r: &mut Robot, d: &Va
         let speed = body.velocity_at_point(&hip).z * axis.z;
         let load = ratio * axis.z * (n(d, "leg_stiffness_npm") * compression
             - n(d, "leg_damping_nspm") * speed).max(0.);
+        let v = body.velocity_at_point(&hip);
+        let planar = vector![v.x,v.y,0.];
+        // Resist back-driving at the rolling patch. Limit drag to avoid
+        // changing velocity sign during a single physics step.
+        let drag = (load*n(d,"coast_friction")).min(0.5*r.mass_kg*planar.norm()/PHYSICS_DT);
+        let patch = hub - Vector::z()*link.radius;
         body.add_force_at_point(Vector::z() * load, hip, true);
+        body.add_force_at_point(-planar.try_normalize(1e-8).unwrap_or_default()*drag, patch, true);
         r.wheel_loads_n[k] = load;
     }
     r.grounded = r.wheel_loads_n.iter().any(|&load| load > 0.);
@@ -130,10 +129,10 @@ pub(super) fn settle(body: &RigidBody, court: &Court, r: &mut Robot, d: &Value) 
     // speed. A motor speed cap alone would fold the crank through the floor.
     let travel = n(d, "leg_speed_mps") * PHYSICS_DT;
     let drop_speed = (-body.linvel().z).max(0.);
-    let radius = r.legs[0].max(r.legs[1]) + link.extra;
+    let radius = r.legs[0].max(r.legs[1]);
     let limit = (n(d, "hip_speed_rad_s") + drop_speed / radius) * PHYSICS_DT;
     let stop = n(d, "leg_min_m") - 0.01;
-    let free = r.legs.map(|l| if r.alive {
+    let free = r.legs.map(|l| if r.powered {
         (l - travel).max(stop)
     } else {
         (l + 3. * travel).min(n(d, "leg_max_m"))
@@ -149,7 +148,7 @@ pub(super) fn settle(body: &RigidBody, court: &Court, r: &mut Robot, d: &Value) 
                 let hub = hip + body.rotation() * link.arm(swing, lengths[k]);
                 (hip.z - height_at(court, hub.x, hub.y)) / plane - link.radius
             });
-            let contact = |drop: f64, l: f64| vertical + (drop / (l + link.extra)).clamp(-1., 1.).acos();
+            let contact = |drop: f64, l: f64| vertical + (drop / l).clamp(-1., 1.).acos();
             let target = contact(clear[0], free[0]).max(contact(clear[1], free[1]));
             // If an impact exhausts compression, the floor back-drives the
             // hinge faster than the free swing rate at the mechanical stop.
@@ -158,7 +157,7 @@ pub(super) fn settle(body: &RigidBody, court: &Court, r: &mut Robot, d: &Value) 
             // behind the hip must not command another full turn each tick.
             let nearest = |a:f64| old + (a-old).sin().atan2((a-old).cos());
             swing = approach(old, nearest(target), limit);
-            if clearance < stop + link.extra && r.upright > 0.8 {
+            if clearance < stop && r.upright > 0.8 {
                 swing = swing.max(nearest(contact(clearance, stop)));
             }
             let down = (swing - vertical).cos();
@@ -166,8 +165,8 @@ pub(super) fn settle(body: &RigidBody, court: &Court, r: &mut Robot, d: &Value) 
                 // At full extension cos(acos(x)) may put the hub a few
                 // ulps below the floor. Keep the exact unloaded length
                 // unless there is measurable compression along the leg.
-                lengths[k] = if down > 1e-6 && clear[k] < (free[k] + link.extra) * down - 1e-12 {
-                    (clear[k] / down - link.extra).clamp(stop, free[k])
+                lengths[k] = if down > 1e-6 && clear[k] < free[k] * down - 1e-12 {
+                    (clear[k] / down).clamp(stop, free[k])
                 } else { free[k] };
             }
         }

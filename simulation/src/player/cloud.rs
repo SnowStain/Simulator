@@ -406,6 +406,7 @@ impl Gateway {
                     | "/api/lan/join"
                     | "/api/lan/leave"
                     | "/api/lan/ready"
+                    | "/api/lan/armor"
                     | "/api/lan/start"
                     | "/api/lan/desk"
                     | "/api/lan/ruling"
@@ -700,7 +701,14 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
         r.cloud.desks.get_mut(id).unwrap().sequence = seq;
         return Ok(result);
     }
-    let joined = if desk {
+    if free { r.matrix_armor = false; }
+    let joined = if path == "lan/armor" {
+        if !owner || free || q["room_number"] != r.cloud.number {
+            return Err("仅当前房主可以选择装甲板".into());
+        }
+        r.choose_armor(q)?;
+        None
+    } else if desk {
         match role {
             "leave" => r.cloud.leave(id),
             "start" if owner => {

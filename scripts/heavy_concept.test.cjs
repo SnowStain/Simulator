@@ -214,6 +214,16 @@ test('heavy four-bar stays closed through a riser and its front rail follows the
   }
 });
 
+test('H01 display export keeps all four tyres on the ground at rest',async()=>{
+  const rig=await makeRig();
+  rig.root.updateMatrixWorld(true);
+  assert.equal(rig.wheels.length,4);
+  for(const wheel of rig.wheels){
+    const y=new T.Box3().setFromObject(wheel,true).min.y;
+    assert.ok(Math.abs(y)<1e-6, wheel.name+' contact height '+y);
+  }
+});
+
 test('HeavyConcept preview keeps one unit through grasp, bay, extraction and insertion',async()=>{
   const rig=await makeRig(),core=demoCore();
   assert.ok(new T.Box3().setFromObject(rig.root.getObjectByName('Chassis')).min.y>-.002);
@@ -739,6 +749,10 @@ test('H01 magazine, disk, chain and chamber draw from the same remaining stock',
   const {hopperRounds,H01_HOPPER:h,H01_ROUND_RADIUS:r}=modules['./heavyFeed'];
   assert.equal(2*r,.042);
   assert.ok(beads.isInstancedMesh&&beads.geometry.index.count/3<=288);
+  // The empty feed must already expose the same shader inputs as a full one.
+  const colors=beads.instanceColor;
+  assert.equal(beads.count,0);
+  assert.equal(colors?.count,beads.instanceMatrix.count);
   assert.equal(beads.geometry,round.children[0].geometry);
   assert.equal(beads.material,round.children[0].material);
   assert.ok(beads.material.transparent&&beads.material.opacity>0&&beads.material.opacity<1);
@@ -747,6 +761,7 @@ test('H01 magazine, disk, chain and chamber draw from the same remaining stock',
   for(const launcher of ['locked','installed'])for(const ammo of [0,1,2,10,30,50,100,0]){
     for(const age of [.01,.1,.15,1]){
       pose(rig,{launcher,ammo,last_shot_time:1},{},1+age);
+      assert.equal(beads.instanceColor,colors);
       const displayed=beads.count+Number(round.visible);
       if(ammo<=30)assert.equal(displayed,ammo);
       else assert.ok(displayed<=ammo&&displayed>=hopperRounds.length+6);
@@ -864,4 +879,20 @@ test('H01 seats the connector before lock travel, detector sweep and three-wheel
   wheels.forEach((w,i)=>assert.ok(w.quaternion.angleTo(rest[i])>.01));
   pose(rig,{launcher:'locked'}, {},9);
   wheels.forEach((w,i)=>assert.ok(w.quaternion.angleTo(rest[i])<1e-6));
+});
+test('H01 rear DM8009P housings share the fixed chassis mesh around both crank axes',async()=>{
+  const asset=await load(HEAVY_CONCEPT),frame=asset.getObjectByName('Chassis');
+  for(const side of [0,1]){
+    const {x,y}=asset.getObjectByName('HCDrive'+side).position;
+    const sectors=new Set();
+    for(const mesh of frame.children.filter(n=>n.isMesh)){
+      const p=mesh.geometry.attributes.position;
+      for(let i=0;i<p.count;i++){
+        const z=p.getZ(i)*(side?1:-1),dx=p.getX(i)-x,dy=p.getY(i)-y;
+        if(z>.113&&z<.149&&Math.abs(Math.hypot(dx,dy)-.049)<.001)
+          sectors.add(Math.floor((Math.atan2(dy,dx)+Math.PI)*8/Math.PI)%16);
+      }
+    }
+    assert.equal(sectors.size,16);
+  }
 });

@@ -49,6 +49,7 @@ function droneStatus(drone:Drone,now:number,model?:number){
   const phase=drone.flight_phase&&phases[drone.flight_phase];
   const left=Math.ceil((drone.phase_until??0)-now);
   if(phase&&left>0)return `${phase} ${left}s`;
+  if(drone.flight_phase==='descend')return '落位中';
   if(drone.state==='flying'&&drone.land_at&&drone.land_at>now)return `在空 ${Math.ceil(drone.land_at-now)}s`;
   return states[drone.state];
 }
@@ -311,7 +312,7 @@ export function CommanderStation({gimbal,mouseScale,frame,hangar,matchId,events,
       }
       if(e.repeat)return;
       const play=(cue:'open'|'back'|'select'|'confirm')=>{if(e.isTrusted)feedback?.ui(cue);};
-      if(e.code==='Escape'||e.code==='KeyP'){
+      if(e.code==='KeyP'||(e.code==='Escape'&&(panel||paused))){
         e.preventDefault();e.stopPropagation();
         play(paused||panel&&e.code==='Escape'?'back':'open');
         if(panel&&e.code==='Escape')close();else onPause();

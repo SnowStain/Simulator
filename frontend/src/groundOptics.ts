@@ -1,3 +1,4 @@
+import {MeshBVH} from 'three-mesh-bvh';
 import {heavyCamera} from './heavyCamera';
 import * as T from 'three';
 import type {Robot} from './types';
@@ -78,7 +79,7 @@ export function bindGroundOptics(asset:T.Object3D){
       tilt.rotation.z=elevation;
     }
   }
-  function sample(r:Robot,yaw:number,elevation:number){
+  function sample(r:Pick<Robot,'role'|'launcher'|'unit_pickup'|'muzzle_height_m'|'muzzle_reach_m'>,yaw:number,elevation:number){
     let node=mount;
     position.copy(offset);
     const working=r.role==='engineer'||r.role==='heavy'&&r.launcher!=='installed'&&r.launcher!=='fitted';
@@ -148,50 +149,158 @@ export type GroundPose=ReturnType<ReturnType<typeof bindGroundOptics>['sample']>
 
 // Test the actual posed meshes of intervening robots, including wrecks.
 // The HUD rings and shield effects are siblings of the rig, not occluders.
+// Keep draw indices and geometry groups untouched. Rigid links share local
+// acceleration data, even as the chassis, turret and suspension move.
+const sightTrees=new WeakMap<T.BufferGeometry,MeshBVH>();
+function sightTree(g:T.BufferGeometry){
+  let tree=sightTrees.get(g);
+  if(!tree){
+    const proxy=new T.BufferGeometry().setAttribute('position',g.attributes.position);
+    if(g.index)proxy.setIndex(g.index.clone());
+    proxy.setDrawRange(g.drawRange.start,g.drawRange.count);
+    tree=new MeshBVH(proxy,{maxLeafTris:12});
+    sightTrees.set(g,tree);
+  }
+  return tree;
+}
+
+// Build one link per idle slice while the line-up is loading. Never depend
+// on warm-up for correctness. A newly visible link is still checked immediately.
+export function warmSight(rigs:Map<string,T.Object3D>,observer:string){
+  if(typeof requestIdleCallback!=='function'||!observer)return;
+  const pending=new Set<T.BufferGeometry>();
+  for(const rig of rigs.values())rig.traverseVisible(part=>{
+    if(!(part instanceof T.Mesh)||part instanceof T.SkinnedMesh||part instanceof T.InstancedMesh||Array.isArray(part.material))return;
+    const g=part.geometry as T.BufferGeometry;
+    if(g.attributes.position.count>=300&&!sightTrees.has(g))pending.add(g);
+  });
+  const queue=[...pending].sort((a,b)=>a.attributes.position.count-b.attributes.position.count);
+  const advance=(deadline:IdleDeadline)=>{
+    if(deadline.timeRemaining()>3&&queue.length)sightTree(queue.pop()!);
+    if(queue.length)token=requestIdleCallback(advance);
+  };
+  let token=requestIdleCallback(advance);
+  return ()=>cancelIdleCallback(token);
+}
+
 export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
   const ray=new T.Raycaster(),hits:T.Intersection[]=[];
   const end=new T.Vector3(),label=new T.Vector3();
+  const local=new T.Ray(),inv=new T.Matrix4(),sphere=new T.Sphere();
+  let obstruction=false;
   const test=(part:T.Object3D)=>{
-    if(!hits.length&&part instanceof T.Mesh)part.raycast(ray,hits);
+    if(obstruction||!(part instanceof T.Mesh))return;
+    const g=part.geometry as T.BufferGeometry;
+    if(part instanceof T.InstancedMesh||part instanceof T.SkinnedMesh||Array.isArray(part.material)||g.attributes.position.count<300){
+      part.raycast(ray,hits);obstruction=hits.length>0;return;
+    }
+    if(!g.boundingSphere)g.computeBoundingSphere();
+    sphere.copy(g.boundingSphere!).applyMatrix4(part.matrixWorld);
+    if(!ray.ray.intersectsSphere(sphere)||ray.ray.origin.distanceTo(sphere.center)>ray.far+sphere.radius)return;
+    inv.copy(part.matrixWorld).invert();
+    local.copy(ray.ray).applyMatrix4(inv);
+    if(!g.boundingBox)g.computeBoundingBox();
+    if(!local.intersectsBox(g.boundingBox!))return;
+    const tree=sightTree(g);
+    const hit=tree.raycastFirst(local,part.material.side);
+    obstruction=!!hit&&hit.point.applyMatrix4(part.matrixWorld).distanceTo(ray.ray.origin)<ray.far;
   };
-  return (lens:GroundPose,dx:number,dz:number):NonNullable<VisionPose['blocked']>=>(point,target,visible)=>{
-    ray.ray.origin.copy(lens.vision);
-    end.set(point[0]-dx,point[2],point[1]-dz);
-    const panel=target===undefined?undefined:rigs.get(target);
-    let labelled=false;
-    if(panel){
-      if(!panel.visible)return true;
-      // Match the closest number within one plate width of the physics datum.
-      // Test the rendered surface before sending the physics face to the solver.
-      let nearest=.135;
-      panel.traverseVisible(node=>{
-        if(node instanceof T.Mesh||!node.name.startsWith('ArmorNumber'))return;
-        label.setFromMatrixPosition(node.matrixWorld);
-        const gap=label.distanceTo(end);
-        if(gap<nearest){
-          nearest=gap;
-          labelled=true;
-          ray.ray.direction.copy(label);
+  return (lens:GroundPose,dx:number,dz:number):NonNullable<VisionPose['blocked']>=>{
+    let last:[number,number,number]|undefined,previous:string|undefined,hasLabel=false;
+    const nearby:{part:T.Mesh;targetMesh:boolean;self:boolean}[]=[];
+    const line=new T.Line3(),closest=new T.Vector3(),bounds=new T.Box3(),axis=new T.Ray();
+    const shift=new T.Vector3();
+    return (point,target,visible,center)=>{
+      ray.ray.origin.copy(lens.vision);
+      end.set(point[0]-dx,point[2],point[1]-dz);
+      const panel=target===undefined?undefined:rigs.get(target);
+      let labelled=false;
+      const reuse=center&&last===center&&previous===target;
+      if(reuse){
+        labelled=hasLabel;
+        if(labelled)end.add(shift);
+      }else if(panel){
+        if(center)end.set(center[0]-dx,center[2],center[1]-dz);
+        if(!panel.visible)return true;
+        // Match the closest number within one plate width of the physics datum.
+        // Test the rendered surface before sending the physics face to the solver.
+        let nearest=.135;
+        panel.traverseVisible(node=>{
+          if(node instanceof T.Mesh||!node.name.startsWith('ArmorNumber'))return;
+          label.setFromMatrixPosition(node.matrixWorld);
+          const gap=label.distanceTo(end);
+          if(gap<nearest){
+            nearest=gap;
+            labelled=true;
+            ray.ray.direction.copy(label);
+          }
+        });
+        if(labelled){
+          if(center){
+            shift.subVectors(ray.ray.direction,end);last=center;previous=target;
+            end.set(point[0]-dx,point[2],point[1]-dz).add(shift);
+          }else end.copy(ray.ray.direction);
         }
-      });
-      if(labelled){
-        end.copy(ray.ray.direction);
-        if(visible&&!visible([end.x+dx,end.z+dz,end.y]))return true;
       }
-    }
-    const d=ray.ray.direction.copy(end).sub(lens.vision);
-    const distance=d.length();
-    d.normalize();
-    hits.length=0;
-    for(const [id,rig] of rigs){
-      if(id===observer)continue;
-      // Unlabelled panels are baked into the hull. Allow half a plate
-      // height around their datum only for the target mesh.
-      ray.far=distance-(id===target?(labelled?1e-6:.125/2):0);
-      rig.traverseVisible(test);
-      if(hits.length)return true;
-    }
-    return false;
+
+      if(center&&!labelled)end.set(point[0]-dx,point[2],point[1]-dz);
+      if(center&&!reuse){
+        last=center;previous=target;hasLabel=labelled;
+        nearby.length=0;
+        line.start.copy(lens.vision);
+        line.end.set(center[0]-dx,center[2],center[1]-dz);
+        if(labelled)line.end.add(shift);
+        const radius=panel ? .1 : .3,length=line.distance();
+        axis.origin.copy(line.start);
+        axis.direction.subVectors(line.end,line.start).normalize();
+        // Cull against the whole plate once per observation, never across frames.
+        for(const [id,rig] of rigs)rig.traverseVisible(part=>{
+          if(!(part instanceof T.Mesh))return;
+          if(!(part instanceof T.InstancedMesh||part instanceof T.SkinnedMesh)){
+            const g=part.geometry;
+            if(!g.boundingSphere)g.computeBoundingSphere();
+            sphere.copy(g.boundingSphere).applyMatrix4(part.matrixWorld);
+            line.closestPointToPoint(sphere.center,true,closest);
+            if(closest.distanceTo(sphere.center)>sphere.radius+radius)return;
+            // Bound the cone radius at the far side of the link. Near the
+            // lens it is millimetres wide even for a distant wide plate.
+            const far=sphere.center.distanceTo(line.start)+sphere.radius;
+            const padding=length>radius?radius*Math.min(1,far/(length-radius)):radius;
+            if(!g.boundingBox)g.computeBoundingBox();
+            bounds.copy(g.boundingBox).applyMatrix4(part.matrixWorld).expandByScalar(padding);
+            if(!axis.intersectsBox(bounds))return;
+          }
+          nearby.push({part,targetMesh:id===target,self:id===observer});
+        });
+      }
+      if(labelled&&visible&&!visible([end.x+dx,end.z+dz,end.y]))return true;
+      const d=ray.ray.direction.copy(end).sub(lens.vision);
+      const distance=d.length();
+      d.normalize();
+      hits.length=0;obstruction=false;
+      if(center){
+        // Clear only the camera cover. The 2771 glass is 1 mm ahead of
+        // the pupil. A barrel or arm farther along the ray still masks it.
+        const glass=.001001/Math.max(.5,lens.visionForward?.dot(d)??1);
+        for(const {part,targetMesh,self} of nearby){
+          ray.ray.origin.copy(lens.vision);
+          if(self)ray.ray.origin.addScaledVector(d,glass);
+          ray.far=distance-(self?glass:0)-(targetMesh?(labelled?1e-6:.125/2):0);
+          test(part);
+          if(obstruction)return true;
+        }
+        return false;
+      }
+      for(const [id,rig] of rigs){
+        if(id===observer)continue;
+        // Unlabelled panels are baked into the hull. Allow half a plate
+        // height around their datum only for the target mesh.
+        ray.far=distance-(id===target?(labelled?1e-6:.125/2):0);
+        rig.traverseVisible(test);
+        if(obstruction)return true;
+      }
+      return false;
+    };
   };
 }
 const scopeDir=new T.Vector3(),scopeTurn=new T.Quaternion();

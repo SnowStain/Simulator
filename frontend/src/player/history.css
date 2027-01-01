@@ -4,7 +4,7 @@
 .soul-transport input{flex:1;min-width:90px;accent-color:var(--gold)}
 .soul-transport time{font:14px Consolas,monospace}
 .soul-transport a{display:flex;gap:6px;align-items:center;color:var(--gold)}
-.soul-transport select{padding:8px}
+.soul-transport select{max-width:min(18em,92vw);white-space:nowrap;text-overflow:ellipsis;padding:8px}
 .archive-page.soul-archive{position:relative;isolation:isolate;min-height:100dvh;overflow:hidden;--cx:81%;--cy:5%;padding:0 var(--menu-gutter) 4vh}
 .soul-archive>.soul-globe{width:min(75vw,850px);pointer-events:none;opacity:.26;z-index:-1}
 .soul-archive .archive-heading{gap:12px}

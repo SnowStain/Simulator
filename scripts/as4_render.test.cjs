@@ -3,6 +3,28 @@ const assert=require('node:assert/strict');
 const T=require('three');
 const {gameDeck}=require('../frontend/src/as4Rig.mjs');
 
+test('AS4 shares repeated hardware within one rig and releases it independently',()=>{
+  const red=gameDeck('red'),blue=gameDeck('blue',true);
+  function inspect(deck){
+    const shapes=new Set(),coils=[];
+    deck.model.traverse(o=>{
+      if(!o.isMesh)return;
+      shapes.add(o.geometry);
+      if(o.geometry.parameters?.tubularSegments===648)coils.push(o);
+    });
+    assert.equal(coils.length,16);
+    assert.equal(new Set(coils.map(o=>o.geometry)).size,1);
+    return {shapes,coils};
+  }
+  try{
+    const a=inspect(red),b=inspect(blue);
+    assert.ok(a.shapes.size<300);
+    for(const g of a.shapes)assert.ok(!b.shapes.has(g));
+    red.pose(3,red.pads.map((_,i)=>[i===0?0:.094,1,0,0]));
+    assert.notEqual(a.coils[0].scale.y,a.coils.at(-1).scale.y);
+  }finally{red.dispose();blue.dispose();}
+});
+
 test('AS4 reduces distant fitting triangles and restores the original mesh on approach and zoom',()=>{
   for(const multi of [false,true]){
     const deck=gameDeck('blue',multi),camera=new T.PerspectiveCamera(42,16/9,.05,90);

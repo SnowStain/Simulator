@@ -165,6 +165,29 @@ async function check(browser,mobile){
   const live=game.locator('.guide-live');
   await live.locator('.guide-content').waitFor();
   await cockpit(game,mobile,mobile);
+  if(!mobile){
+    await page.keyboard.press('p');
+    const full=game.locator('.seat-settings button.seat-row').filter({hasText:'全屏'});
+    await full.click();
+    await game.waitForFunction(()=>document.fullscreenElement?.matches('.pilot-guide .guide-screen'),null,{timeout:5000});
+    // The modal still accepts clicks when a fullscreen backdrop hides the entire game.
+    const shot=await page.screenshot();
+    const contrast=await game.evaluate(async data=>{
+      const image=new Image();
+      image.src='data:image/png;base64,'+data;
+      await image.decode();
+      const ctx=new OffscreenCanvas(96,54).getContext('2d');
+      ctx.drawImage(image,0,0,96,54);
+      const green=ctx.getImageData(0,0,96,54).data.filter((_,i)=>i%4===1);
+      return Math.max(...green)-Math.min(...green);
+    },shot.toString('base64'));
+    assert.ok(contrast>40,'Fullscreen tutorial rendered a blank frame');
+    await snap('fullscreen');
+    await full.click();
+    await game.waitForFunction(()=>!document.fullscreenElement,null,{timeout:5000});
+    await page.keyboard.press('p');
+    await live.locator('.guide-content').waitFor();
+  }
   const at=async (scene,arrived)=>game.locator('.guide-live[data-scene="'+scene+'"]'+
     (arrived==null?'':'[data-arrived="'+arrived+'"]')).waitFor({state:'attached',timeout:18000});
   const pos=()=>infantryPose(game);

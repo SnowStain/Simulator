@@ -3,12 +3,12 @@ import {MeshBVH} from 'three-mesh-bvh';
 
 // Stratify a cosine-weighted hemisphere. Decorrelate neighbouring samples
 // with a deterministic rotation to avoid stair-stepping along long joints.
-const count=72,reach=.36;
+const count=72;
 const disk=Array.from({length:count},(_,i)=>{
   const r=Math.sqrt((i+.5)/count),a=i*Math.PI*(3-Math.sqrt(5));
   return new T.Vector3(r*Math.cos(a),r*Math.sin(a),Math.sqrt(1-r*r));
 });
-self.onmessage=({data:{position,index,samples}})=>{
+self.onmessage=({data:{position,index,samples,reach=.36}})=>{
   const geo=new T.BufferGeometry();
   geo.setAttribute('position',new T.BufferAttribute(position,3));
   geo.setIndex(new T.BufferAttribute(index,1));

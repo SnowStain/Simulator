@@ -76,6 +76,14 @@ const BotGlyph=memo(function BotGlyph({selected,stroke,slot}:{selected:boolean;s
     <text y="3.6" textAnchor="middle">{slot}</text></>;
 });
 
+const Contact=memo(function Contact({x,y,team,selected,slot,stroke}:{
+  x:number;y:number;team:TeamId;selected:boolean;slot:number;stroke?:string;
+}){
+  return <g transform={`translate(${x},${y})`} className={`mm-bot ${team} ${selected?'sel':''}`}>
+    <BotGlyph selected={selected} slot={slot} stroke={stroke}/>
+  </g>;
+});
+
 export function MiniMap({frame,selected,team,ghosts,pin,layered=false}:{frame:Frame;selected:string;team?:TeamId;ghosts?:GhostBot[];pin?:string|null;layered?:boolean}){
   const a=frame.court,W=mapWidth(a),x=(v:number)=>v/a.width*W,y=(v:number)=>v/a.height*H;
   const radar=team&&ghosts?frame.radar?.[team]:undefined;
@@ -102,9 +110,8 @@ export function MiniMap({frame,selected,team,ghosts,pin,layered=false}:{frame:Fr
     {bots.map(r=>{
       if(!r.alive&&r.role!=='aerial')return null;
       const track=radar?.online?radar.tracks[r.id]:undefined;
-      return <g key={r.id} transform={`translate(${x(r.x)},${y(r.y)})`} className={`mm-bot ${r.team} ${r.id===selected?'sel':''}`}>
-        <BotGlyph selected={r.id===selected} slot={r.slot} stroke={track?.marked?(track.vulnerability?'#ffca57':'#90f6eb'):undefined}/>
-      </g>;
+      return <Contact key={r.id} x={x(r.x)} y={y(r.y)} team={r.team} selected={r.id===selected}
+        slot={r.slot} stroke={track?.marked?(track.vulnerability?'#ffca57':'#90f6eb'):undefined}/>;
     })}
     {point&&<circle className="mm-pin" cx={x(point[0])} cy={y(point[1])} r="14" stroke="#ffda82" strokeWidth="2.5" fill="none" strokeDasharray="16 6"/>}
   </svg>

@@ -33,6 +33,31 @@ export function sortMatchSurfaces(gl:THREE.WebGLRenderer,scene:THREE.Scene){
   });
 }
 
+// compileAsync links programs but leaves static texture uploads for the
+// first visible draw. Include parked rigs and the sides behind the opener.
+export function warmMatchTextures(gl:Pick<THREE.WebGLRenderer,'initTexture'>,scene:THREE.Scene){
+  const textures=new Set<THREE.Texture>();
+  function add(map:THREE.Texture|null){
+    if(map&&map.version>0&&map.image&&map.image.width>0&&!map.isRenderTargetTexture&&
+      !(map instanceof THREE.VideoTexture||map instanceof THREE.CanvasTexture||map instanceof THREE.DataTexture))
+      textures.add(map);
+  }
+  function read(m:THREE.Material){
+    if(m instanceof THREE.MeshStandardMaterial){
+      add(m.normalMap);add(m.emissiveMap);add(m.roughnessMap);add(m.metalnessMap);
+    }
+    if(m instanceof THREE.MeshStandardMaterial||m instanceof THREE.MeshBasicMaterial){
+      add(m.map);add(m.aoMap);add(m.lightMap);add(m.alphaMap);
+    }
+  }
+  scene.traverse(o=>{
+    if(!(o instanceof THREE.Mesh))return;
+    if(Array.isArray(o.material))o.material.forEach(read);
+    else read(o.material);
+  });
+  for(const texture of textures)gl.initTexture(texture);
+}
+
 // A CAD export frequently puts the entire transform on a parent joint.
 // An identity node can inherit that matrix directly. Its children still
 // update every frame, including pivots moved by an animation controller.
@@ -70,14 +95,31 @@ function bindIdentityNodes(root:THREE.Object3D){
 // contributes its supporting endpoint. This avoids transforming eight
 // corners and enclosing a long tilted link in a larger world-axis box.
 // Only the colour pass uses this result. Keep the shadow range independent.
-export function inHandsetView(lens:THREE.Frustum,box:THREE.Box3,matrix:THREE.Matrix4){
+function outsidePlane(plane:THREE.Plane,box:THREE.Box3,e:THREE.Matrix4['elements']){
+  const {normal:{x,y,z},constant}=plane,{min,max}=box;
+  const a=x*e[0]+y*e[1]+z*e[2],b=x*e[4]+y*e[5]+z*e[6],c=x*e[8]+y*e[9]+z*e[10];
+  const d=x*e[12]+y*e[13]+z*e[14]+constant;
+  return d+a*(a<0?min.x:max.x)+b*(b<0?min.y:max.y)+c*(c<0?min.z:max.z)<-1e-6;
+}
+export function inHandsetView(lens:THREE.Frustum,box:THREE.Box3,matrix:THREE.Matrix4,hint?:{plane:number}){
   const {min,max}=box,e=matrix.elements;
+  // A barrel or wheel behind the driver's eye often stays behind the
+  // same plane. Re-test it against today's lens, box and transform.
+  if(hint&&hint.plane>=0&&outsidePlane(lens.planes[hint.plane],box,e))return false;
+  // A plane cannot reject a box containing a point on its positive side.
+  // Use the centre as that witness, then keep the original support test
+  // for every plane facing away from it (including grazing links).
+  const u=(min.x+max.x)*.5,v=(min.y+max.y)*.5,w=(min.z+max.z)*.5;
+  const cx=e[0]*u+e[4]*v+e[8]*w+e[12],cy=e[1]*u+e[5]*v+e[9]*w+e[13],cz=e[2]*u+e[6]*v+e[10]*w+e[14];
   for(let i=0;i<6;i++){
     const {normal:{x,y,z},constant}=lens.planes[i];
-    const a=x*e[0]+y*e[1]+z*e[2],b=x*e[4]+y*e[5]+z*e[6],c=x*e[8]+y*e[9]+z*e[10];
-    const d=x*e[12]+y*e[13]+z*e[14]+constant;
-    if(d+a*(a<0?min.x:max.x)+b*(b<0?min.y:max.y)+c*(c<0?min.z:max.z)<-1e-6)return false;
+    if(x*cx+y*cy+z*cz+constant>=0)continue;
+    if(outsidePlane(lens.planes[i],box,e)){
+      if(hint)hint.plane=i;
+      return false;
+    }
   }
+  if(hint)hint.plane=-1;
   return true;
 }
 
@@ -366,6 +408,12 @@ function batchCapacity(maxVertexUniforms:number){
 }
 
 // WebGLUniforms passes typed arrays directly to uniformMatrix4fv/uniform4fv.
+// A clipped batch can have an empty colour range but a live depth prefix.
+// Never infer this from arbitrary meshes: an onBeforeRender may fill them.
+export function shadowOnlyBatch(o:THREE.Object3D){
+  return (o instanceof JointBatch||o instanceof MobileHardware)&&o.geometry.drawRange.count===0;
+}
+
 // Keep a single program and stable part IDs, but send no unused suffix. A
 // depth pass may still read a part outside the camera, so size by the last
 // referenced ID across both passes. Reuse views on repeated camera cuts.
@@ -452,7 +500,11 @@ function bakedHardware(m:THREE.MeshStandardMaterial,g:THREE.BufferGeometry){
     surface instanceof THREE.BufferAttribute&&surface.itemSize===2&&surface.count===g.attributes.position.count&&
     surface.usage===THREE.StaticDrawUsage&&m.customProgramCacheKey()==='colour-batch-surface';
 }
-export function batchMobileHardware(scene:THREE.Scene,lens:THREE.Frustum,variableDetail:ReadonlySet<string>,shadows=false,maxVertexUniforms=0){
+// R3F raycasts each clickable robot subtree. Leave source meshes there
+// on a picking-only layer. Neither the main camera nor its shadow pass
+// sees these meshes a second time, even when swapping spectator modes.
+const pickLayer=1;
+export function batchMobileHardware(scene:THREE.Scene,lens:THREE.Frustum,variableDetail:ReadonlySet<string>,shadows=false,maxVertexUniforms=0,raycaster?:THREE.Raycaster){
   const groups=new Map<string,Hardware[]>();
   scene.traverseVisible(o=>{
     if(!(o instanceof THREE.Mesh)||o instanceof THREE.InstancedMesh||o instanceof THREE.SkinnedMesh||
@@ -482,15 +534,23 @@ export function batchMobileHardware(scene:THREE.Scene,lens:THREE.Frustum,variabl
   });
   const batches:MobileHardware[]=[],capacity=batchCapacity(maxVertexUniforms);
   for(const meshes of groups.values())for(let i=0;i+2<meshes.length;i+=capacity){
-    const batch=new MobileHardware(meshes.slice(i,i+capacity),lens,shadows&&meshes[i].castShadow,capacity);
+    const batch=new MobileHardware(meshes.slice(i,i+capacity),lens,shadows&&meshes[i].castShadow,capacity,!!raycaster);
     batches.push(batch);scene.add(batch);
   }
   const restoreLeaves=bindIdentityNodes(scene);
-  return ()=>{restoreLeaves();for(const batch of batches)batch.restore();};
+  const enablePicking=raycaster&&!raycaster.layers.isEnabled(pickLayer)&&batches.length>0;
+  if(enablePicking)raycaster.layers.enable(pickLayer);
+  return ()=>{
+    if(enablePicking)raycaster.layers.disable(pickLayer);
+    restoreLeaves();
+    for(const batch of batches)batch.restore();
+  };
 }
 
 class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>{
   private indices=new BatchIndices();
+  private depthIndices?:BatchIndices;
+  private mainCount=0;
   private readonly transforms:DrawUniform;
   private readonly paint:DrawUniform;
   private readonly poses:Float32Array;
@@ -499,9 +559,9 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
   private mainStart=0;
   private lastLens=new THREE.Frustum();
   private readonly parts:{mesh:Hardware;offset:number;geometry:THREE.BufferGeometry;shown:boolean;clipped:boolean;world:THREE.Matrix4;
-    active:boolean;
+    active:boolean;plane:number;
     streams:WeakMap<THREE.BufferGeometry,Uint16Array|Uint32Array>}[];
-  constructor(meshes:Hardware[],private lens:THREE.Frustum,casts:boolean,capacity:number){
+  constructor(meshes:Hardware[],private lens:THREE.Frustum,casts:boolean,capacity:number,pickable:boolean){
     const first=meshes[0].material;
     super(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({side:first.side,toneMapped:first.toneMapped,fog:first.fog}));
     this.transforms=new DrawUniform(meshes.length,16);
@@ -517,8 +577,8 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
       vertices+=geometry.attributes.position.count;
       indices+=geometry.index?.count??geometry.attributes.position.count;
       // Leave visibility and transforms available to the lamp controllers.
-      mesh.layers.disableAll();
-      return {mesh,geometry,offset,shown:false,clipped:false,world:new THREE.Matrix4(),active:false,streams:new WeakMap()};
+      if(pickable)mesh.layers.set(pickLayer);else mesh.layers.disableAll();
+      return {mesh,geometry,offset,shown:false,clipped:false,world:new THREE.Matrix4(),active:false,plane:-1,streams:new WeakMap()};
     });
     const ids=new Uint8Array(vertices);
     for(const name of ['position','normal']){
@@ -553,6 +613,14 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
     }
     this.parts.forEach(({geometry,offset},i)=>ids.fill(i,offset,offset+geometry.attributes.position.count));
     this.geometry.setAttribute('aPart',new THREE.BufferAttribute(ids,1));
+    // Larger desktop batches mix fixed fixtures and moving hardware. Keep
+    // a stable depth prefix when the eye turns past individual fixtures.
+    // Small mobile batches retain the compact, overlapping ranges.
+    if(casts&&capacity>jointLimit){
+      this.depthIndices=new BatchIndices();
+      this.mainStart=indices;
+      indices*=2;
+    }
     this.geometry.setIndex(new THREE.BufferAttribute(vertices>65535?new Uint32Array(indices):new Uint16Array(indices),1)
       .setUsage(THREE.DynamicDrawUsage));
     this.geometry.setDrawRange(0,0);
@@ -569,7 +637,7 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
       };
       this.customDepthMaterial=depth;
       this.onBeforeShadow=()=>this.geometry.setDrawRange(0,this.shadowCount);
-      this.onAfterShadow=()=>this.geometry.setDrawRange(this.mainStart,this.shadowCount-this.mainStart);
+      this.onAfterShadow=()=>this.geometry.setDrawRange(this.mainStart,this.mainCount);
     }
     this.material.customProgramCacheKey=()=>'mobile-hardware-'+capacity+(baked?'-surface':'');
     this.material.onBeforeCompile=shader=>{
@@ -600,26 +668,34 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
     super.updateMatrixWorld(force);
     const stationary=sameLens(this.lens,this.lastLens);
     if(!stationary)this.lastLens.copy(this.lens);
-    let changed=false;
+    let changed=false,depthChanged=false;
+    // Siblings share every ancestor up to this batch. Never carry that
+    // result across an update: a turret can disappear between two draws.
+    let owner:THREE.Object3D|null|undefined,attached=false;
     for(let i=0;i<this.parts.length;i++){
       const part=this.parts[i],{mesh}=part,m=mesh.material,g=mesh.geometry;
-      let node:THREE.Object3D|null=mesh;
-      while(node&&node!==this.parent&&node.visible)node=node.parent;
-      const active=node===this.parent&&m.visible;
-      const reuse=active&&stationary&&part.active&&part.geometry===g&&part.world.equals(mesh.matrixWorld);
-      part.active=active&&stationary;
-      if(active&&!reuse){
-        if(!g.boundingBox)g.computeBoundingBox();
-        if(stationary)part.world.copy(mesh.matrixWorld);
+      if(owner!==mesh.parent){
+        let node=owner=mesh.parent;
+        while(node&&node!==this.parent&&node.visible)node=node.parent;
+        attached=node===this.parent;
       }
-      const inView=reuse?part.shown&&!part.clipped:active&&inHandsetView(this.lens,g.boundingBox!,mesh.matrixWorld);
+      const active=attached&&mesh.visible&&m.visible;
+      // On a moving camera the lens test must run anyway. An offscreen
+      // non-caster needs neither a matrix comparison nor a saved pose.
+      const reuse=active&&part.shown&&part.geometry===g&&part.world.equals(mesh.matrixWorld);
+      if(this.depthIndices&&(active!==part.active||part.geometry!==g))depthChanged=true;
+      part.active=active;
+      if(active&&!g.boundingBox)g.computeBoundingBox();
+      const inView=reuse&&stationary?part.shown&&!part.clipped:active&&inHandsetView(this.lens,g.boundingBox!,mesh.matrixWorld,part);
       const clipped=this.castShadow&&active&&!inView;
       const shown=inView||clipped;
+      if(shown&&!reuse){
+        part.world.copy(mesh.matrixWorld);
+        writePose(this.poses,i,mesh.matrixWorld);
+      }
       if(shown!==part.shown||clipped!==part.clipped||part.geometry!==g)changed=true;
       part.shown=shown;part.clipped=clipped;part.geometry=g;
-      if(!shown)continue;
-      if(!reuse)writePose(this.poses,i,mesh.matrixWorld);
-      if(clipped)continue;
+      if(!inView)continue;
       const j=i*8,k=m.emissiveIntensity;
       this.ink[j]=m.color.r;this.ink[j+1]=m.color.g;this.ink[j+2]=m.color.b;this.ink[j+3]=m.roughness;
       this.ink[j+4]=m.emissive.r*k;this.ink[j+5]=m.emissive.g*k;this.ink[j+6]=m.emissive.b*k;
@@ -627,13 +703,14 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
     }
     if(!changed)return;
     const index=this.geometry.index!;
-    let n=0,lastPose=-1,lastPaint=-1;
-    this.mainStart=0;
-    for(let pass=this.castShadow?0:1;pass<2;pass++)for(let i=0;i<this.parts.length;i++){
+    const depth=this.depthIndices;
+    if(!depth)this.mainStart=0;
+    let n=this.mainStart,shadow=0,lastPose=-1,lastPaint=-1;
+    for(let pass=this.castShadow&&!depth?0:1;pass<2;pass++)for(let i=0;i<this.parts.length;i++){
       const part=this.parts[i];
-      if(!part.shown||part.clipped!==(pass===0))continue;
+      if(!part.shown||(!depth&&part.clipped!==(pass===0)))continue;
       lastPose=Math.max(lastPose,i);
-      if(pass===1)lastPaint=i;
+      if(depth&&!depthChanged&&part.clipped)continue;
       const {geometry,offset,streams}=part;
       let stream=streams.get(geometry);
       if(!stream){
@@ -642,15 +719,26 @@ class MobileHardware extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardM
         for(let i=0;i<length;i++)stream[i]=offset+(a?a[i]:i);
         streams.set(geometry,stream);
       }
+      if(depth&&depthChanged){
+        depth.append(index,stream,shadow);
+        shadow+=stream.length;
+      }
+      if(depth&&part.clipped)continue;
+      if(pass===1)lastPaint=i;
       this.indices.append(index,stream,n);
       n+=stream.length;
       if(pass===0)this.mainStart=n;
     }
-    this.shadowCount=n;
+    if(!depth)this.shadowCount=n;
+    else if(depthChanged){
+      this.shadowCount=shadow;
+      depth.commit(index);
+    }
+    this.mainCount=n-this.mainStart;
     this.transforms.through(lastPose);
     this.paint.through(lastPaint);
-    this.visible=n>0;
-    this.geometry.setDrawRange(this.mainStart,n-this.mainStart);
+    this.visible=this.shadowCount>0;
+    this.geometry.setDrawRange(this.mainStart,this.mainCount);
     this.indices.commit(index);
   }
   override raycast(){}
@@ -674,7 +762,7 @@ class JointBatch extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMater
   private mainStart=0;
   private mainCount=Infinity;
   private parts:{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;offset:number;shown:boolean;clipped:boolean;pickable:boolean;
-    world:THREE.Matrix4;bounds:THREE.Sphere;
+    world:THREE.Matrix4;bounds:THREE.Sphere;plane:number;
     streams:WeakMap<THREE.BufferGeometry,Uint16Array|Uint32Array>}[];
 
   constructor(source:THREE.MeshStandardMaterial,meshes:THREE.Mesh[],private lens?:THREE.Frustum,capacity=jointLimit,
@@ -699,7 +787,7 @@ class JointBatch extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMater
       const pickable=keepVisible?.has(mesh)??false;
       if(pickable)mesh.layers.disableAll();
       else mesh.visible=false;
-      return {mesh,geometry,offset,pickable,shown:true,clipped:false,world:new THREE.Matrix4(),bounds:new THREE.Sphere(),streams:new WeakMap()};
+      return {mesh,geometry,offset,pickable,shown:true,clipped:false,plane:-1,world:new THREE.Matrix4(),bounds:new THREE.Sphere(),streams:new WeakMap()};
     });
     this.geometry.setAttribute('aJoint',new THREE.BufferAttribute(ids,1));
     this.geometry.boundingSphere=new THREE.Sphere();
@@ -758,11 +846,15 @@ class JointBatch extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMater
     if(full)sphere.makeEmpty();
     let refit=false;
     let changed=false;
+    let owner:THREE.Object3D|null|undefined,attached=false;
     for(let i=0;i<this.parts.length;i++){
       const part=this.parts[i],mesh=part.mesh;
-      let parent=mesh.parent;
-      while(parent&&parent!==this.parent&&parent.visible)parent=parent.parent;
-      const shown=parent===this.parent&&(!part.pickable||mesh.visible);
+      if(owner!==mesh.parent){
+        let parent=owner=mesh.parent;
+        while(parent&&parent!==this.parent&&parent.visible)parent=parent.parent;
+        attached=parent===this.parent;
+      }
+      const shown=attached&&(!part.pickable||mesh.visible);
       const replaced=shown!==part.shown||mesh.geometry!==part.geometry;
       if(replaced)changed=true;
       part.shown=shown;
@@ -776,7 +868,7 @@ class JointBatch extends THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMater
       // shadow indices, but do not run the colour pass on hidden links.
       if(this.lens){
         if(!part.geometry.boundingBox)part.geometry.computeBoundingBox();
-        const clipped=!inHandsetView(this.lens,part.geometry.boundingBox!,mesh.matrixWorld);
+        const clipped=!inHandsetView(this.lens,part.geometry.boundingBox!,mesh.matrixWorld,part);
         const revealed=part.clipped&&!clipped&&!mesh.castShadow;
         if(clipped!==part.clipped)changed=true;
         part.clipped=clipped;

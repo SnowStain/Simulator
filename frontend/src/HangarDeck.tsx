@@ -1,6 +1,6 @@
 import {gameDeck,assistHeight} from './as4Rig.mjs';
 import {stripBatch} from './lightStrips';
-import {useEffect,useMemo,useRef,type MutableRefObject} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,type MutableRefObject} from 'react';
 import {useFrame,useThree,type ThreeEvent} from '@react-three/fiber';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -13,6 +13,8 @@ import {useRobotScene} from './customModels';
 import {batchStaticStructure} from './rigidMeshes';
 import {touch} from './mobile/device';
 import {options} from './player/options';
+import {baseX,contactTime,deckTime,rotorAngle,strikePose} from './player/galleryFlight';
+import {mountGalleryPlate} from './matrixArmor';
 
 // The deck and its wells use the same 150 mm pitch and fixed world axes as
 // make_drones. All dimensions in the modelling helpers below are millimetres.
@@ -344,14 +346,51 @@ function VerticalDeck({robot,feed,onSelect,groundView=false,scope}:HangarDeckPro
 
 // Use the same mechanical rig in the robot picker. Only the showroom uses
 // a repeating demonstration. Match and replay always consume the lift state.
+export const deckAsset=(model:RobotHardware)=>model.asset.replace('/robot-','/drone-');
 type DeckPreviewProps={clock?:import('./player/showMotion').ShowClock;model:RobotHardware;team:TeamId;demo:boolean};
 export function DeckPreview(props:DeckPreviewProps){
   return props.model.slot===2764 ? <SpringPreview {...props}/> : <VerticalPreview {...props}/>;
 }
+function ImpactPlate({clock,team,craft}:{clock:DeckPreviewProps['clock'];team:TeamId;craft:THREE.Object3D}){
+  const plate=useRef<THREE.Group>(null);
+  useLayoutEffect(()=>mountGalleryPlate(plate.current!,team==='red','base'),[team]);
+  useFrame(()=>{
+    const target=plate.current!;
+    target.visible=clock?.action==='无人机撞击';
+    if(!target.visible||!clock)return;
+    const t=clock.current;
+    target.position.set(baseX,.59,craft.position.z);
+    const material=(target.children[0] as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material;
+    material.transparent=true;
+    material.opacity=THREE.MathUtils.smoothstep(t,1.8,2.5)*(1-THREE.MathUtils.smoothstep(t,8.2,9));
+    material.color.setScalar(t>=contactTime&&t<contactTime+.14?12:1);
+  });
+  return <group ref={plate} rotation={[0,-Math.PI/2,0]}/>;
+}
+
+function previewFlight(body:THREE.Object3D,rotors:(THREE.Object3D|undefined)[],model:RobotHardware,
+  clock:DeckPreviewProps['clock'],chosen:boolean,flight:number,phase:number,dt:number){
+  const spring=model.slot===2764;
+  const strike=clock?.action==='无人机撞击'&&chosen;
+  const t=strike?clock.current:phase;
+  body.rotation.z=0;
+  if(strike){
+    const pose=strikePose(t,body.position.x,model.drone!.radius_m);
+    body.position.x=pose.position;
+    body.rotation.z=pose.bank;
+    body.position.y=THREE.MathUtils.lerp(body.position.y,.59,flight);
+  }else body.position.y+=flight*(clock?.action==='四机弹射'?.36:clock?.23:.103);
+  const angle=clock?.action==='旋翼对转'?clock.phase*Math.PI*16:
+    chosen?rotorAngle(t,spring?3:2.5,(spring?5.55:5.5)+(strike?4:0),spring?.85:.3):0;
+  for(const [k,rotor] of rotors.entries())if(rotor){
+    const sign=k%2?1:-1;
+    rotor.rotation.y=clock?angle*sign:rotor.rotation.y+dt*flight*120*sign;
+  }
+}
 function VerticalPreview({model,team,demo,clock}:DeckPreviewProps){
   const count=model.drone_count!;
+  const scene=useRobotScene(deckAsset(model));
   const deck=useMemo(()=>buildDeck(team,count),[team,count]);
-  const scene=useRobotScene(model.asset.replace('/robot-','/drone-'));
   const craft=useMemo(()=>Array.from({length:count},()=>{
     const body=cloneForTeam(scene,team);
     const seat=droneSeatHeight(body);
@@ -365,7 +404,7 @@ function VerticalPreview({model,team,demo,clock}:DeckPreviewProps){
   const elapsed=useRef(0);
   useFrame((_,dt)=>{
     if(demo)elapsed.current+=Math.min(.05,dt);
-    const t=clock?.current??elapsed.current+1.9,phase=t%8;
+    const t=clock?.current??elapsed.current+1.9,strike=clock?.action==='无人机撞击',phase=strike?deckTime(t):t%8;
     if(clock)deck.cameras.forEach((head,i)=>{
       const {pan,pitch}=sideAngles(i);
       const turn=Math.sin(2*Math.PI*clock.phase);
@@ -374,20 +413,20 @@ function VerticalPreview({model,team,demo,clock}:DeckPreviewProps){
     const smooth=THREE.MathUtils.smoothstep;
     craft.forEach(({body,seat,rotors},i)=>{
       const {platform}=deck.pads[i];
-      const spin=clock?.action==='旋翼对转';
-      const chosen=(!clock||clock.action==='机位 '+(i+1)+' 起降')&&i===(Math.floor(t/8)+(clock?0:1))%count;
-      const rise=!demo?1:clock?.action==='平台升降'?1-Math.sin(Math.PI*clock.phase)**2:
-        clock&&!chosen?1:chosen?smooth(phase,0,2.2)-smooth(phase,5.8,8):0;
+      const chosen=strike?i===0:(!clock||clock.action==='机位 '+(i+1)+' 起降')&&i===(Math.floor(t/8)+(clock?0:1))%count;
+      const rise=!demo?1:clock?.action==='平台升降'?Math.sin(Math.PI*clock.phase)**2:
+        clock&&!chosen?0:chosen?smooth(phase,0,2.2)-smooth(phase,5.8,8):0;
       const flight=chosen&&demo?smooth(phase,2.5,3.8)-smooth(phase,4.2,5.5):0;
       deck.pads[i].move(liftY-.108*(1-rise));
       body.position.copy(platform.position);
-      body.position.y+=halfPlate+paintHeight+seat+.103*flight;
-      for(const [k,rotor] of rotors.entries())if(rotor)rotor.rotation.y=clock?spin?clock.phase*Math.PI*16*(k%2?1:-1):(chosen?Math.max(0,Math.min(3,phase-2.5)):0)*Math.PI*20*(k%2?1:-1):rotor.rotation.y+dt*flight*63*(k%2?1:-1);
+      body.position.y+=halfPlate+paintHeight+seat;
+      previewFlight(body,rotors,model,clock,chosen,flight,phase,dt);
     });
   },-.5);
   return <group scale={clock?1:4.65}>
     <primitive object={deck.root}/>
     {craft.map(({body},i)=><primitive key={i} object={body}/>)}
+    {clock&&<ImpactPlate clock={clock} team={team} craft={craft[0].body}/>}
   </group>;
 }
 
@@ -432,8 +471,8 @@ function SpringDeck({robot,feed,onSelect,groundView=false,scope}:HangarDeckProps
 // a repeating demonstration. Match and replay always consume the lift state.
 function SpringPreview({model,team,demo,clock}:DeckPreviewProps){
   const count=model.drone_count!;
+  const scene=useRobotScene(deckAsset(model));
   const deck=useMemo(()=>gameDeck(team),[team]);
-  const scene=useRobotScene(model.asset.replace('/robot-','/drone-'));
   const craft=useMemo(()=>Array.from({length:count},()=>{
     const body=cloneForTeam(scene,team);
     const seat=droneSeatHeight(body);
@@ -447,11 +486,12 @@ function SpringPreview({model,team,demo,clock}:DeckPreviewProps){
   const elapsed=useRef(0);
   useFrame((_,dt)=>{
     if(demo)elapsed.current+=Math.min(.05,dt);
-    const t=clock?.current??elapsed.current+1.9,phase=t%8;
+    const t=clock?.current??elapsed.current+1.9,strike=clock?.action==='无人机撞击',phase=strike?deckTime(t):t%8;
     const smooth=THREE.MathUtils.smoothstep;
-    const tDeck=demo?(clock&&!clock.action.startsWith('机位')?2.85:Math.min(2.85,phase,(8-phase)*2)):0;
+    const tDeck=demo?(clock&&!strike&&clock.action!=='四机弹射'&&!clock.action.startsWith('机位')?
+      (clock.action?2.85:0):Math.min(2.85,phase,(8-phase)*2)):0;
     const turn=clock?Math.sin(2*Math.PI*clock.phase):0;
-    const chosen=(i:number)=>demo&&(!clock||clock.action==='机位 '+(i+1)+' 起降');
+    const chosen=(i:number)=>demo&&(strike?i===0:!clock||clock.action==='四机弹射'||clock.action==='机位 '+(i+1)+' 起降');
     deck.pose(tDeck,craft.map((_,i)=>{
       if(clock?.action==='平台升降')return [.094*Math.cos(Math.PI*clock.phase)**2,0,0,0];
       if(!chosen(i))return [.094,1,0,0];
@@ -462,15 +502,15 @@ function SpringPreview({model,team,demo,clock}:DeckPreviewProps){
     }),clock?.action==='机库偏航'?turn:0,clock?.action==='机库俯仰'?turn*.35:0);
     craft.forEach(({body,seat,rotors},i)=>{
       const {platform}=deck.pads[i];
-      const spin=clock?.action==='旋翼对转';
       const flight=chosen(i)?smooth(phase,3,3.65)-smooth(phase,4.8,5.55):0;
       body.position.copy(platform.position);
-      body.position.y+=seat+.103*flight;
-      for(const [k,rotor] of rotors.entries())if(rotor)rotor.rotation.y=clock?spin?clock.phase*Math.PI*16*(k%2?1:-1):(chosen(i)?Math.max(0,Math.min(3,phase-2.5)):0)*Math.PI*20*(k%2?1:-1):rotor.rotation.y+dt*flight*63*(k%2?1:-1);
+      body.position.y+=seat;
+      previewFlight(body,rotors,model,clock,chosen(i),flight,phase,dt);
     });
   },-.5);
   return <group scale={clock?1:4.65}>
     <primitive object={deck.root}/>
     {craft.map(({body},i)=><primitive key={i} object={body}/>)}
+    {clock&&<ImpactPlate clock={clock} team={team} craft={craft[0].body}/>}
   </group>;
 }

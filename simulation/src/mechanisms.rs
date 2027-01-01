@@ -233,7 +233,7 @@ impl Rig {
             return None;
         }
         let (a, b) = (p.leg[0], p.leg[1]);
-        let l = (length + p.leg[2]).clamp((a - b).abs() + 0.002, a + b - 0.002);
+        let l = length.clamp((a - b).abs() + 0.002, a + b - 0.002);
         let x = (a * a + l * l - b * b) / (2. * l);
         Some((a * a - x * x).max(0.).sqrt())
     }
@@ -274,8 +274,14 @@ impl Rig {
             rig.wheels[k] = Some(mount(&mut w.colliders, &mut w.bodies, h, tyre, pos, 0.));
             if two {
                 for j in 0..2 {
-                    let rad = width * 0.25;
-                    let shape = SharedShape::capsule_z(p.leg[j] * 0.5 - rad, rad);
+                    // The knee and return link extend past the shank pivot.
+                    // Dimensions in the 305 CAD frame, scaled for ORIGIN.
+                    let scale = p.leg[0] / 0.21;
+                    let rad = 0.031 * scale;
+                    let half = p.leg[j] * 0.5;
+                    let (start, end) = if j == 0 { (-half, half) }
+                        else { (-half - 0.046 * scale, half) };
+                    let shape = SharedShape::capsule(point![0.,0.,start], point![0.,0.,end], rad);
                     rig.links[2 * k + j] =
                         Some(mount(&mut w.colliders, &mut w.bodies, h, shape, pos, 0.55));
                 }
@@ -377,7 +383,7 @@ impl Rig {
                 // Measured changing top and bumper replace the upright support
                 // planes against field solids during the tunnel sequence.
                 let groups = if r.transform_progress > 0.
-                    || (!p.leg.is_empty() && (r.upright < 0.9 || r.self_righting || !r.alive))
+                    || (!p.leg.is_empty() && r.upright >= 0.9 && (r.self_righting || !r.alive))
                 {
                     moving_groups()
                 } else {
@@ -404,7 +410,9 @@ impl Rig {
                 let a = p.leg[0];
                 let b = p.leg[1];
                 let span = (hub - origin).norm();
-                let reach = (span + p.leg[2]).clamp((a - b).abs() + 0.002, a + b - 0.002);
+                // bindFoldingInfantry already subtracts the CAD wheel offset
+                // before poseLegs adds it back. The live span is axle to hip.
+                let reach = span.clamp((a - b).abs() + 0.002, a + b - 0.002);
                 let bend = ((a * a + reach * reach - b * b) / (2. * a * reach))
                     .clamp(-1., 1.)
                     .acos()
@@ -416,8 +424,16 @@ impl Rig {
                     let rot =
                         UnitQuaternion::from_axis_angle(&Vector::y_axis(), delta.x.atan2(delta.z));
                     let id = self.links[2 * k + j].unwrap();
+                    let falling = r.transform_progress == 0. && r.upright < 0.9;
+                    let groups = if falling { InteractionGroups::default() } else { moving_groups() };
+                    if set[id].collision_groups() != groups { set[id].set_collision_groups(groups); }
+                    if falling { set[id].set_enabled(true); }
+                    let mut centre = (from + to) * 0.5;
+                    if falling {
+                        centre.y = (if k == 0 { -0.1753 } else { 0.1813 }) * (a / 0.21);
+                    }
                     set[id].set_position_wrt_parent(Isometry::from_parts(
-                        ((from + to) * 0.5).into(),
+                        centre.into(),
                         rot,
                     ));
                 }
@@ -441,6 +457,9 @@ impl Rig {
         for id in self.links.iter().chain(&self.wheels).flatten() {
             set[*id].set_enabled(!active);
         }
+    }
+    pub(super) fn supports(&self) -> impl Iterator<Item = ColliderHandle> + '_ {
+        self.moving.iter().chain(&self.links).flatten().copied()
     }
     #[cfg(test)]
     pub(super) fn head_pose(&self, r: &Robot) -> Isometry<f64> {

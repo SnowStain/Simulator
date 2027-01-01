@@ -29,11 +29,13 @@ async function run() {
     assert.equal(health.version,require('../../package.json').version);
     console.log('menu',origin,health.version);
     if(output)await page.screenshot({path:path.resolve(output,'menu.png')});
-    await app.evaluate(({dialog,BrowserWindow})=>{
-      dialog.showMessageBoxSync=(_win,options)=>{global.confirmation=options.message;return 0};
-      BrowserWindow.getAllWindows()[0].close();
-    });
-    assert.equal(await app.evaluate(()=>global.confirmation),'确定退出 ARTINX-Soul？');
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
+    const panel=page.locator('dialog.soul-choice');
+    await panel.waitFor({timeout:7000});
+    assert.equal(await panel.locator('h2').innerText(),'退出游戏？');
+    assert.equal(await panel.locator(':focus').innerText(),'取消');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({state:'hidden'});
     assert.equal(app.windows().length,1);
     // CDP keyboard events bypass Electron's native before-input-event.
     const key = (keyCode,modifiers=[])=>app.evaluate(({BrowserWindow},{keyCode,modifiers})=>{
@@ -92,13 +94,32 @@ async function run() {
     assert.equal(connections[0].closed,false);
     assert.equal(await page.evaluate(()=>window.reconnecting),false);
     if(output)await page.screenshot({path:path.resolve(output,'drive.png')});
+    await page.keyboard.press('p');
+    const home=page.locator('.seat-settings').getByRole('button',{name:'返回首页'});
+    await home.click({timeout:8000});
+    await panel.waitFor();
+    assert.ok(await panel.locator('button').first().evaluate(b=>parseFloat(getComputedStyle(b).fontSize)>=15));
+    if(output){
+      await page.waitForTimeout(350);
+      await page.screenshot({path:path.resolve(output,'decision.png')});
+      await panel.screenshot({path:path.resolve(output,'panel.png')});
+    }
+    await page.keyboard.press('Escape');
+    assert.ok(await home.isVisible());
+    await home.click();
+    await panel.getByRole('button',{name:'结束本局'}).click();
+    await page.locator('.bay-modes').waitFor({timeout:15000});
     assert.deepEqual(errors,[]);
     console.log('PASS native match',stats.team,stats.slot,stats.robots);
   } catch(error) {
     if(page&&!page.isClosed())console.error(page.url(),(await page.locator('body').innerText({timeout:2000}).catch(()=>'')).slice(-500));
     throw error;
   } finally {
-    await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=()=>1}).catch(()=>{});
+    if(page&&!page.isClosed()){
+      await page.keyboard.press('Escape').catch(()=>{});
+      await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close()).catch(()=>{});
+      await page.getByRole('button',{name:'退出游戏',exact:true}).click({timeout:5000}).catch(()=>{});
+    }
     await app.close();
   }
   await assert.rejects(fetch(origin+'/api/health'));

@@ -183,16 +183,16 @@ float finishReflectance=1.,alloyResponse=0.;
 {
   vec3 p=vFinish.xyz;
   int kind=int(vFinish.w+0.5);
-  // Fade the 1/1.7 mm grain before one pixel spans several random cells.
+  // Fade the 1/2.8 mm grain before one pixel spans several random cells.
   // The longer screen axis also catches a panel seen nearly edge-on.
   float px=max(length(dFdx(p)),length(dFdy(p)));
   vec2 q=vec2(p.x+p.z,p.y+p.z);
   // Evaluate each texture only inside its original smoothstep support.
   // Keep the material response and all derivatives at every distance.
   float grain=0.;
-  if(px<.68){
-    float nearDetail=1.0-smoothstep(.18,.68,px);
-    vec3 hashP=fract(floor(p*1.7)*vec3(.1031,.1030,.0973));
+  if(px<.41){
+    float nearDetail=1.0-smoothstep(.11,.41,px);
+    vec3 hashP=fract(floor(p*2.8)*vec3(.1031,.1030,.0973));
     hashP+=dot(hashP,hashP.yzx+33.33);
     grain=(fract((hashP.x+hashP.y)*hashP.z)-.5)*nearDetail;
   }
@@ -354,6 +354,9 @@ export function robotSurface(mesh:THREE.Mesh){
   const m=mesh.material,g=mesh.geometry;
   if(!(m instanceof THREE.MeshStandardMaterial)||m.transparent||m.emissive.getHex())return false;
   if(mesh.parent?.name==='MuzzleSpeedModule'||mesh.parent?.name.startsWith('ArmorNumber'))return false;
+  // The exported AS4 has a single instanced metal finish. Bake the
+  // individual fittings in local space, independent of pad travel.
+  if(m.name==='AS4'&&mesh instanceof THREE.InstancedMesh)return true;
   if(g.hasAttribute('aFinish'))return true;
   return namedCad.has(m.name)||(m.name==='RobotMatteGraphite'&&m.vertexColors);
 }

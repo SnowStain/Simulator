@@ -102,6 +102,8 @@ test('league formation keeps both teams and the offline engine on the same map',
     assert.equal(config.map,'rmul2027');
     assert.equal(init.map,'rmul2027');
     assert.equal(metadata.map,init.map);
+    assert.equal(metadata.armor_style,'classic');
+    assert.equal(trainingSetup({...config,armor_style:'matrix'},league).metadata.armor_style,'matrix');
     assert.equal(init.duration,300);
     assert.equal(config.slot,slot);
     assert.equal(config.modes[team][slot],undefined);

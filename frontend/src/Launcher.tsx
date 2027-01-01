@@ -1,6 +1,8 @@
+import {askSoul} from './decision.mjs';
+import {rigLabel,shortName} from './player/lineupNames';
 import {options,readMusic,tr} from './player/options';
 import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import {FileUp,ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,GraduationCap,Home,Gamepad2,History,Network,RotateCw,ScanLine,Settings2,Volume2,VolumeX} from 'lucide-react';
+import {FileUp,ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,GraduationCap,Gamepad2,History,Network,RotateCw,ScanLine,Settings2,Volume2,VolumeX} from 'lucide-react';
 import {PilotGuide,guideTitle,needsGuide} from './player/PilotGuide';
 import {SEASON_MAPS,type Frame,type RobotSkin,type TeamId} from './types';
 import {SoulAudio} from './media';
@@ -13,11 +15,13 @@ import {stageHint} from './player/StageControls';
 import {useReducedMotion} from './RobotPreview';
 import {Assembly} from './player/Assembly';
 import {PrivateBay,PrivateStage} from './player/PrivateBay';
-import {equip,equipped,testDrive,type StoredRig} from './player/garage';
+import {equipped,testDrive,type StoredRig} from './player/garage';
 import {roomRigs,type Rig} from './player/privateRig';
 import {formation,leagueCatalog,planKey,savedPlan,playerHardware,roleTitle,type Catalog,type Hardware,type Plan} from './player/formation';
 import {startSeries,type SeriesFormat} from './player/leagueSeries';
+import {ArmorNavigation,ArmorPicker} from './player/ArmorPicker';
 import {CompetitionMenu} from './player/CompetitionPicker';
+import {Transfer} from './player/Transfer';
 import {Multiplayer} from './player/Multiplayer';
 import {CrewPicker} from './player/CrewPicker';
 import {saveCrew,savedCrew,type Crew} from './player/crew';
@@ -41,9 +45,17 @@ type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{lan?:bo
 const {location,history}=playerWindow();
 const entry=():Route=>location.hash==='#import'?'import':location.hash==='#drive'?'seat':location.hash==='#history'?'history':'home';
 
+const armorPreferenceKey='soul.player.armor.v1';
+
 export function Launcher(){
   const [route,setRoute]=useState<Route>(()=>webBuild&&entry()==='history'?'home':entry()),[base,setCatalog]=useState<Catalog>(),[standard,setStandard]=useState<Plan>();
   const [league,setLeague]=useState(false),[leaguePlan,setLeaguePlan]=useState<Plan>();
+  const [armorStyle,setArmorStyle]=useState<import('./types').ArmorStyle>(()=>{
+    try{return localStorage.getItem(armorPreferenceKey)==='matrix'?'matrix':'classic';}catch{return 'classic';}
+  });
+  useEffect(()=>{
+    try{localStorage.setItem(armorPreferenceKey,armorStyle);}catch{/* Session only. */}
+  },[armorStyle]);
   const [format,setFormat]=useState<SeriesFormat>('single');
   const activeLeague=league&&route==='seat';
   const catalog=useMemo(()=>activeLeague&&base?leagueCatalog(base):base,[activeLeague,base]);
@@ -64,7 +76,15 @@ export function Launcher(){
   const [preset,setPreset]=useState<import('./player/RepositoryImport').Preset>();
   const [inspect,setInspect]=useState(false);
   const reduced=useReducedMotion();
-  const [arrival,setArrival]=useState(()=>entry()==='home'&&!multiplayer);
+  const cloudBoot=playerWindow().document.documentElement.dataset.soulCloud==='1';
+  const [openingCloud,setOpeningCloud]=useState(false);
+  useEffect(()=>{
+    if(!openingCloud)return;
+    const host=playerWindow(),restore=()=>setOpeningCloud(false);
+    host.addEventListener('pageshow',restore);
+    return ()=>host.removeEventListener('pageshow',restore);
+  },[openingCloud]);
+  const [arrival,setArrival]=useState(()=>!cloudBoot&&entry()==='home'&&!multiplayer);
   const [drawn,setDrawn]=useState(false),[connected,setConnected]=useState(false);
   const [exitDuration,setExitDuration]=useState(0);
   const finishArrival=useCallback(()=>setArrival(false),[]);
@@ -76,10 +96,10 @@ export function Launcher(){
     const root=playerWindow().document.documentElement;
     if(session)root.dataset.soulRound='playing';
     else if(root.dataset.soulRound==='playing')root.dataset.soulRound='left';
-    if(!session&&!pending&&route==='home'&&!arrival&&!dialog&&!!catalog&&!lan&&!inspect&&!editing&&!preview)
+    if(!session&&!pending&&route==='home'&&!arrival&&!dialog&&!multiplayer&&!pickingCrew&&!!catalog&&!lan&&!inspect&&!editing&&!preview)
       root.dataset.soulLobby='1';
     return()=>{delete root.dataset.soulLobby;};
-  },[session,pending,route,arrival,dialog,catalog,lan,inspect,editing,preview]);
+  },[session,pending,route,arrival,dialog,multiplayer,pickingCrew,catalog,lan,inspect,editing,preview]);
   const startButton=useRef<HTMLButtonElement>(null);
   const galleryButton=useRef<HTMLButtonElement>(null);
   const wasInspecting=useRef(false);
@@ -87,6 +107,13 @@ export function Launcher(){
     if(wasInspecting.current&&!inspect)galleryButton.current?.focus({preventScroll:true});
     wasInspecting.current=inspect;
   },[inspect]);
+  const returnFocus=useRef<string|null>(null);
+  useLayoutEffect(()=>{
+    if(route==='home'&&!inspect&&!session&&!dialog&&!multiplayer&&!arrival&&returnFocus.current){
+      document.querySelector<HTMLButtonElement>('.bay-modes [data-entry="'+returnFocus.current+'"]')?.focus({preventScroll:true});
+      returnFocus.current=null;
+    }
+  },[route,inspect,session,dialog,multiplayer,arrival]);
   const [sound,setSound]=useState(()=>{try{return localStorage.getItem('soul.player.sound.v1')!=='off';}catch{return true;}});
   const [hud,setHud]=useState(()=>{
     try{const v=Number(localStorage.getItem('soul.player.hud.v1'));return [.85,1,1.1].includes(v)?v:1;}catch{return 1;}
@@ -155,7 +182,7 @@ export function Launcher(){
     try{
       if(proxy||cloud==='browser')await request('/api/room/logout',{});
     }catch{
-      if(!window.confirm('未能确认房间已退出，仍要回到主页吗？'))return;
+      if(!await askSoul('仍要返回首页？','未能确认是否已退出房间。','返回首页','取消','danger'))return;
     }
     const appHome='https://appassets.androidplatform.net/';
     const fromApp=nativeHandset||playerWindow().document.referrer.startsWith(appHome);
@@ -219,7 +246,8 @@ export function Launcher(){
     setSound(!sound);
   }
   async function launch(plan:Formation){
-    const config={...plan,crew,detailed_mechanisms:options.detailedMechanisms};
+    const config={...plan,crew,detailed_mechanisms:options.detailedMechanisms,
+      armor_style:plan.armor_style??armorStyle};
     const testRigs=roomRigs.get(plan);
     if(testRigs)roomRigs.set(config,testRigs);
     if(locked.current)return;
@@ -234,7 +262,7 @@ export function Launcher(){
     finally{locked.current=false;setPending(false);}
   }
   useEffect(()=>{
-    if(route==='import'||(arrival&&!error)||lan||inHistory||session||!catalog||!plan||dialog||pickingCrew||multiplayer)return;
+    if(openingCloud||route==='import'||(arrival&&!error)||lan||inHistory||session||!catalog||!plan||dialog||pickingCrew||multiplayer)return;
     const key=(e:KeyboardEvent)=>{
       if(e.repeat||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||pending)return;
       if(e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&!(inspect&&e.key==='Escape'))return;
@@ -273,11 +301,12 @@ export function Launcher(){
   const siteLabel=tr('返回官网','返回官網','Back to site','公式サイトへ');
   const intro=arrival&&!lan&&!error?<Arrival catalog={catalog} plan={plan} sound={sound} audio={audio} drawn={drawn}
     connected={connected} reduced={reduced} finish={finishArrival} exit={setExitDuration}/>:null;
-  if((!plan||!catalog)&&intro)return <>{intro}{null}</>;
-  if(!plan||!catalog)return <Loading message={webBuild?(error?'加载失败':'正在加载机库'):error?'连接失败':'连接模拟器'}>
-    {error&&<><span role="alert">{error}</span><button onClick={()=>{setError('');setReload(n=>n+1);}}>{tr('重新连接','重新連線','Reconnect','再接続')}</button></>}
+  if(openingCloud)return <Transfer title="正在连接云房间"/>;
+  if(!plan||!catalog)return <Transfer failed={!!error} title={error?'加载失败':cloudBoot?'正在连接云房间':webBuild?'正在进入机库':'正在启动模拟器'}
+    detail={error||'正在读取机体和比赛规则'}>
+    {error&&<button onClick={()=>{setError('');setReload(n=>n+1);}}>{tr('重新连接','重新連線','Reconnect','再接続')}</button>}
     {webBuild&&error&&<button onClick={backToSite}>{siteLabel}</button>}
-  </Loading>;
+  </Transfer>;
 
   const {season}=plan,team=editing??plan.team,squad=plan.squads[season][team],rules=catalog.seasons[season],wide=route==='home';
   const showcase=[squad.seat,...rules.slots.filter(slot=>slot!==squad.seat)];
@@ -285,11 +314,13 @@ export function Launcher(){
   const adjacent=(step:number)=>squad.lineup[showcase[(index+step+showcase.length)%showcase.length]];
   const focus=wide?showcase[index]:editing?squad.focus:squad.seat;
   const model=catalog.models[!wide&&preview!==undefined?preview.id:squad.lineup[focus]];
+  const matrix=armorStyle==='matrix';
   const privateRig=intro?undefined:!wide&&preview?preview.rig:equipped(rules,team,focus,model.slot);
   const pilot=plan.squads[season][plan.team];
   const settingsTitle=tr('游戏设置','遊戲設定','Settings','設定');
   const soundTitle=sound?tr('关闭游戏声音','關閉遊戲聲音','Mute','ミュート'):tr('开启游戏声音','開啟遊戲聲音','Unmute','ミュート解除');
   const controlsTitle=tr('操作说明','操作說明','Controls','操作説明');
+  const armorPreference=<ArmorPicker value={armorStyle} disabled={pending} onChange={setArmorStyle}/>;
   const settingsButton=<button title={settingsTitle} aria-label={settingsTitle} onClick={()=>setDialog('settings')}><Settings2 size={19}/><span>{settingsTitle}</span></button>;
   function chooseMode(value:boolean){
     setLeague(value);setDialog(undefined);navigate('seat');
@@ -300,8 +331,8 @@ export function Launcher(){
     setDialog(undefined);startButton.current?.focus({preventScroll:true});
   }} choose={chooseMode}/>:dialog&&<MenuDialog onHome={()=>{setDialog(undefined);if(lobbyHome.current)lobbyHome.current();else void mainMenu();}} league={activeLeague} kind={dialog} model={wide?model:catalog.models[pilot.lineup[pilot.seat]]} close={()=>setDialog(undefined)}
     sound={sound} onSound={toggleSound} effects={effects} setEffects={setEffects} hud={hud} setHud={setHud} onMusic={adjustMusic} onLanguage={setLanguage}/>;
-  if(lan)return <Suspense fallback={<Loading message="正在连接房间"/>}>
-    <LanLobby audio={audio} mainMenu={mainMenu} lobbyHome={lobbyHome} crew={crew} applyCrew={applyCrew} cloud={cloud} catalog={catalog} sound={sound} onSound={toggleSound} settings={settingsButton} onHome={home} onHistory={()=>navigate('history')}
+  if(lan)return <Suspense fallback={<Transfer title={cloud?"正在进入云房间":"正在进入局域网房间"}/>}>
+    <LanLobby armorPreference={armorPreference} audio={audio} mainMenu={mainMenu} lobbyHome={lobbyHome} crew={crew} applyCrew={applyCrew} cloud={cloud} catalog={catalog} sound={sound} onSound={toggleSound} settings={settingsButton} onHome={home} onHistory={()=>navigate('history')}
       play={next=>{setDialog(undefined);if(sound)void audio.enable().catch(e=>setError(e.message));setSession(next);}}/>
     {menu}
   </Suspense>;
@@ -313,31 +344,26 @@ export function Launcher(){
   if(route==='import')return <PrivateBay catalog={catalog} local={discovery} close={home}
     openPreset={p=>{home();setPreset(p);setGarageRig(undefined);setInspect(true);}}
     openGarage={r=>{home();setPreset(undefined);setGarageRig(r);setInspect(true);}}/>;
-  if(wide&&inspect)return <RobotGallery initialSkin={preset?.skin} initialRig={garageRig} error={error} pending={pending} drive={r=>{setGarageRig(r);void launch(testDrive(catalog,r));}} catalog={catalog} squad={squad} initial={preset?.id??model.slot} team={team}
-    close={()=>setInspect(false)} sound={id=>audio.ui(modelSound(id))} choose={(seat,id,appearance,rig)=>{
-      equip(rules,team,seat,rig);
-      const updated={...squad,seat,focus:seat,lineup:{...squad.lineup,[seat]:id},skins:{...squad.skins,[id]:appearance}};
-      setLeague(false);
-      setPlan({...plan,squads:{...plan.squads,[season]:{...plan.squads[season],[team]:updated}}});
-      setShowIndex(0);navigate('seat');
-    }}/>;
+  if(wide&&inspect)return <RobotGallery armorStyle={armorStyle} onArmorChange={setArmorStyle} initialSkin={preset?.skin} initialRig={garageRig} error={error} pending={pending} drive={r=>{setGarageRig(r);void launch(testDrive(catalog,r));}} catalog={catalog} squad={squad} initial={preset?.id??model.slot} team={team}
+    close={()=>setInspect(false)} sound={id=>audio.ui(modelSound(id))}/>;
   return <>{intro}<div inert={!!intro} className={'bay '+(wide?'bay-home':'bay-prepare')+' side-'+team}>
     <Backdrop/>
     {wide&&<Mascot/>}
-    {privateRig?<PrivateStage rig={privateRig}/>:<Hangar exitDuration={exitDuration} onFailure={finishArrival} onDraw={intro?showMachine:undefined} opening={!!intro&&drawn&&!reduced} model={skin?{...model,asset:skin.asset}:model} slot={focus} team={team} wide={wide}
+    {privateRig?<PrivateStage rig={privateRig} matrixSlot={matrix?focus:undefined} team={team}/>:<Hangar matrix={matrix} exitDuration={exitDuration} onFailure={finishArrival} onDraw={intro?showMachine:undefined} opening={!!intro&&drawn&&!reduced} model={skin?{...model,asset:skin.asset}:model} slot={focus} team={team} wide={wide}
       onInspect={()=>audio.ui(modelSound(model.slot))}/> }
     <div className="bay-veil"/>
     <div className="bay-top">
+      {!wide&&<ArmorNavigation home={home} value={armorStyle} disabled={pending} onChange={setArmorStyle}/>}
       {wide?<TeamLogo/>:
         <button className="bay-back" onClick={openModes} disabled={pending}>
           <ArrowLeft size={17}/>{tr('返回模式选择','返回模式選擇','Back to modes','試合形式に戻る')}
         </button>}
-      {!wide&&<button className="bay-back" onClick={home} disabled={pending} aria-label={tr('回到主页','回到主頁','Home','ホーム')}><Home size={17}/>{tr('回到主页','回到主頁','Home','ホーム')}</button>}
-      {!wide&&league&&<select className="competition-picker" aria-label="联盟赛赛制" value={format} disabled={pending}
-        onChange={event=>{const value=event.target.value;if(value==='single'||value==='bo2'||value==='bo3')setFormat(value);}}>
-        <option value="single">单局</option><option value="bo2">小组 BO2</option><option value="bo3">淘汰 BO3</option>
-      </select>}
       <div className="bay-tools">
+        {!wide&&league&&<select className="competition-picker" aria-label="联盟赛赛制" value={format} disabled={pending}
+          onChange={event=>{const value=event.target.value;if(value==='single'||value==='bo2'||value==='bo3')setFormat(value);}}>
+          <option value="single">单局</option><option value="bo2">小组 BO2</option><option value="bo3">淘汰 BO3</option>
+        </select>}
+        {wide&&armorPreference}
         {wide&&<button aria-label={guideTitle()} title={guideTitle()} aria-haspopup="dialog" onClick={()=>setDialog('guide')}><GraduationCap size={19}/><span>{guideTitle()}</span></button>}
         <button title={controlsTitle} aria-label={controlsTitle} onClick={()=>setDialog('help')}><Gamepad2 size={19}/><span>{controlsTitle}</span></button>
         <CrewPicker crew={crew} apply={applyCrew} onOpen={setPickingCrew}/>
@@ -349,26 +375,29 @@ export function Launcher(){
         <div className="bay-overline"><i/>ROBOMASTER <span>{rules.label}</span></div>
         <h1 aria-label="ARTINXSoul"><Wordmark/></h1>
         <p>{tr('机器人对抗模拟器','機器人對抗模擬器','Robot combat simulator','ロボット対戦シミュレーター')}</p>
-      <nav className="bay-modes" aria-label={tr('主菜单','主選單','Main menu','メインメニュー')}>
-        <button className="bay-action" ref={startButton} aria-haspopup="dialog" onClick={openModes}><Gamepad2/><strong>{tr('开始游戏','開始遊戲','Start game','ゲーム開始')}</strong><kbd aria-hidden="true">ENTER</kbd><ArrowRight/></button>
-          {!webBuild&&<button className="bay-action bay-network" aria-haspopup="dialog" onClick={()=>{setMultiplayer(true);history.replaceState(null,'','#multiplayer');}}><Network/><strong>{tr('多人联机','多人連線','Multiplayer','マルチプレイ')}</strong><ArrowRight/></button>}
-          {webBuild&&<button className="bay-action bay-network" onClick={()=>location.assign('https://111.170.46.186:62719/')}><Network/><strong>{tr('线上房间','線上房間','Online room','オンライン対戦')}</strong><ArrowRight/></button>}
-          <button type="button" className="bay-import" onClick={()=>navigate('import')}><FileUp/><strong>{tr('导入机体','匯入機體','Import robot','機体を読み込む')}</strong><ChevronRight/></button>
-          {!webBuild&&<button onClick={()=>navigate('history')}><History/><strong>{tr('比赛回放','比賽回放','Replays','リプレイ')}</strong><ChevronRight/></button>}
-          <button ref={galleryButton} onClick={()=>{setPreset(undefined);setGarageRig(undefined);setInspect(true);}}><ScanLine/><strong>{tr('车库','車庫','Garage','ガレージ')}</strong><ChevronRight/></button>
+      <nav className="bay-modes" onClickCapture={event=>{
+        const button=(event.target as Element).closest('button');
+        if(button)returnFocus.current=button.dataset.entry??null;
+      }} aria-label={tr('主菜单','主選單','Main menu','メインメニュー')}>
+        <button className="bay-action" data-entry="start" ref={startButton} aria-haspopup="dialog" onClick={openModes}><Gamepad2/><strong>{tr('开始游戏','開始遊戲','Start game','ゲーム開始')}</strong><kbd aria-hidden="true">ENTER</kbd><ArrowRight/></button>
+          {!webBuild&&<button data-entry="network" className="bay-action bay-network" aria-haspopup="dialog" onClick={()=>{setMultiplayer(true);history.replaceState(null,'','#multiplayer');}}><Network/><strong>{tr('多人联机','多人連線','Multiplayer','マルチプレイ')}</strong><ArrowRight/></button>}
+          {webBuild&&<button data-entry="network" className="bay-action bay-network" onClick={()=>{setOpeningCloud(true);location.assign('https://111.170.46.186:62719/');}}><Network/><strong>{tr('线上房间','線上房間','Online room','オンライン対戦')}</strong><ArrowRight/></button>}
+          <button type="button" data-entry="import" className="bay-import" onClick={()=>navigate('import')}><FileUp/><strong>{tr('导入机体','匯入機體','Import robot','機体を読み込む')}</strong><ChevronRight/></button>
+          {!webBuild&&<button data-entry="history" onClick={()=>navigate('history')}><History/><strong>{tr('比赛回放','比賽回放','Replays','リプレイ')}</strong><ChevronRight/></button>}
+          <button data-entry="garage" ref={galleryButton} onClick={()=>{setPreset(undefined);setGarageRig(undefined);setInspect(true);}}><ScanLine/><strong>{tr('车库','車庫','Garage','ガレージ')}</strong><ChevronRight/></button>
           {webBuild&&<button onClick={backToSite}><ArrowLeft/><strong>{siteLabel}</strong></button>}
       </nav>
     </main>
     <div className="bay-rotator">
       <button data-sound-model={adjacent(-1)} aria-label={tr('上一台机体','上一台機體','Previous robot','前の機体')} onClick={()=>setShowIndex(i=>i-1)}><ChevronLeft/></button>
       <div className="bay-unit" key={focus} aria-live="polite"><small>{focus} 号　/　{roleTitle(model)}</small>
-        <strong>{privateRig?'私人 · '+privateRig.name:model.name}</strong></div>
+        <strong title={privateRig?.name??model.name}>{privateRig?'私人 · '+rigLabel(privateRig):shortName(model)}</strong></div>
       <button data-sound-model={adjacent(1)} aria-label={tr('下一台机体','下一台機體','Next robot','次の機体')} onClick={()=>setShowIndex(i=>i+1)}><ChevronRight/></button>
       <div className="bay-pages">{showcase.map((slot,i)=><button key={slot} data-sound-model={squad.lineup[slot]} aria-label={'展示 '+slot+' 号机体'} aria-pressed={i===index} onClick={()=>setShowIndex(i)}/>)}</div>
     </div>
     <div className="bay-bottom"><span><i/>{webBuild?tr('网页版 · 单人训练与联机','網頁版 · 單人訓練與連線','Web play','ブラウザ版'):offline?tr('离线训练 · 简易 AI','離線訓練 · 簡易 AI','Offline practice','オフライン練習'):localMode==='legacy'?tr('旧版单人服务','舊版單人服務','Legacy server','旧サーバー'):tr('本机单人模式','本機單人模式','Local game','ローカル対戦')}</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
       <span><RotateCw size={15}/>{stageHint(!touch)}</span>{!touch&&<span><kbd>←</kbd><kbd>→</kbd>{tr('切换机体','切換機體','Switch robot','機体切替')}</span>}</div></>:
-      <Assembly catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} focus={focus}
+      <Assembly matrix={matrix} catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} focus={focus}
         preview={preview} setPreview={setPreview} sound={id=>audio.ui(modelSound(id))}
         pending={pending||!!dialog||pickingCrew} spectate={spectate} setSpectate={setSpectate} start={()=>void launch(startSeries(formation(plan,catalog,spectate),format))}/>}
     {error&&<button className="bay-error" role="alert" onClick={()=>setError('')}>{error}　×</button>}

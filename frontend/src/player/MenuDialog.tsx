@@ -1,3 +1,4 @@
+import {shortName} from './lineupNames';
 import {MenuHeading} from './MenuBar';
 import {Settings,type SettingsProps} from './Settings';
 import {tr,keyLabel,movement} from './options';
@@ -41,7 +42,7 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
     <div>
       <MenuHeading id="bay-dialog-title" category={help?'CONTROLS':'SETTINGS'} home={onHome} close={close}
         title={help?(model.role==='aerial'?tr('指挥手操作','指揮手操作','Command controls','指揮操作'):tr('驾驶操作','駕駛操作','Driving controls','操縦方法')):tr('游戏设置','遊戲設定','Settings','設定')}/>
-      {help?<><div className="bay-caption">{model.name}　/　{roleTitle(model)}</div>
+      {help?<div className="menu-help"><div className="bay-caption" title={model.name}>{shortName(model)}　/　{roleTitle(model)}</div>
         {league&&<p>每方 600 点控制度，开局先在己方补给区购弹。独占中央或高地 5 秒完成占领，每控制一处，对方每秒扣 1 点。己方每阵亡一台扣 10 点。率先归零的一方落败，时间耗尽依次比较剩余控制度、攻击伤害、总剩余血量。</p>}
         {touch?<TouchHelp mast={model.slot===2764} league={league} air={model.role==='aerial'} heavy={model.role==='heavy'} sentry={model.role==='sentry'}/>:model.role==='aerial'?<>
           <div className="bay-bindings">
@@ -50,7 +51,7 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
             <span><kbd>H</kbd>甲板近景</span><span><kbd>M / N</kbd>战术地图 / 四机图传</span>
             <span><kbd>J</kbd>哨兵指挥</span><span><kbd>I</kbd>飞镖选靶</span>
             <span><kbd>K</kbd>飞镖架近景 / 返回</span>
-            <span><kbd>L</kbd>开舱 / 发射</span><span><kbd>P / Esc</kbd>{tr('暂停与菜单','暫停與選單','Pause / Menu','一時停止・メニュー')}</span>
+            <span><kbd>L</kbd>开舱 / 发射</span><span><kbd>P</kbd>{tr('暂停与菜单','暫停與選單','Pause / Menu','一時停止・メニュー')}</span>
           </div>
           <p>开局在库待命。呼出菜单，用 ← → 选机号或全队，按 1 进攻、2 侦察、3 反导、4 召回。{model.slot===2764?'全队出击时四机同步弹射，返航时依次降落。左键接管云台，':'全队出击时按机号逐架升台起飞，返航时逐架下降。左键接管云台，滚轮换侧，'}打开菜单时滚轮选择、左键确认。按 L 后用 1 至 5 选靶，再按 L 确认开舱。全开后按 L 发射。命中前哨站后按 I，可改选一次基地目标。</p>
         </>:<>
@@ -76,7 +77,7 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
             <span><kbd>按住 J</kbd>工位安装发射模块</span><span><kbd>R</kbd>切换吊射瞄具</span>
             {model.slot===2712&&<span><kbd>{keyLabel('KeyE')}</kbd>起身 / 收起</span>}
           </>}
-          <span><kbd>P / Esc</kbd>{tr('暂停与菜单','暫停與選單','Pause / Menu','一時停止・メニュー')}</span>
+          <span><kbd>P</kbd>{tr('暂停与菜单','暫停與選單','Pause / Menu','一時停止・メニュー')}</span>
         </div>
         {!league&&model.role!=='engineer'&&ammo!==undefined&&<p>
           {ammo===0?tr('初始无弹，开局先购弹','初始無彈，開局先購彈','Buy ammo at the start','開始時に弾薬を購入'):
@@ -85,7 +86,7 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
         </p>}
         <p>进入比赛后点击场地锁定鼠标。松开 {movement()} 减速。换机后可在暂停菜单查看该机型的操作。</p>
         </>}
-      </>:<>
+      </div>:<>
         <Settings {...settings} full={full} toggleFull={toggleFull}/>
         {error&&<p role="alert">{error}</p>}
       </>}

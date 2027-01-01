@@ -80,7 +80,12 @@ const player=spawn('player/target/release/artinx-player.exe',['--no-open','--por
   await page.waitForFunction(()=>window.soulDiagnostics().transformProgress>.999,null,{timeout:18000});
   await b('结束试驾 · 返回车库').click();
   await b('试驾').waitFor();
-  await b('选用至 7 号').click();
+  await b('返回首页').click();
+  await b('开始游戏').click();
+  await page.getByRole('dialog',{name:'选择比赛模式'}).waitFor();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-team="red"] [data-slot="7"]').click();
+  await page.locator('.bay-models [data-private]').click();
   await page.locator('.bay-models [data-private][aria-pressed=true]').waitFor();
   await page.locator('.bay-models [data-model="2774"]').click();
   assert.equal(await page.locator('.bay-models [data-private][aria-pressed=true]').count(),0);

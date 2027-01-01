@@ -32,11 +32,11 @@ for(let i=shell.userData.numberPanel.start;i<shell.userData.numberPanel.end;i++)
 }
 const black=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.64,metalness:.13,name:'SideArmorHousing'});
 const glow=new THREE.MeshStandardMaterial({name:'TeamGlow',emissive:0xffffff});
-function insert(mount:THREE.Object3D,x:number){
+export function insertSidePlate(mount:THREE.Object3D,x:number){
   const housing=new THREE.Mesh(shell,black),led=new THREE.Mesh(lights,glow);
   housing.name='SideArmorHousing';led.name='SideArmorLamps';
   housing.position.x=led.position.x=x;
-  mount.add(housing,led);
+  mount.add(housing,led); return {housing,led};
 }
 const prepared=new WeakMap<THREE.Object3D,THREE.Object3D>();
 export function withSidePlates(original:THREE.Object3D){
@@ -56,7 +56,7 @@ export function withSidePlates(original:THREE.Object3D){
       if(child===number||child.name==='LightBarMain')continue;
       if(!cad||child.name.startsWith('ArmorPlate_')||child.name===mount.name+'_LED')mount.remove(child);
     }
-    insert(mount,sticker?.position.x??0);
+    insertSidePlate(mount,sticker?.position.x??0);
     root.userData.whiteArmorDigits=true;
   }
   for(const i of [0,1,2]){
@@ -70,7 +70,7 @@ export function withSidePlates(original:THREE.Object3D){
       const y=mount.position.y;
       mount.position.setY(0).setLength(radius).setY(y);
       mount.clear();
-      insert(mount,0);
+      insertSidePlate(mount,0);
       if(spot){spot.position.x=0;mount.add(spot);}
     }
   }

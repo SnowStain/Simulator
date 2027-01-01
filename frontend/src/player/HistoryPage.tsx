@@ -1,4 +1,4 @@
-import {MenuBar} from './MenuBar';
+import {HomeButton,MenuBar} from './MenuBar';
 import {tr} from './options';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,Download} from 'lucide-react';
@@ -18,7 +18,7 @@ import {STEP_FIELD} from '../robotLod';
 import {RMUL_MAP,SEASON_MAPS} from '../types';
 import type {CameraMode,Frame,MatchRecord,RenderFeed,Replay} from '../types';
 import {request} from './transport';
-import {applyPlayerModels} from './formation';
+import {applyPlayerModels,watchTarget} from './formation';
 import {Loading,Orbit} from './Identity';
 import './history.css';
 
@@ -84,12 +84,12 @@ function ReplayView({data,audio,close,onHome}:{onHome:()=>void;data:Playback;aud
   const lens=useReplayLens(feed,frames[index],mode,focus);
   return <div className="soul-replay">
     <div className="viewport" id="viewport">
-      <CourtScene frame={frames[index]} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:setFocus} onCanvas={mount} onRender={noop}/>
+      <CourtScene matchId={id} frame={frames[index]} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:setFocus} onCanvas={mount} onRender={noop}/>
       <WatchScore frame={frames[index]} director={director} fpvId={lens.pilot}/>
       {ready&&<WatchControls side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frames[index]} mode={mode} setMode={setMode} focus={focus} setFocus={setFocus}/>}
     </div>
     <div className="soul-transport">
-      <button onClick={onHome}>{tr('回到主页','回到主頁','Home','ホーム')}</button>
+      <HomeButton onHome={onHome}/>
       <button data-sound="back" onClick={close}><ArrowLeft size={15}/>{tr('比赛记录','比賽紀錄','Matches','試合記録')}</button>
       <button onClick={()=>{if(index===end)seek(0);setPlaying(!playing);}}>{playing?tr('暂停','暫停','Pause','一時停止'):index===end?tr('重播','重播','Restart','最初から'):tr('播放','播放','Play','再生')}</button>
       <time>{frames[index].time.toFixed(1)} / {frames[end].time.toFixed(1)} s</time>
@@ -100,7 +100,7 @@ function ReplayView({data,audio,close,onHome}:{onHome:()=>void;data:Playback;aud
         {views.map(([id,title])=><option key={id} value={id}>{title}</option>)}
       </select>
       {lens.selector}
-      <select aria-label="跟随对象" value={focus} onChange={e=>{setFocus(e.target.value);setMode('fpv');e.currentTarget.blur();}}>{frames[0].robots.map(r=><option key={r.id} value={r.id}>{r.team==='red'?'红':'蓝'}方 {r.slot} 号</option>)}</select>
+      <select aria-label="跟随对象" value={focus} onChange={e=>{setFocus(e.target.value);setMode('fpv');e.currentTarget.blur();}}>{frames[0].robots.map(r=><option key={r.id} value={r.id}>{watchTarget(r)}</option>)}</select>
       <a href={replayUrl(id)} download><Download size={15}/>{tr('导出回放','匯出回放','Export replay','書き出す')}</a>
     </div>
   </div>;

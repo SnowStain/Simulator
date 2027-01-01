@@ -7,11 +7,13 @@ import {HangarShadow} from './HangarShadow';
 import {Backdrop} from './Identity';
 import './hangarLights.css';
 import {clipsFor,legMotion} from './showMotion';
+import {demonstrations,galleryMotion} from './galleryMotion';
+import {GalleryScene} from './GalleryScene';
 import {bindStagePointer,partPicker} from './partDrag';
 import {isCustomAsset} from '../customModels';
 import {gimbals} from './formation';
 import {Suspense,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
-import {Canvas,useFrame,useThree} from '@react-three/fiber';
+import {Canvas,useFrame,useThree,type RootState} from '@react-three/fiber';
 import {Html,useGLTF} from '@react-three/drei';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as THREE from 'three';
@@ -26,6 +28,13 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
   wide:boolean;reduced:boolean;model:RobotHardware;gallery:boolean;stage:Stage;
 }){
   const {camera,size,invalidate,gl}=useThree();
+  const shadow=useRef({next:0,pulse:-1,dirty:true});
+  useLayoutEffect(()=>{
+    if(!gallery)return;
+    const previous=gl.shadowMap.autoUpdate;
+    gl.shadowMap.autoUpdate=false;gl.shadowMap.needsUpdate=true;
+    return()=>{gl.shadowMap.autoUpdate=previous;};
+  },[gallery,gl]);
   const flyIn=useRef(0);
   const space=useRef({center:.44,height:.46});
   useLayoutEffect(()=>{
@@ -52,13 +61,19 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
     return()=>observer.disconnect();
   },[wide,gl,size,invalidate]);
   const blend=useRef(wide?1:0);
-  const eye=useMemo(()=>({yaw:stage.yaw,pitch:stage.pitch,zoom:1,bench:0,center:new THREE.Vector3()}),[stage]);
+  const eye=useMemo(()=>({room:0,shoulder:0,pan:0,tilt:0,shoulderFocus:new THREE.Vector3(),focus:new THREE.Vector3(),yaw:stage.yaw,pitch:stage.pitch,zoom:1,bench:0,strike:0,approach:0,center:new THREE.Vector3()}),[stage]);
   useLayoutEffect(()=>{
     stage.invalidate=invalidate;
     invalidate();
     const canvas=gl.domElement;
     const span=()=>canvas.clientHeight*(wide?1:space.current.height);
     const unbind=bindStagePointer(canvas,camera,stage,span,(dx,dy)=>{
+      if(eye.shoulder>0){
+        const scale=Math.PI/THREE.MathUtils.clamp(span(),300,650);
+        eye.pan-=dx*scale;
+        eye.tilt=THREE.MathUtils.clamp(eye.tilt+dy*scale,-1.4,1.2);
+        invalidate();return;
+      }
       if(stage.preset){stage.yaw=eye.yaw;stage.pitch=eye.pitch;}
       stage.orbit(dx,dy,span());
     },{wide,gallery,reduced});
@@ -67,7 +82,7 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
       if(e.ctrlKey||e.metaKey||e.altKey||!e.deltaY)return;
       e.preventDefault();
       const delta=e.deltaY*(e.deltaMode?30:1);
-      stage.magnify(stage.zoom*Math.exp(-delta*.0018));
+      stage.magnify(stage.zoom*Math.exp(gallery?-THREE.MathUtils.clamp(delta,-160,160)*.00052:-delta*.0018));
     };
     if(gallery||!wide)canvas.addEventListener('wheel',wheel,{passive:false});
     picker?.addEventListener('wheel',wheel,{passive:false});
@@ -81,9 +96,31 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
   // Sample before joints. The camera runs after them so a picked point follows
   // the moving mesh, even while dragging the pose and changing the view.
   useFrame((_,dt)=>{
+    const playing=stage.pose.playing;
     if(stage.pose.update(dt))invalidate();
+    const {clock}=stage.pose;
+    const preview=clock.gallery;
+    if(preview?.update(clock.action,clock.phase,dt,reduced))invalidate();
+    if(preview?.finishCourse(dt,reduced)){
+      stage.pose.set(undefined,0,false);
+      stage.changed();invalidate();
+    }
+    if(preview?.terrain.state.kind){
+      clock.phase=preview.terrain.state.phase;
+      clock.current=clock.phase*stage.pose.active!.duration;
+    }
+    if(gallery){
+      const cache=shadow.current,now=performance.now();
+      const moving=playing||preview?.inputs.size||preview?.driving||preview?.arm?.keys.size||preview?.terrain.state.moving||
+        (stage.swap&&stage.swap.progress>0&&stage.swap.progress<1);
+      if(!moving&&!cache.dirty&&stage.pose.active)gl.shadowMap.needsUpdate=true;
+      if(cache.pulse!==stage.pulse||(moving?now>=cache.next:cache.dirty)){
+        gl.shadowMap.needsUpdate=true;cache.next=now+1000/30;cache.pulse=stage.pulse;
+      }
+      cache.dirty=!!moving;
+    }
     stage.readout();
-  },-1);
+  },-2);
   useFrame((_,delta)=>{
     const dt=Math.min(delta,.06);
     const ease=(from:number,to:number,rate=16)=>{
@@ -106,6 +143,24 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
     const rise=model.leg_type&&(clock.held?.['轮腿伸缩']!==undefined||['普通跳','大跳','登阶','轮腿伸缩'].includes(clock.action))
       ?Math.max(0,legMotion(model,clock).lift):0;
     const target=eye.center.set(0,height+rise,0);
+    const motion=clock.gallery?.state;
+    // Orbit behind the firing direction, independently of the spinning chassis.
+    // Keep the inspection preset (including custom orbits) intact for the return.
+    const showTarget=(motion?.target??0)>0;
+    const goal=Number(showTarget);
+    eye.shoulder=reduced?goal:THREE.MathUtils.clamp(eye.shoulder+(showTarget?1:-1)*dt/.96,0,1);
+    if(eye.shoulder!==goal)invalidate();
+    if(!eye.shoulder)eye.pan=eye.tilt=0;
+    const shoulder=THREE.MathUtils.smootherstep(eye.shoulder,0,1);
+    const course=motion?.course??0;
+    target.y+=(motion?.lift??0)+.06*course;
+    const strike=eye.strike=ease(eye.strike,clock.action==='无人机撞击'?THREE.MathUtils.smoothstep(clock.current,1.8,2.6)*(1-THREE.MathUtils.smoothstep(clock.current,8.3,9.6)):0,8);
+    const approach=eye.approach=ease(eye.approach,clock.action==='无人机撞击'&&stage.preset==='立体'?
+      THREE.MathUtils.smoothstep(clock.current,3.6,4.93)*(1-THREE.MathUtils.smoothstep(clock.current,6.2,7.5)):0,10);
+    const follow=.76*strike+.53*approach;
+    target.x+=follow*Math.cos(stage.rotation);
+    target.z-=follow*Math.sin(stage.rotation);
+    target.y+=.28*strike+.43*approach;
     eye.bench=ease(eye.bench,clock.action==='四级兑矿'?1:0,10);
     target.x+=.27*eye.bench*Math.cos(stage.rotation);
     target.z-=.27*eye.bench*Math.sin(stage.rotation);
@@ -114,12 +169,31 @@ function Lens({wide,reduced,model,gallery,stage,opening}:{
       const {node,point}=stage.detail;
       node.localToWorld(target.copy(point));
     }
-    eye.yaw=stage.preset?ease(eye.yaw,stage.yaw):stage.yaw;
+    if(shoulder&&motion){
+      const reach=1.18+.8*motion.forward,side=.36-.75*motion.side;
+      target.lerp(eye.shoulderFocus.set(
+        reach*Math.cos(stage.rotation)+side*Math.sin(stage.rotation),
+        model.muzzle_z_m*displayScale+.12+motion.lift,
+        -reach*Math.sin(stage.rotation)+side*Math.cos(stage.rotation)),shoulder);
+    }
+    eye.yaw=stage.preset?ease(eye.yaw,stage.yaw+(stage.preset==='立体'?course*.6-strike*.78:0),gallery?5:16):stage.yaw;
     eye.pitch=stage.preset?ease(eye.pitch,stage.pitch):stage.pitch;
-    eye.zoom=ease(eye.zoom,stage.zoom);
+    eye.zoom=ease(eye.zoom,stage.zoom,gallery?6:16);
     if(opening)flyIn.current=Math.min(1,flyIn.current+dt/2.65);
     const arc=opening?(1-flyIn.current)**2:0;
-    orbitCamera(cam,target,distance+(stage.detail?0:rise*2)+arc*.82,eye.yaw-arc*1.35,eye.pitch+arc*.21);
+    const room=strike*.7-approach*1.65+Math.max(course*1.5,(motion?.grid??0)*.35);
+    eye.room=gallery?ease(eye.room,stage.detail?0:rise*.8+room,4):stage.detail?0:rise*2+room;
+    if(gallery){
+      const f=eye.focus;
+      if(!f.lengthSq())f.copy(target);
+      f.set(ease(f.x,target.x,6),ease(f.y,target.y,6),ease(f.z,target.z,6));
+      target.copy(f);
+    }
+    const behind=stage.rotation-Math.PI/2-eye.yaw;
+    const yaw=eye.yaw+shoulder*(Math.atan2(Math.sin(behind),Math.cos(behind))+.29+eye.pan);
+    const pitch=THREE.MathUtils.lerp(eye.pitch,.29+eye.tilt,shoulder);
+    const radius=THREE.MathUtils.lerp(distance+eye.room,Math.max(model.arm_count?4.4:3.72,4.2/aspect),shoulder);
+    orbitCamera(cam,target,radius+arc*.82,yaw-arc*1.35,pitch+arc*.21);
     cam.zoom=eye.zoom;
     if(gallery)cam.clearViewOffset();
     else cam.setViewOffset(size.width,size.height,-size.width*(portrait?.12:.185)*w,
@@ -184,11 +258,38 @@ function Studio({team}:{team:TeamId}){
   </>;
 }
 
-function Machine({model,team,slot,reduced,onInspect,stage}:{
+function Machine({matrix,model,team,slot,reduced,onInspect,stage,warming}:{matrix?:boolean;warming?:{current:boolean};
   model:RobotHardware;team:TeamId;slot:number;reduced:boolean;onInspect:()=>void;stage:Stage;
 }){
   const rig=useRef<THREE.Group>(null),age=useRef(0);
   const clock=stage.pose.clock;
+  const {gl,camera,scene,invalidate}=useThree();
+  useLayoutEffect(()=>{
+    // GallerySwitch keeps the old frame while a new air station loads.
+    // Submit the new shaders now so the first draw needn't block on linking.
+    const root=rig.current;
+    if(!warming||!root||!gl.domElement.closest('.atlas-wait-frame'))return;
+    const ctx=gl.getContext(),ext=ctx.getExtension('KHR_parallel_shader_compile');
+    const programs=gl.info.programs;
+    if(!ext||!programs)return;
+    const before=new Set(programs);
+    gl.compile(root,camera,scene);
+    const pending=programs.filter(p=>!before.has(p));
+    if(!pending.length)return;
+    let tick=0;
+    const deadline=performance.now()+2000;
+    const poll=()=>{
+      if(performance.now()<deadline&&!ctx.isContextLost()&&pending.some(p=>
+        p.program&&!ctx.getProgramParameter(p.program,ext.COMPLETION_STATUS_KHR))){
+        tick=requestAnimationFrame(poll);
+        return;
+      }
+      root.visible=true;warming.current=false;invalidate();
+    };
+    warming.current=true;root.visible=false;
+    tick=requestAnimationFrame(poll);
+    return ()=>{cancelAnimationFrame(tick);root.visible=true;warming.current=false;};
+  },[warming,gl,camera,scene,invalidate]);
   useLayoutEffect(()=>{stage.inspect=onInspect;},[stage,onInspect]);
   useLayoutEffect(()=>{
     stage.pick=partPicker(rig.current!,stage.clips);
@@ -199,20 +300,28 @@ function Machine({model,team,slot,reduced,onInspect,stage}:{
     age.current=reduced||!stage.preset?1:Math.min(1,age.current+Math.min(.06,dt)/.38);
     const enter=(1-age.current)**3;
     rig.current.rotation.y=stage.rotation-.18*enter;
+    const motion=clock.gallery?.state;
+    if(motion){
+      const c=Math.cos(stage.rotation),s=Math.sin(stage.rotation);
+      rig.current.position.y=.006+motion.lift*displayScale;
+      rig.current.position.x=displayScale*(motion.forward*c-motion.side*s);
+      rig.current.position.z=displayScale*(-motion.forward*s-motion.side*c);
+    }
     if(enter)invalidate();
   },-1);
   return <><group ref={rig} scale={displayScale} rotation={[0,stage.rotation,0]} position={[0,.006,0]}>
-    {model.asset===HEAVY_CONCEPT?<HeavyPreview team={team} demo playing={false} clock={clock} playhead={clock} onStage={()=>{}}/>:
-      <PreviewModel model={model} team={team} slot={slot} clock={clock} stage={stage} reduced={reduced} demo/>}
+    {model.asset===HEAVY_CONCEPT?<HeavyPreview matrix={matrix} team={team} demo playing={false} clock={clock} playhead={clock} onStage={()=>{}}/>:
+      <PreviewModel matrix={matrix} model={model} team={team} slot={slot} clock={clock} stage={stage} reduced={reduced} demo/>}
   </group><HangarShadow rig={rig} model={model}/></>;
 }
 
-function FirstFrame({onDraw}:{onDraw:()=>void}){
+export function FirstFrame({onDraw,warming}:{onDraw:(view:RootState)=>void;warming?:{current:boolean}}){
   const frames=useRef(0);
-  useFrame(({gl,invalidate})=>{
-    if(gl.getContext().isContextLost())return;
+  useFrame(view=>{
+    const {gl,invalidate}=view;
+    if(warming?.current||gl.getContext().isContextLost())return;
     if(++frames.current===1)invalidate();
-    else if(frames.current===2)onDraw();
+    else if(frames.current===2)onDraw(view);
   });
   return null;
 }
@@ -251,35 +360,47 @@ function FlightLines({exitDuration}:{exitDuration:number}){
   </group>;
 }
 
-export function Hangar({model,slot,team,wide,onInspect,gallery=false,children,onDraw,opening,onFailure,exitDuration=0}:{
+export function Hangar({matrix,model,slot,team,wide,onInspect,gallery=false,hintHost,children,onDraw,opening,onFailure,exitDuration=0}:{matrix?:boolean;
+  hintHost?:HTMLDivElement|null;
   exitDuration?:number;
-  onDraw?:()=>void;opening?:boolean;onFailure?:()=>void;
+  onDraw?:(view:RootState)=>void;opening?:boolean;onFailure?:()=>void;
   model:RobotHardware;slot:number;team:TeamId;wide:boolean;onInspect:()=>void;gallery?:boolean;children?:ReactNode;
 }){
   const reduced=useReducedMotion();
   const [attempt,setAttempt]=useState(0);
   const heads=gimbals[model.slot];
   const chassis=heads&&model.asset===heads.alternate?heads.base:model.asset;
-  const stage=useMemo(()=>createStage(!!model.drone_count,
-    isCustomAsset(model.asset)?[]:clipsFor(model)),[chassis,model.slot,model.drone_count,team,slot,wide,gallery,attempt]);
+  const pending=useRef(false);
+  const warming=gallery&&model.drone_count&&!touch&&!reduced?pending:undefined;
+  const stage=useMemo(()=>{
+    const clips=isCustomAsset(model.asset)?[]:clipsFor(model);
+    const view=createStage(!!model.drone_count,clips);
+    if(gallery&&clips.length&&!model.drone_count){
+      clips.push(...demonstrations);
+      if(model.slot===2711||model.slot===2712)clips.push({label:'登阶',at:0,duration:3});
+      view.pose.clock.gallery=galleryMotion(model);
+    }
+    return view;
+  },[chassis,model.slot,model.drone_count,team,slot,wide,gallery,attempt]);
   useLayoutEffect(()=>{
     if(stage.detail){stage.detail=undefined;stage.magnify(1);}
   },[model.asset,stage]);
-  const scene=<div className="bay-stage" aria-label={model.name+' · '+stageHint(!!stage.clips.length&&(!touch||!wide||gallery))}>
+  const scene=<div className="bay-stage" aria-label={model.name+' · '+(gallery&&!touch?'中键拖动视角 · 滚轮缩放':stageHint(!!stage.clips.length&&(!touch||!wide||gallery)))}>
     {gallery?<Backdrop/>:wide&&<div className="bay-orbit" key={team+slot+model.asset} aria-hidden="true"><i/><i/></div>}
     <PreviewBoundary key={attempt} onFailure={onFailure} onRetry={()=>{useGLTF.clear(robotAssetUrl(model.asset));setAttempt(a=>a+1);}}>
-      <Canvas frameloop="demand" shadows dpr={touch?window.devicePixelRatio:[1,1.5]} camera={{fov:33,near:.05,far:45}} gl={{antialias:!touch||options.quality==='high',alpha:true}}>
+      <Canvas frameloop="demand" shadows dpr={touch?(gallery?Math.min(1.75,window.devicePixelRatio):window.devicePixelRatio):[1,1.5]} camera={{fov:33,near:.05,far:45}} gl={{antialias:!touch||options.quality==='high',alpha:true}}>
         <Studio team={team}/>
         <Suspense fallback={<Html center position={[0,.7,0]}><span className="bay-loading">装载机体…</span></Html>}>
-          <Machine stage={stage} reduced={reduced} key={chassis+team+slot} model={model} slot={slot} team={team} onInspect={onInspect}/>
-          {onDraw&&<FirstFrame onDraw={onDraw}/>}
+          <Machine warming={warming} matrix={matrix} stage={stage} reduced={reduced} key={chassis+team+slot} model={model} slot={slot} team={team} onInspect={onInspect}/>
+          {stage.pose.clock.gallery&&<GalleryScene matrix={matrix} motion={stage.pose.clock.gallery} rotation={stage.rotation} team={team}/>}
+          {onDraw&&<FirstFrame warming={warming} key={gallery?model.slot+':'+model.asset:undefined} onDraw={onDraw}/>}
           {opening&&<FlightLines exitDuration={exitDuration}/>}
-          <HangarLights stage={stage} reduced={reduced}/>
+          <HangarLights stage={stage} reduced={reduced} gallery={gallery}/>
         </Suspense>
         <Lens opening={opening} stage={stage} wide={wide} gallery={gallery} reduced={reduced} model={model}/>
       </Canvas>
     </PreviewBoundary>
   </div>;
-  if(gallery)return <StageControls model={model} stage={stage} reduced={reduced} gallery>{scene}{children}</StageControls>;
+  if(gallery)return <StageControls model={model} stage={stage} reduced={reduced} gallery hintHost={hintHost}>{scene}{children}</StageControls>;
   return <>{scene}{!wide&&<StageControls model={model} stage={stage} reduced={reduced} gallery={false}/>}</>;
 }

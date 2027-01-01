@@ -75,7 +75,7 @@ fn run(state: &mut Option<Training>, mut request: Value) -> Result<Value, String
             if engine.court.name == rmuc_sim::RMUL_MAP {
                 for robot in &engine.robots {
                     let slot = robot.slot.to_string();
-                    if modes[&robot.team][&slot] == "ai" || (robot.slot == 7 && !*guide) {
+                    if modes[&robot.team][&slot] == "ai" {
                         request["commands"][&robot.team][&slot] = engine.league_action(&robot.team, robot.slot);
                     }
                 }

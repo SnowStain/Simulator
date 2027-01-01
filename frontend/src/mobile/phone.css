@@ -20,9 +20,9 @@
   .handset .bay-modes button,.handset .bay-modes button.bay-action{height:clamp(42px,12.5vh,68px);gap:12px;padding:0 14px}
   .handset .bay-modes strong,.handset .bay-modes .bay-action strong{font-size:clamp(16px,4.5vh,22px);letter-spacing:.06em}
   .handset .bay-modes .bay-action>svg:first-child{width:21px}
-  .handset .bay-rotator{bottom:9%;width:46vw;grid-template-columns:auto 1fr auto;gap:5px}
+  .handset .bay-rotator{bottom:9%;width:52vw;grid-template-columns:auto 1fr auto;gap:5px}
   .handset .bay-unit{min-width:0}
-  .handset .bay-unit strong{font-size:clamp(14px,1.9vw,22px);white-space:normal}
+  .handset .bay-unit strong{font-size:min(clamp(14px,1.9vw,22px),7.5cqw);letter-spacing:.01em;white-space:nowrap}
   .handset .bay-bottom{font-size:11px;min-height:23px}
   .handset .bay-dossier{max-height:calc(100dvh - var(--head) - 95px);overflow:auto;margin-bottom:10px}
   .handset .bay-dossier .bay-back{margin:0}
@@ -34,12 +34,6 @@
   .handset .prefs-body{min-height:0;gap:9px}
   .handset .bay-setting{padding-bottom:8px;gap:6px}
   .handset .bay-dialog .bay-action{height:40px;font-size:15px}
-  .handset .multiplayer :is(section,form){gap:8px}
-  .handset .multiplayer :is(p,footer){font-size:13px;line-height:1.4}
-  .handset .multiplayer footer{padding-top:8px}
-  .handset .multiplayer :is(label,section strong){font-size:15px}
-  .handset .multiplayer :is(.room-field,.room-empty,select){padding:8px 10px}
-  .handset .multiplayer .room-list button.room-row{min-height:52px;padding:6px 10px;gap:8px}
   .handset .room-row small{font-size:12px}
   .handset .lan>main{padding:0 2vw}
   .handset .lan-head{height:44px;gap:6px}
@@ -81,7 +75,7 @@
   @media(min-width:720px){
     .handset .lan>main:has(.lan-desk){display:grid;grid-template-columns:auto 1fr auto auto;grid-template-rows:45px;column-gap:10px;align-items:center}
     .handset .lan>main:has(.lan-desk)>:is(.lan-head,.lan-title){display:contents}
-    .handset .lan>main:has(.lan-desk) .lan-server{display:none}
+    .handset .lan>main:has(.lan-desk) :is(.lan-server,.lan-head>h1){display:none}
     .handset .lan>main:has(.lan-desk) .bay-tools{grid-area:1/4}
     .handset .lan>main:has(.lan-desk) .lan-title input{width:clamp(168px,22vw,250px)}
     .handset .lan>main:has(.lan-desk)>:not(.lan-head,.lan-title){grid-column:1/-1;min-width:0}
@@ -329,12 +323,21 @@
 @media(max-width:520px){
   .handset .seat-columns{grid-template-columns:minmax(0,1fr)}
 }
-.training-history{display:grid;place-items:center;min-height:100dvh;background:#0a1018;color:#eef6fa}
-.training-history section{padding:20px;width:min(560px,90vw);border-left:3px solid #70dfc2;background:#121f29}
-.training-history p{color:#bbc6cd;font-size:14px;line-height:1.6}
+.bay.training-history{
+  display:grid;grid-template-rows:auto 1fr;overflow:auto;
+  background:radial-gradient(ellipse at 22% 18%,#322062,transparent 65%),var(--night)
+}
+.training-history section{
+  place-self:center;display:grid;gap:14px;width:min(580px,90vw);padding:22px;
+  border:1px solid var(--edge);border-top:3px solid var(--violet);background:var(--menu-surface)
+}
+.training-history h2{font-size:20px;margin:0}
+.training-history p{color:var(--soft);font-size:14px;line-height:1.6;margin:0}
 .training-history nav{display:flex;gap:8px;flex-wrap:wrap}
-.training-history button,.training-replay .soul-transport :is(button,select){padding:0 12px;min-height:38px;font-size:14px;color:#eef6fa;background:#1e303d;border:1px solid #b2c6d252}
-.training-history button:last-child{background:#245864;border-color:#66dac9}
+.training-history nav button,.training-replay .soul-transport :is(button,select){
+  padding:0 12px;min-height:38px;font-size:14px;color:var(--glow);background:var(--menu-control);border:1px solid var(--edge)
+}
+.training-history nav button:last-child{background:var(--menu-primary);box-shadow:inset 4px 0 var(--signal);clip-path:var(--menu-cut);padding:0 22px}
 .handset .training-replay .soul-transport{gap:6px;padding:5px 1vw;justify-content:center}
 .handset .training-replay .soul-transport :is(button,select){padding:0 6px}
 

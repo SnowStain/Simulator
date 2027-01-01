@@ -1,3 +1,4 @@
+import {robotTeam} from './player/lineupNames';
 import {useState,type CSSProperties} from 'react';
 import type {Robot,TeamId} from './types';
 import {lineupPortrait} from './player/lineupPortrait';
@@ -17,7 +18,7 @@ function Portrait({robot,images,down=false}:{robot?:Robot;images:Images;down?:bo
     {robot&&<em>{robot.slot}</em>}
   </span>;
 }
-function label(r?:Robot){return r?(r.team==='red'?'红方':'蓝方')+r.slot+'号':'';}
+function label(r?:Robot){return r?(r.team==='red'?'红方':'蓝方')+r.slot+'号 '+robotTeam(r):'';}
 
 export function KillAnnouncement({killer,victim,team,title,images,age,duration,paused,recorded}:{
   killer?:Robot;victim?:Robot;team:TeamId;title:string;images:Images;age:number;duration:number;paused:boolean;recorded:boolean;

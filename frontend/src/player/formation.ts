@@ -1,6 +1,7 @@
 import {tr} from './options';
+import {robotTeam} from './lineupNames';
 import {BALANCE_CAD,BALANCE_THREE} from '../rmCad';
-import {RMUL_MAP,ROLE_NAMES,competitionTitle,type Frame,type RobotHardware,type RobotSkin,type Role,type TeamId,type TeamLineup} from '../types';
+import {RMUL_MAP,ROLE_NAMES,competitionTitle,type Frame,type Robot,type RobotHardware,type RobotSkin,type Role,type TeamId,type TeamLineup} from '../types';
 import playerModels from '../../../config/player_models_2027.json';
 import type {ControlMode,Formation} from './transport';
 
@@ -177,5 +178,6 @@ export function roleTitle(model:Pick<RobotHardware,'role'>){
 }
 
 export const teamTitle=(team:TeamId)=>team==='red'?tr('红方','紅方','Red','赤'):tr('蓝方','藍方','Blue','青');
-export const shortName=(model:RobotHardware)=>[2734,2735,2736,2737,2738,2774,2775,2776].includes(model.slot)?model.name:model.asset==='/assets/rm27/A234.glb'?'ARTINX 27 过洞大小 yaw 哨兵':model.name.split(' ').slice(1).join(' ')||model.name;
+export const watchTarget=(r:Robot)=>teamTitle(r.team)+' '+r.slot+' 号 · '+(robotTeam(r)||roleTitle(r));
+export {shortName} from './lineupNames';
 export const clock=(seconds:number)=>[Math.floor(seconds/60),Math.floor(seconds%60)].map(n=>String(n).padStart(2,'0')).join(':');

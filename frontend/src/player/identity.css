@@ -171,9 +171,10 @@
   .bay-back:enabled:is(:hover,:focus-visible) svg,.archive-heading button:is(:hover,:focus-visible) svg{translate:-3px}
   .bay-tools button:enabled:is(:hover,:focus-visible) svg{translate:0 -2px}
   .bay-pages button:is(:hover,:focus-visible,[aria-pressed=true]):before{scale:1 1.5}
-  .crew-tile>img,.competition-driver i,.bay-member .bay-art{transition:scale .24s cubic-bezier(.2,.72,.2,1)}
-  .crew-choice button:is(:hover,:focus-visible) .crew-tile>img,.competition-options button:is(:hover,:focus-visible) i,
+  .crew-tile>img,.competition-view img,.bay-member .bay-art{transition:scale .24s cubic-bezier(.2,.72,.2,1)}
+  .crew-choice button:is(:hover,:focus-visible) .crew-tile>img,
   .bay-member:is(:hover,:focus-visible) .bay-art,.atlas nav button:is(:hover,:focus-visible) i{scale:1.08}
+  .competition-options button:is(:hover,:focus-visible) .competition-view img{scale:1.018}
   .crew-choice button>svg,.bay-setting button[aria-pressed=true] svg,.prefs-languages button svg{animation:menu-check .22s ease-out}
   @keyframes menu-check{from{opacity:.4;scale:.7}65%{scale:1.12}}
 }

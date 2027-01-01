@@ -1,7 +1,8 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const T=require('three');
 const court=require('../config/rmul2027.json');
-const {leagueGeometry,leagueZoneTint}=require('../frontend/src/leagueField.ts');
+const {leagueGeometry,leagueZoneTint,createLeagueField}=require('../frontend/src/leagueField.ts');
+const {bindFieldBake,readFieldBake}=require('../frontend/src/fieldBake.ts');
 const {terrainHeight,pointInPolygon}=require('../frontend/src/terrain.ts');
 const {TEAM_COLORS}=require('../frontend/src/types.ts');
 
@@ -56,4 +57,37 @@ test('RMUL measured 3D surfaces match the Rapier probes including metal plate cl
       assert.equal(cast(.5,3.2,.41,-1,0,0),undefined);
     }
   } finally {top.dispose();side.dispose();mat.dispose();}
+});
+
+test('RMUL STEP colours and gloss survive the bake, with separate light above and below both tunnels',()=>{
+  const field=createLeagueField(court);
+  const bake=readFieldBake(require('node:fs').readFileSync('frontend/src/leagueBake.bin'));
+  const binding=bindFieldBake(field.root,bake);
+  try{
+    assert.ok(binding);
+    const [top,side]=field.root.children;
+    for(const mesh of [top,side]){
+      assert.equal(mesh.material.aoMap,binding.map);
+      assert.equal(mesh.material.vertexColors,true);
+      assert.equal(mesh.material.map,null);
+    }
+    const palette=new Set();
+    const {color,leagueGloss}=top.geometry.attributes;
+    for(let i=0;i<color.count;i++)palette.add(new T.Color().fromBufferAttribute(color,i).getHex());
+    for(const tint of [0xff0000,0x0002ff,0x00ff00])assert.ok(palette.has(tint));
+    for(const s of [-1,1]){
+      function probe(x,y,h){
+        const ray=new T.Raycaster(new T.Vector3(s*(x-6),h,s*(y-4)),new T.Vector3(0,-1,0));
+        const {uv1,face}=ray.intersectObject(top)[0];
+        const i=Math.floor(uv1.y*bake.height)*bake.width+Math.floor(uv1.x*bake.width);
+        return {light:bake.pixels[i],gloss:leagueGloss.getX(face.a)};
+      }
+      const plate=probe(3.5,.54,.8),under=probe(3.5,.54,.18),open=probe(1,4,.8);
+      assert.ok(plate.light>235&&open.light>235);
+      assert.ok(under.light<plate.light-40);
+      assert.ok(probe(2.48,3.1,.8).light<open.light-40);
+      const desk=probe(.375,.225,.8);
+      assert.ok(plate.gloss>desk.gloss&&desk.gloss>open.gloss);
+    }
+  }finally{binding?.dispose();field.dispose();}
 });

@@ -10,6 +10,9 @@ import catalog from '../player/catalog.json';
 import {prepareRobotScene} from '../frontend/src/customModels';
 import {robotSurface} from '../frontend/src/robotFinish';
 import {occlusionKey} from '../frontend/src/robotOcclusion';
+import {matrixBody} from '../frontend/src/armorChassis';
+import {mountMatrixArmor} from '../frontend/src/matrixArmor';
+import {robotStrips} from '../frontend/src/robotStrips';
 
 const {models,builtin_skins}=catalog['drive/models'];
 const vehicles=Object.values(models);
@@ -39,6 +42,32 @@ for(const url of urls){
     groups.set(parent,list);
   });
   let count=0;
+  // Only welded shells change a link's occlusion. Keep both index streams
+  // and trace the new housing in the same rigid frame as its chassis.
+  const variants=new Map<T.Mesh,T.BufferGeometry>();
+  for(const list of groups.values())for(const group of list)for(const m of group){
+    const body=matrixBody(m.geometry,occlusionKey(m.geometry));
+    if(body)variants.set(m,body);
+  }
+  if(variants.size){
+    const strips=robotStrips(root,url),release=mountMatrixArmor(strips,'4');
+    if(!release)throw Error('Missing matrix armor '+url);
+    root.updateMatrixWorld(true);
+    for(const [mesh,body] of variants){
+      const key=occlusionKey(body)!,{position,normal}=body.attributes;
+      if(seen.has(key))continue;
+      seen.set(key,position.count);
+      const inverse=mesh.matrixWorld.clone().invert();
+      const blockers=[...variants.keys(),...strips.plates].filter(o=>o!==mesh).map(o=>{
+        const g=o.geometry.clone().applyMatrix4(new T.Matrix4().multiplyMatrices(inverse,o.matrixWorld));
+        return {key:0,needed:false,position:g.attributes.position.array,normal:g.attributes.normal.array,index:g.index?.array};
+      });
+      jobs.push({parts:[{key,needed:true,position:position.array,normal:normal.array,index:body.index!.array},...blockers],
+        scale:mesh.matrixWorld.getMaxScaleOnAxis(),cost:position.array.length});
+      count+=position.count;
+    }
+    release();
+  }
   for(const list of groups.values())for(const group of list){
     const parts=group.map(({geometry:g})=>{
       const key=occlusionKey(g),{position,normal}=g.attributes;

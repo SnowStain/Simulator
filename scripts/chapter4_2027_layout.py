@@ -5,7 +5,7 @@ Figure 4-5 is the placement reference (base 2411, fortress 6571, central highlan
 4-9..4-38. Unlabelled outlines and the floor markings were measured on the module drawings
 after calibrating each figure on its own dimension lines (figures 4-9, 4-25..4-27, 4-35:
 57..192 px/m) and cross-checked on the calibrated plan of figure 4-5 (25 px/m); those values
-carry their figure in the comments. The blue half is a 180 degree rotation of the red half.
+carry their figure in the comments. The blue half rotates 180 degrees except where V1.1 STEP contours are listed separately.
 Darts, the radar base and electronic countermeasures are outside this court.
 """
 import math
@@ -97,7 +97,12 @@ NEAR_TUNNEL_Y = (round(FAR_TUNNEL_Y-.4-FAR_TUNNEL_WALL-.8, 6), round(FAR_TUNNEL_
 NEAR_TUNNEL_RAIL = .155
 # Figure 4-34: the outpost's 100 mm base plate (650 wide) is the 400 mm pedestal's top on the
 # 300 mm deck; the outpost's own dimensions (armor 1116-1316, top 1578) start at its underside.
-OUTPOST_PLINTH = .10
+# V1.1 #1992263 top, measured vertically from the sloping floor.
+# The tower datum stays on the 300 mm deck.
+OUTPOST_TOP = .45282191842
+OUTPOST_PLINTH = OUTPOST_TOP - .30
+OUTPOST_FOOT = [[10.598918, 11.764168], [10.598918, 10.964442], [11.014604, 10.964442],
+                [11.248918, 11.198676], [11.248918, 11.529934], [11.014604, 11.764168]]
 ACCESS_FOOT_X = round(NEAR_TUNNEL_ROOF_X-.175-.44, 6)
 ACCESS_TOP_X = round(ACCESS_FOOT_X-ROAD/math.tan(math.radians(11)), 6)
 # Figure 4-26: 6682+2717 long, 4131 deep, 4586 bottom edge, 1140 tongue, 23 degree slope.
@@ -114,9 +119,16 @@ RUNE_GANTRY = dict(face_offset_m=.35, hub_height_m=2.3, arm_radius_m=.7,
                    hangar_platform_m=.40, hangar_pad_m=.40, hangar_platform_above_plinth_m=1.2,
                    hangar_platform_center_m=1.40)
 CORE_INITIAL_POSE = [-.2, .2, .8, 0, 90, 0]
-# Figure 4-9: the robot start zone is an irregular hexagon (outer edge of its 52 mm white
-# line): flat sides at x 770 (2385 long) and 4245 (1692 long), points at x 2208, 4045 apart.
-START_ZONE = [[2.208, 5.4775], [4.245, 6.654], [4.245, 8.346], [2.208, 9.5225], [.77, 8.6925], [.77, 6.3075]]
+# STEP V1.1 #38564. Join the outside edges across the two gaps.
+# Red (#34698/#29385) and blue (#34744/#29429) have different chamfers.
+START_ZONES = {
+    'red': [[.77030, 6.32857], [2.20779, 5.49863], [3.57253, 6.28657], [5.05642, 6.28657],
+            [5.39309, 6.52223], [5.39314, 8.51978], [5.05647, 8.75544], [3.57253, 8.75544],
+            [2.20779, 9.54338], [.77030, 8.71344]],
+    'blue': [[27.22970, 8.67143], [25.79221, 9.50137], [24.35452, 8.67132], [22.87059, 8.67132],
+             [22.57997, 8.38080], [22.57997, 6.57722], [22.87059, 6.28670], [24.35448, 6.28670],
+             [25.79221, 5.45662], [27.22970, 6.28656]],
+}
 # Figure 4-25: fortress, pointy-ended hexagon 2107 across flats, 150 high, 20 degree sides.
 # On the field (figure 4-5) its points face along the long axis: vertices at +-x.
 FORTRESS_OUTER_R = 2.107/math.sqrt(3)
@@ -164,36 +176,18 @@ def octagon(x, y, width, chamfer):
     return [[x-c, y-h], [x+c, y-h], [x+h, y-c], [x+h, y+c], [x+c, y+h], [x-c, y+h], [x-h, y+c], [x-h, y-c]]
 
 
-def inset_convex(points, d):
-    """Convex polygon offset inward by d (counter- or clockwise input)."""
-    n = len(points); area = sum(points[i][0]*points[(i+1) % n][1]-points[(i+1) % n][0]*points[i][1] for i in range(n))
-    sign = 1 if area > 0 else -1
-    lines = []
-    for i in range(n):
-        (x1, y1), (x2, y2) = points[i], points[(i+1) % n]; L = math.hypot(x2-x1, y2-y1)
-        nx, ny = -sign*(y2-y1)/L, sign*(x2-x1)/L  # inward normal
-        lines.append(((x1+nx*d, y1+ny*d), (x2-x1, y2-y1)))
-    out = []
-    for i in range(n):
-        (p1, d1), (p2, d2) = lines[i-1], lines[i]
-        den = d1[0]*d2[1]-d1[1]*d2[0]; t = ((p2[0]-p1[0])*d2[1]-(p2[1]-p1[1])*d2[0])/den
-        out.append([p1[0]+d1[0]*t, p1[1]+d1[1]*t])
-    return out
+# V1.1 #4082210 and #4082276. Ordered centre lines of the 40 mm
+# corners, with a gap toward the extended starting area.
+FORTRESS_MARKS = [
+    [[5.812,6.481],[5.8884,6.3266],[6.0608,6.3266]],
+    [[7.0814,6.3266],[7.2538,6.3266],[7.3302,6.481]],
+    [[7.7596,7.3498],[7.8339,7.5],[7.7585,7.6525]],
+    [[7.3297,8.5197],[7.2538,8.6733],[7.0832,8.6733]],
+    [[6.061,8.6733],[5.8885,8.6733],[5.8128,8.5201]],
+]
 
 
-def fortress_brackets():
-    # Fortress outline brackets (figures 4-5 and 4-8): 1.17 m from the centre across the flats, their corners 0.677 m
-    # either side, the side points 1.28 m out; the upper brackets end with a 0.14 m tick past the side point, the bottom
-    # one with 0.15 m ticks up toward them; 0.15 m pieces along the top flat.
-    fx, fy = FORTRESS; A, C, Rs = 1.17, .677, 1.28
-    brackets = []
-    for s_ in (-1, 1):
-        brackets.append([[fx+s_*(C-.15), fy-A], [fx+s_*C, fy-A], [fx+s_*Rs, fy], [fx+s_*(Rs-.08), fy+.115]])
-    brackets.append([[fx-C-.075, fy+A-.13], [fx-C, fy+A], [fx+C, fy+A], [fx+C+.075, fy+A-.13]])
-    return [[[round(x, 4), round(y, 4)] for x, y in line] for line in brackets]
-
-
-def markings(p):
+def markings(p, team):
     """Floor paint of one half (red coordinates; `p` rotates them for blue), measured on the
     module drawings: team lines 30 mm (drawn 36 mm), white lines 40..50 mm (figure 4-9: 52 mm).
     Each entry: team ('red'/'blue') or None for white, points, closed, width."""
@@ -229,15 +223,19 @@ def markings(p):
                     [(.1669, .419), (.2419, .419), (.4838, 0), (.4463, -.065)]):
         team_lines.append([[fx+dx, fy+dy] for dx, dy in bracket])
     out = [dict(team='red', points=pts, closed=False, width=.03) for pts in team_lines]
-    # Base stripes (figure 4-9): seven 34 mm lines at 161.5 mm pitch from the side wall to
-    # x 1651, three at 200 mm pitch from x 3274 to 4185.
-    out += [dict(team='red', points=[[0.0, 7.5+k*.1615], [1.651, 7.5+k*.1615]], closed=False, width=.034) for k in range(-3, 4)]
-    out += [dict(team='red', points=[[3.274, 7.5+k*.2], [4.185, 7.5+k*.2]], closed=False, width=.034) for k in (-1, 0, 1)]
-    # Start zone (figure 4-9): centre line of the 52 mm outline, its flat sides broken where
-    # the stripes pass (y 6.755..8.255 at x 770, 7.099..7.906 at x 4245).
-    z = inset_convex(START_ZONE, .026)
-    white.append(([[z[5][0], 6.755], z[5], z[0], z[1], [z[1][0], 7.099]], .05))
-    white.append(([[z[2][0], 7.906], z[2], z[3], z[4], [z[4][0], 8.255]], .05))
+    # STEP centre lines for non-mesh field views. The raised print itself
+    # is triangulated directly in bake_step_paint.py.
+    out += [dict(team='red', points=[[0, 7.52+k*.161], [1.6547, 7.52+k*.161]], closed=False, width=.04) for k in range(-3, 4)]
+    out += [dict(team='red', points=[[3.2653, 7.52+k*.201], [5.3553 if k else 5.2653, 7.52+k*.201]], closed=False, width=.04) for k in (-1, 0, 1)]
+    # Express both outlines in p's local coordinates before the team rotation.
+    for points in (START_ZONES[team][:5], START_ZONES[team][5:][::-1]):
+        edge = [p(v) for v in points]
+        a, b, c, d, e = edge
+        sign = 1 if a[1] < 7.5 else -1
+        white.append(([[a[0]+.03, a[1]+sign*.44557], [a[0]+.03, a[1]+sign*.01732],
+                       [b[0], b[1]+sign*.03464], [c[0]-.00804, c[1]+sign*.03],
+                       [d[0]-(.00946 if team=='red' else .01243), d[1]+sign*.03],
+                       [e[0]-(.01721 if team=='red' else .02121), e[1]+sign*(.02456 if team=='red' else .02121)]], .06))
     # Deck (figure 4-27 rows, 57 px/m; figure 4-35 agrees): inner white line of the central card, the outpost card's
     # L and the dash between them.
     white.append(([[12.61, 2.69], [12.61, 3.83], [11.201, 5.856], [11.201, 9.517], [11.83, 10.98]], .045))
@@ -247,7 +245,7 @@ def markings(p):
     # line, outer side at x 8.348, 45 degree chamfers of 0.226 m on the outer corners, open toward the band.
     white.append(([[9.15, 6.09], [8.574, 6.09], [8.348, 6.316], [8.348, 8.684], [8.574, 8.91], [9.15, 8.91]], .045))
     white.append((SUPPLY_LINE, .04))
-    white.extend((line, .03) for line in fortress_brackets())
+    out.extend(dict(team='red', points=line, closed=False, width=.04) for line in FORTRESS_MARKS)
     # Dart station: a 0.65 m bracket off its field end (figures 4-5 and 4-8).
     white.append(([[2.217, .52], [2.267, .57], [2.267, 1.12], [2.217, 1.17]], .03))
     # Road crossing cards (figure 4-8, 4-35): 100 mm chamfers, open at the step between them.
@@ -310,6 +308,19 @@ def edge_ramp(identifier, a, b, outward, low, high, degrees, page):
     mid = [(a[0]+b[0])/2, (a[1]+b[1])/2]
     value.update(kind='ramp', ramp_start=[mid[0]+o[0], mid[1]+o[1]], ramp_end=mid, base_elevation=low, slope_deg=degrees)
     return value
+
+
+def far_roof(team):
+    # V1.1 #2637543, pitched soffit. Ten strips bound the vertical error
+    # of horizontal colliders to 1.22 mm, including the ends over the rails.
+    x = 13.80127510 if team == 'red' else 13.84872489
+    span = (1.03339881 - .10371750) / 10
+    for k in range(10):
+        start = 1.03339881 - (k+1)*span
+        y = 15 - start - span if team == 'red' else start
+        yield dict(id=team+'_far_tunnel_roof', x=x, y=round(y,9), w=.35, h=span, kind='barrier',
+                   rotation=0, bottom=round(.45015425434 + (start+span/2)*math.tan(math.radians(FLOOR_SLOPE_DEG)),9),
+                   height=.02010689, source_page=59)
 
 
 def make_court():
@@ -492,7 +503,7 @@ def make_court():
         for y, outer in ((tun[0]+FAR_TUNNEL_WALL/2, -1), (tun[1]-FAR_TUNNEL_WALL/2, 1)):
             line_wall(team+'_far_tunnel_side', p([fx0, y]), p([fx1, y]), FAR_TUNNEL_WALL, .27, 59, bottom=ROAD,
                       chamfer=[outer, 'ends'], chamfer_m=.05)
-        line_wall(team+'_far_tunnel_roof', p([14.0, tun[0]]), p([14.0, tun[1]]), .35, .02, 59, bottom=ROAD+.25)
+        walls.extend(far_roof(team))
         # Low kerbs: the trapezoid's north edge, the road's west wall (x 3.51..3.71) and north
         # wall (y 11.06..11.21 up to x 5.60, figure 4-35), which ends in a tapered guard block
         # standing on the floor beside the slope's top end (x 5.60..6.84, out to y 10.77).
@@ -514,7 +525,7 @@ def make_court():
         terrain.append(polygon(team+'_base_pedestal', list(map(p, bp)), .2, 37))
         # Outpost pedestal (figure 4-34): the outpost stands 400 mm above the field.
         op = p(OUTPOST)
-        terrain.append(polygon(team+'_outpost_pedestal', [[op[0]+.33*math.cos(a), op[1]+.33*math.sin(a)] for a in [k*math.tau/8 for k in range(8)]], .40, 56))
+        terrain.append(polygon(team+'_outpost_pedestal', list(map(p, OUTPOST_FOOT)), OUTPOST_TOP, 56))
         # ---- Supply area: workbench and resource station against the west wall.
         wb = WORKBENCH
         line_wall(team+'_workbench', p([wb['x'][0], sum(wb['y'])/2]), p([wb['x'][1], sum(wb['y'])/2]), wb['y'][1]-wb['y'][0], wb['top'], 46)
@@ -529,13 +540,14 @@ def make_court():
                              top_m=wb['top'], size_m=[wb['x'][1]-wb['x'][0], wb['y'][1]-wb['y'][0]],
                              dock_point=p([wb['x'][1]+.42, sum(wb['y'])/2])))
         # ---- Buff points (figure 5-23).
-        add_zone(team+'_base', 'base', base, 1.8, team, list(map(p, START_ZONE)))
-        # Join adjacent white endpoints across the three gaps, retaining the short returns.
-        left, right, bottom = fortress_brackets()
-        boundary = right + bottom[::-1] + left[::-1]
+        start = START_ZONES[team]
+        add_zone(team+'_base', 'base', base, max(math.dist(base, v) for v in start), team, start)
+        zones[-1]['source'] = 'RMUC2027 STEP V1.1.0 #38564 start outline'
+        # As for the other cards, join adjacent ends across unpainted gaps.
+        boundary = [point for line in FORTRESS_MARKS for point in line]
         add_zone(team+'_fortress', 'fortress', fort, max(math.dist(FORTRESS, v) for v in boundary),
                  team, list(map(p, boundary)))
-        zones[-1]['source'] = '2027 figures 4-5 and 4-8 fortress white outline'
+        zones[-1]['source'] = 'RMUC2027 STEP V1.1.0 fortress corner marks'
         add_zone(team+'_supply', 'supply', p([1.4, 13.0]), .9, team, list(map(p, SUPPLY_AREA)))
         add_zone(team+'_resource', 'resource', p([RESOURCE_HUB[0]+.62, RESOURCE_HUB[1]]), .55, team)
         add_zone(team+'_workbench', 'workbench', fixtures[-1]['dock_point'], .45, team)
@@ -563,7 +575,7 @@ def make_court():
             for order, pt in enumerate(cards):
                 add_zone(team+f'_{name}_{order}', 'tunnel', p(pt), .30 if order != 1 else .17,
                          group=team+'_'+name, order=order, card_elevation=TUNNEL_CARD_PLANES[name][order])
-        paint.extend(dict(m, team=team if m['team'] else None) for m in markings(p))
+        paint.extend(dict(m, team=team if m['team'] else None) for m in markings(p, team))
         icon_list.extend(icons(p))
 
     # ---- Rune gantry and hangar platforms (figures 4-28..4-33).

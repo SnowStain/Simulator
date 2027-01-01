@@ -22,7 +22,7 @@ export function briefing(d:Drill,f:Frame,route:RouteCue){
         '弹药到手！超电能短时加速，赶路、抢点、脱身都用得上。'];
       case 'spin':return ['底盘转，准星稳','小陀螺能让对手更难连续打中同一块装甲。盯住前方，试着让底盘转过半圈。','按住 Shift　'+keyLabel('KeyA')+' / '+keyLabel('KeyD')+' 选方向','底盘已转 '+Math.round(d.turning*180/Math.PI)+'°','看到了吗？底盘在转，云台仍能瞄准。别忘了留意超电余量。'];
       case 'climb':return ['对准路沿，上公路','向公路方向转动云台，正对路沿加速登阶。3 秒内从低处依次压过两张公路卡，就能拿到防御增益。',w+' + '+keyLabel('KeyX')+' 按住登阶',d.climbed?'越过路沿，继续前进':'前方路沿　↑','公路跨越成功！防御 +25%，持续 5 秒，冷却 15 秒。首次完成这一类地形跨越还得 300 经验。'];
-      case 'jump':return ['大跳越过第一道凸起','沿箭头助跑，腾空越过减速带第一道凸起再落地。',keyLabel('KeyZ')+' 大跳','公路起跳区','漂亮！平步跨过了减速带。地形增益要按顺序压卡，原地跳不会加成。'];
+      case 'jump':return ['大跳跨过隧道口','对准洞口中线助跑，跳过横梁，在另一侧落地。',keyLabel('KeyZ')+' 大跳','远高地隧道助跑区','漂亮！平步跳过了隧道横梁。'];
       case 'rune':return ['点亮五片，激活机关',f.runes.red.status==='activating'?'每亮一片就跟踪、单发。等下一片亮起再打，打到暗片会重置。':'停稳后抬头看机关。切到能量机关自瞄，再长按启动。',
         f.runes.red.status==='activating'?'按住右键追踪　每片点一次左键':keyLabel('KeyQ')+' 切换自瞄　'+keyLabel('KeyF')+' 按住 2 秒',
         '亮片　'+f.runes.red.hit_count+' / 5','机关激活！小能量机关提供 45 秒 25% 防御，经验翻倍。转向公路，沿箭头去登阶。'];
@@ -56,15 +56,15 @@ export function briefing(d:Drill,f:Frame,route:RouteCue){
     const g=d.goal(f),turn=Math.abs(route.turn)*180/Math.PI;
     const direction=turn<12?'正前方':(route.turn>0?'向右':'向左')+'转 '+Math.round(turn)+'°';
     if(d.scene==='jump'&&d.arrived){
-      const aligned=turn<22,go=r.vx<-.55;
-      const keys=d.jumped?'保持方向，等落地':!aligned?(touch?'滑动右侧转向':'移动鼠标对准箭头'):
+      const aligned=turn<22,go=r.vx>.55&&r.x-g.x>=.65;
+      const keys=d.jumped||d.jumpQueued?'保持方向，等落地':!aligned?(touch?'滑动右侧转向':'移动鼠标对准箭头'):
         go?(touch?'现在点大跳':w+' + '+keyLabel('KeyZ')+' 现在大跳'):(touch?'推摇杆助跑，再点大跳':w+' 助跑 → '+keyLabel('KeyZ')+' 大跳');
       return {title,text,keys,focus:direction,success};
     }
     const aim=touch?'滑动右半屏转向':'点击画面锁鼠，移动鼠标转向';
     const step=route.stairs||d.arrived;
     const target=g.heading!==undefined&&route.total<.55;
-    const hint=d.retryJump?'退回平地再试一次。留足助跑距离，用大跳越过第一道凸起。':d.retryClimb?'别掉头！沿虚线倒回助跑区。停稳对正，再登阶连续压过两张卡。':target?'靠近工位时底盘会减速对齐。对准中心后松开移动，等车停稳。':
+    const hint=d.retryJump?'退回平地再试一次。留足助跑距离，用大跳跨过隧道口。':d.retryClimb?'别掉头！沿虚线倒回助跑区。停稳对正，再登阶连续压过两张卡。':target?'靠近工位时底盘会减速对齐。对准中心后松开移动，等车停稳。':
       step?'先对齐箭头，正对台阶。登阶时保持前进，别在两张卡之间停下来。':
       d.scene==='fortress'?'沿台阶下坡，正对堡垒中间开超电冲坡。驶入堡垒后松开移动，守满 10 秒。':
       d.scene==='drive'?text:!route.final?'沿箭头绕过障碍，沿虚线开到下一处转弯。'+aim+'。':

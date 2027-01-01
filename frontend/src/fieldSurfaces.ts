@@ -5,7 +5,7 @@ import {normalPixels,renderGrain,type GrainPixels} from './fieldGrain';
 
 export type FieldSurface='rubber'|'aggregate'|'powder'|'solid';
 
-// The raised STEP faces carry the three inner bars on each side of #24852.
+// The raised STEP faces carry the three inner bars on each side of #38564.
 // The GLB also draws narrower strips above them. Their meshes continue up
 // the base and around the high platforms, so remove only the floor triangles.
 export function bindStepFloorPaint(root:THREE.Object3D){
@@ -18,7 +18,7 @@ export function bindStepFloorPaint(root:THREE.Object3D){
     const source:THREE.BufferGeometry=mesh.geometry;
     const {index,attributes:{position}}=source;
     if(!index)return;
-    // STEP bars are 920 x 40 mm, 201 mm apart. Include the legacy 8 mm
+    // The old 920 mm overlays sit inside the longer V1.1 stripes. Include the legacy 8 mm
     // stand-off from the sloping mat, but never trim a face rising off it.
     const onMat=new Uint8Array(position.count);
     for(let i=0;i<position.count;i++){
@@ -75,7 +75,7 @@ export function fieldFinish(root:THREE.Object3D,width:number,depth:number,relief
     }
   });
   if(!surfaces.size)return;
-  const stepFloor=root.getObjectByName('StepFloor')?.userData.stepInstance===24852;
+  const stepFloor=root.getObjectByName('StepFloor')?.userData.stepInstance===38564;
   const {grain,normal}=fieldGrain(reliefDetail),relief=fieldRelief(root,width,depth);
   return {surfaces,relief,grain,normal,stepFloor,dispose(){
     relief.map.dispose();grain.dispose();normal?.dispose();

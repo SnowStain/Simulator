@@ -480,14 +480,14 @@ fn only_ground_robots_can_spend_coins_on_remote_health_or_revive() {
 }
 
 #[test]
-fn fortress_contact_follows_all_three_white_brackets_and_their_gaps() {
+fn fortress_contact_follows_all_five_v11_team_marks_and_their_gaps() {
     let mut m = court();
     let i = robot(&m, "red-3");
     for id in ["red_fortress", "blue_fortress"] {
         let z = card(&m, id);
         let paint = m.court.field_geometry["paint"].as_array().unwrap();
         let mut edges = 0;
-        for line in paint.iter().filter(|line| line["team"].is_null()) {
+        for line in paint.iter().filter(|line| line["team"] == id.split('_').next().unwrap() && line["width"] == 0.04) {
             let points: Vec<[f64; 2]> = serde_json::from_value(line["points"].clone()).unwrap();
             for pair in points.windows(2) {
                 if z.polygon.contains(&pair[0]) && z.polygon.contains(&pair[1]) {
@@ -495,8 +495,8 @@ fn fortress_contact_follows_all_three_white_brackets_and_their_gaps() {
                 }
             }
         }
-        assert_eq!(edges, 9);
-        assert_eq!(z.polygon.len(), 12);
+        assert_eq!(edges, 10);
+        assert_eq!(z.polygon.len(), 15);
         place_on_card(&mut m, i, id);
         for (a, b) in z.polygon.iter().zip(z.polygon.iter().cycle().skip(1)) {
             let dx = (a[0] + b[0]) / 2.0 - z.x;

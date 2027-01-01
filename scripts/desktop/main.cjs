@@ -101,11 +101,26 @@ function start() {
   });
   timeout=setTimeout(()=>fail('本机游戏启动超时，请重新打开游戏。'),60000);
 }
-function confirmExit(){
-  if(quitting||!win||win.isDestroyed())return true;
-  return dialog.showMessageBoxSync(win,{type:'question',title:name,message:'确定退出 ARTINX-Soul？',
-    detail:hosting?'退出将关闭本机主持的房间，并断开所有玩家。':'退出将结束本机对局并断开联机连接。',
-    buttons:['取消','退出游戏'],defaultId:0,cancelId:0})===1;
+let asking=false;
+async function question(title,detail,action){
+  if(asking||!win||win.isDestroyed())return false;
+  asking=true;
+  try{
+    const {askSoul}=await import('./decision.mjs');
+    const args=JSON.stringify([title,detail,action,'取消','danger']);
+    return await win.webContents.executeJavaScript('('+askSoul.toString()+')(...'+args+')');
+  }catch{
+    // Keep a way out if the renderer has already crashed.
+    return win.isDestroyed()||win.webContents.isCrashed();
+  }finally{asking=false;}
+}
+function requestExit(e){
+  if(quitting||!win||win.isDestroyed())return;
+  e.preventDefault();
+  const detail=hosting?'退出将关闭本机主持的房间，并断开所有玩家。':'退出将结束本机对局并断开联机连接。';
+  void question('退出游戏？',detail,'退出游戏').then(ok=>{
+    if(ok&&!quitting){quitting=true;app.quit();}
+  });
 }
 if(!app.requestSingleInstanceLock())app.quit();
 else {
@@ -113,7 +128,7 @@ else {
   app.on('browser-window-created',(_,window)=>safeWindow(window));
   app.on('window-all-closed',()=>app.quit());
   app.on('before-quit',e=>{
-    if(!quitting&&!confirmExit()){e.preventDefault();return;}
+    if(!quitting&&win&&!win.isDestroyed()){requestExit(e);return;}
     quitting=true;
     if(!child||child.exitCode!==null)return;
     e.preventDefault();
@@ -133,7 +148,7 @@ else {
     });
     win=new BrowserWindow({title:name,width:1440,height:900,minWidth:900,minHeight:540,show:false,
       icon:path.join(__dirname,'icon.png'),backgroundColor:'#100b1c',autoHideMenuBar:true,webPreferences:privatePrefs});
-    win.on('close',e=>{if(!confirmExit())e.preventDefault();else quitting=true;});
+    win.on('close',requestExit);
     win.webContents.on('before-input-event',(event,input)=>{
       if(input.type!=='keyDown'||input.isAutoRepeat)return;
       if(input.key==='F11'||(input.alt&&input.key==='Enter')){
@@ -142,7 +157,7 @@ else {
       if(input.key==='F5'||((input.control||input.meta)&&input.code==='KeyR'))event.preventDefault();
       if((input.control||input.meta)&&input.code==='KeyM'&&home&&!hosting&&win.webContents.getURL()!==home){
         event.preventDefault();
-        if(dialog.showMessageBoxSync(win,{message:'离开当前页面，返回游戏主菜单？',buttons:['取消','返回主菜单'],cancelId:0})===1)navigate(home);
+        void question('返回主菜单？','将离开当前页面。','返回主菜单').then(ok=>{if(ok&&!hosting)navigate(home);});
       }
     });
     await win.loadURL(splash);

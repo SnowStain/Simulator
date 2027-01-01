@@ -50,7 +50,7 @@ pub(super) fn summary(a: &Shared, r: &Room) -> V {
     } else {
         ["阵容展示", "裁判系统自检", "开赛倒计时", "比赛中"][r.stage as usize]
     };
-    json!({"map":r.map(),"watching":(4-a.watchers.available_permits()+r.cloud.watching()).min(4),"watch_limit":4,"browser":a.url.starts_with("https://"),"thresholds":rmuc_sim::config().rulebook_2027["experience"]["thresholds"],"url":a.url,"stage":stage,"busy":r.busy,"seats":seats,"total":r.players.len(),"ready":r.players.iter().filter(|p|p.ready).count(),"remaining":remaining,"match":summary,"error":null})
+    json!({"map":r.map(),"armor_style":r.armor_style(),"watching":(4-a.watchers.available_permits()+r.cloud.watching()).min(4),"watch_limit":4,"browser":a.url.starts_with("https://"),"thresholds":rmuc_sim::config().rulebook_2027["experience"]["thresholds"],"url":a.url,"stage":stage,"busy":r.busy,"seats":seats,"total":r.players.len(),"ready":r.players.iter().filter(|p|p.ready).count(),"remaining":remaining,"match":summary,"error":null})
 }
 pub(super) fn target(a:&Shared)->Shared {
     a.directory.lock().unwrap().first().unwrap_or_else(||a.clone())
@@ -70,11 +70,16 @@ pub(super) fn change(a: &Shared, path: &str, q: V) -> Result<V, String> {
     let a=&selected;
     let mut r = a.room.lock().unwrap();
     match path {
+        "armor" if r.dedicated => {
+            r.choose_armor(&q)?;
+            Ok(summary(a, &r))
+        }
         "map" => {
             if r.busy || !r.players.is_empty() {
                 return Err("请在房间无人入座时切换比赛模式".into());
             }
             r.league = requested_map(&q)?;
+            r.matrix_armor = false;
             Ok(summary(a, &r))
         }
         "role" => {

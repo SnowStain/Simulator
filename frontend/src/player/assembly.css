@@ -11,7 +11,25 @@
 .bay-prepare .bay-veil{background:linear-gradient(90deg,#090613de,transparent 39% 61%,#090613de),linear-gradient(#090613c9,transparent 32% 54%,#090613ef 90%)}
 .bay-prepare :is(button,select):focus-visible{outline-offset:-3px}
 .bay .competition-picker{border:1px solid var(--violet);border-left:3px solid var(--signal);background:var(--iris);padding:7px 10px;font:700 clamp(13px,1.1vw,18px) var(--display);cursor:pointer}
-.bay-top .competition-picker{margin-left:1vw;zoom:var(--menu-scale,1)}
+.bay .armor-nav{display:flex;align-items:center;gap:clamp(6px,1vw,16px);zoom:var(--menu-scale,1);flex:none}
+.bay .armor-nav button.menu-back{
+  display:inline-flex;align-items:center;justify-content:center;gap:.6em;
+  background:transparent;color:var(--glow);font:650 clamp(13px,1vw,18px)/1.3 var(--display);
+  padding:.63em 1em .63em 0;border:0;border-right:1px solid var(--edge)
+}
+.bay-top .armor-nav{margin-right:.6vw}
+.bay-prepare .bay-tools:has(.competition-picker) button span{display:none}
+@media(min-width:1191px) and (min-height:681px){
+  .bay.atlas{--atlas-head:clamp(60px,9vh,100px)}
+  .bay.atlas .atlas-bar{padding-left:calc(clamp(16px,3.4vw,92px) - 2vw);padding-bottom:1px}
+}
+@media(max-width:1100px){
+  .bay .armor-nav button.menu-back{font-size:0;gap:0;padding:0;width:34px;height:34px}
+}
+@media(max-width:760px){
+  .bay .armor-nav button.menu-back{width:28px}
+  .bay-top .bay-tools .competition-picker{max-width:12vw}
+}
 .bay .competition-picker option{background:var(--raised)}
 .bay .competition-picker:disabled{cursor:default}
 @media(max-width:810px){
@@ -64,7 +82,6 @@
 .bay-art{width:min(6vw,10vh);height:82%;flex:none;overflow:clip;display:grid;place-items:center;background:radial-gradient(ellipse,#ac8cf73b,transparent 73%)}
 .bay-art i,.bay-art img{display:block;width:100%;aspect-ratio:8/5;object-fit:contain;filter:brightness(1.34) drop-shadow(0 2px 4px #09051b80)}
 .bay-member strong{display:block;font-size:clamp(15px,1.25vw,24px)}
-.bay-member small{display:block;white-space:normal;overflow-wrap:anywhere;text-wrap:balance;font-size:clamp(12px,.94vw,18px);line-height:1.18;font-weight:500;margin-top:2px;color:var(--glow)}
 .bay-member span,.bay-row .bay-edit{font-size:clamp(12px,.93vw,17px);white-space:nowrap;color:var(--soft);gap:5px;flex:none}
 .bay-row .bay-edit{width:24%;padding:0;flex-direction:column;border-left:1px solid var(--edge)}
 .bay-row .bay-edit:enabled:is(:hover,:focus-visible){color:white;background:var(--iris)}
@@ -103,7 +120,7 @@
   background:linear-gradient(transparent 0%,#9d67ff75 74%,#ceff68);clip-path:polygon(12% 0,100% 0,91% 100%,3% 100%);
   animation:bay-boost .67s ease-out both;
 }
-.bay-quick button[aria-pressed=true],.atlas .pose-list button[aria-pressed=true]{
+.bay-quick button[aria-pressed=true]{
   background:linear-gradient(130deg,#6532d0,#422089);box-shadow:inset 0 -2px var(--signal),0 0 12px #9658ff70;
 }
 @keyframes bay-charge{from{transform:translateX(-88%)}to{transform:translateX(87%)}}
@@ -152,7 +169,7 @@
 .bay-unit-title{top:calc(var(--head) + var(--space));pointer-events:none;text-shadow:0 2px 10px #10082377}
 .bay-unit-title>div{display:flex;align-items:center;justify-content:center;gap:.75em;color:var(--glow);font-size:clamp(14px,1.1vw,21px);font-weight:700;letter-spacing:.1em}
 .bay-unit-title>div:before,.bay-unit-title>div:after{content:"";width:23px;height:3px;background:var(--side);transform:skewX(-22deg)}
-.bay-unit-title h2{animation:bay-name .23s ease-out;font:italic 900 clamp(22px,min(2.6vw,4.3vh),59px)/1.15 var(--display);margin:.65vh 0;letter-spacing:.02em;text-wrap:balance}
+.bay-unit-title h2{animation:bay-name .23s ease-out;font:italic 900 clamp(22px,min(2.6vw,4.3vh),59px)/1.15 var(--display);margin:.65vh 0;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bay-unit-title p{color:var(--glow);font-size:clamp(13px,1vw,20px);line-height:1.4;text-wrap:balance}
 .bay-console{
   bottom:calc(var(--foot) + var(--tray) + var(--space));display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(5px,1vh,14px);
@@ -225,7 +242,6 @@
   .bay-row .bay-member{gap:5px;padding:0 5px 0 7px}
   .bay-member b{font-size:19px}
   .bay-member strong,.bay-unit-title>div{font-size:13px}
-  .bay-member small{display:block;font-size:11px;white-space:normal;margin:0}
   .bay-row .bay-edit,.bay-member span{font-size:11px;gap:1px}
   .bay-row .bay-edit{width:24%}
   .bay-row svg{width:13px;height:13px}
@@ -253,7 +269,6 @@
 @media(max-height:360px){
   .bay.bay-prepare{--space:1vh;--head:42px;--foot:50px}
   .bay-members{gap:2px;grid-auto-rows:minmax(min-content,1fr)}
-  .bay-member small{font-size:10px}
   .bay-rail header div{font-size:14px}
   .bay-skin{gap:5px}
   .bay-console .bay-control button,.bay-console .bay-skin select{height:29px}
@@ -308,7 +323,7 @@
 .bay-models .bay-art{display:grid;width:100%;height:auto;min-height:0;flex:1;overflow:visible;container-type:size;pointer-events:none}
 .bay-models .bay-art i,.bay-models .bay-art img{width:min(100cqw,160cqh);transition:scale .2s}
 .bay-models :is([aria-pressed=true],[data-preview=true],button:hover,button:focus-visible) .bay-art :is(i,img){scale:1.13}
-.bay-models span{width:96%;display:block;overflow-wrap:anywhere;line-height:1.18;min-height:1.18em;flex:none;text-wrap:balance;font-size:clamp(11px,.84vw,18px);margin:.35vh 0 .8vh;zoom:var(--menu-scale,1)}
+.bay-models span{width:96%;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;min-height:1.25em;flex:none;font-size:clamp(11px,.84vw,18px);margin:.35vh 0 .8vh;zoom:var(--menu-scale,1)}
 .bay-prepare .soul-horizon:before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 39% 7% at 50% 25%,#ba95ff66,transparent)}
 
 .bay-prepare .soul-horizon{top:44%}
@@ -334,7 +349,6 @@
   .bay-models button>svg{width:11px;top:0}
   .bay-models .bay-art{margin-bottom:4px}
   .bay-row .bay-edit{width:36%;font-size:10px}
-  .bay-member small{max-width:100%}
   .bay-row .bay-edit:after{display:none}
   .bay-rail header small{display:block;font-size:10px}
   .bay-rail header div{font-size:14px}
@@ -380,6 +394,9 @@
 }
 
 
-.bay-member strong{font-size:min(clamp(11px,1.12vw,22px),16cqw);line-height:1.2}
-.bay-member small{font-size:min(clamp(11px,.96vw,18px),13.8cqw);line-height:1.25}
-.bay-member small[data-wide=true]{font-size:min(clamp(11px,.96vw,18px),11cqw)}
+.bay-member strong,.bay-models span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bay-member strong{font-size:min(clamp(11px,1.12vw,22px),21cqw);line-height:1.35}
+@media(min-width:961px) and (min-height:581px){
+  .bay-models button{container-type:inline-size}
+  .bay-models span{font-size:clamp(10px,10.6cqw,16px)}
+}

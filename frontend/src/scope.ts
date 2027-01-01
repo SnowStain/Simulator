@@ -20,7 +20,8 @@ export const lobScope = {
 type Point=[number,number,number];
 export type VisionPose={
   eye:Point;forward:Point;up:Point;muzzle:Point;
-  blocked?:(point:Point,target?:string,visible?:(point:Point)=>boolean)=>boolean;
+  hasRig?:(id:string)=>boolean;
+  blocked?:(point:Point,target?:string,visible?:(point:Point)=>boolean,center?:Point)=>boolean;
 };
 export const groundSight={id:'',yaw:0,pitch:0,eye:[0,0,0] as Point,muzzle:[0,0,0] as Point};
 export const visionSight:VisionPose&{id:string}={

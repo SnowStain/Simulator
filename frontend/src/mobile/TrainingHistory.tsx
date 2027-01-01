@@ -1,3 +1,4 @@
+import {HomeButton,MenuBar} from '../player/MenuBar';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {CourtScene} from '../CourtScene';
 import {WatchScore,BroadcastDirector} from '../broadcast';
@@ -5,7 +6,7 @@ import {WatchControls,views,useReplayLens} from '../WatchControls';
 import {Hold} from '../mobile/TouchControls';
 import {touch} from '../mobile/device';
 import {applySkins} from '../customModels';
-import {applyPlayerModels} from '../player/formation';
+import {applyPlayerModels,watchTarget} from '../player/formation';
 import {audibleEvents} from '../audioPlaylist';
 import type {SoulAudio} from '../media';
 import type {CameraMode,Frame,RenderFeed} from '../types';
@@ -69,13 +70,13 @@ function Playback({record,audio,close,onHome}:{onHome:()=>void;record:TrainingRe
   return <div className="soul-replay training-replay">
     <div className="viewport" id="viewport">
       {error?<p role="alert">{error}</p>:!frame?<p>正在载入回放…</p>:<>
-        <CourtScene frame={frame} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:select} onCanvas={mount} onRender={noop}/>
+        <CourtScene matchId={record.matchId} frame={frame} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:select} onCanvas={mount} onRender={noop}/>
         <WatchScore frame={frame} director={director} fpvId={lens.pilot}/>
         {ready&&<WatchControls side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frame} mode={mode} setMode={setMode} focus={focus} setFocus={select}/>}
       </>}
     </div>
     <div className="soul-transport">
-      <button onClick={close}>返回</button><button onClick={onHome}>回到主页</button>
+      <HomeButton onHome={onHome}/><button data-sound="back" onClick={close}>比赛记录</button>
       <button disabled={!frame||ended} onClick={()=>play(!playing)}>{ended?'已结束':playing?'暂停':'播放'}</button>
       <button onClick={replay}>重播</button>
       <time>{(frame?.time??0).toFixed(1)} / {record.duration.toFixed(1)} s</time>
@@ -85,7 +86,7 @@ function Playback({record,audio,close,onHome}:{onHome:()=>void;record:TrainingRe
         {views.map(([id,title])=><option key={id} value={id}>{title}</option>)}
       </select>
       {lens.selector}
-      <select aria-label="跟随对象" value={focus} onChange={e=>{select(e.target.value);setMode('fpv');e.currentTarget.blur();}}>{frame?.robots.map(r=><option key={r.id} value={r.id}>{r.team==='red'?'红':'蓝'}方 {r.slot} 号</option>)}</select>
+      <select aria-label="跟随对象" value={focus} onChange={e=>{select(e.target.value);setMode('fpv');e.currentTarget.blur();}}>{frame?.robots.map(r=><option key={r.id} value={r.id}>{watchTarget(r)}</option>)}</select>
     </div>
   </div>;
 }
@@ -101,13 +102,12 @@ export default function TrainingHistory({onHome,onBattle,audio,sound}:Props){
     return()=>{window.removeEventListener('keydown',back);if(active)audio.disableMatch();};
   },[active,audio,onHome]);
   if(active&&lastTraining)return <Playback onHome={onHome} record={lastTraining} audio={audio} close={()=>setActive(false)}/>;
-  return <main className="training-history">
+  return <main className="bay training-history">
+    <MenuBar className="archive-heading" title="比赛回放" back={onHome}/>
     <section>
-      <h1>比赛回放</h1>
-      <p>{lastTraining?'最近一场单人比赛 · '+lastTraining.duration.toFixed(1)+' 秒':'还没有单人比赛记录'}</p>
+      <h2>{lastTraining?'最近一场单人比赛 · '+lastTraining.duration.toFixed(1)+' 秒':'还没有单人比赛记录'}</h2>
       <p>仅保留本次打开游戏后的最近一场单人比赛。离开离线页面后记录会清除。</p>
       <nav>
-        <button onClick={onHome}>返回主菜单</button>
         <button onClick={onBattle}>单人游戏</button>
         {lastTraining&&<button onClick={()=>{if(sound)void audio.enable().catch(noop);setActive(true);}}>播放回放</button>}
       </nav>

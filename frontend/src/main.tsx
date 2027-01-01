@@ -8,8 +8,8 @@ if(touch){
   (playerWindow() as Window&{soulBack?:()=>boolean}).soulBack=()=>{
     const dialog=document.querySelector('dialog[open]');
     if(dialog){dialog.dispatchEvent(new Event('cancel',{cancelable:true}));return true;}
-    if(document.querySelector('.bay-wait [role="alert"]'))return false;
-    if(document.querySelector('.bay-home:not(.inspecting),.lan')&&!document.querySelector('.soul-arrival'))return false;
+    if(document.querySelector('.bay-wait [role="alert"],.soul-transfer [role="alert"]'))return false;
+    if(document.querySelector('.bay-home .bay-modes')&&!document.querySelector('.soul-arrival'))return false;
     window.dispatchEvent(new KeyboardEvent('keydown',{code:'Escape',key:'Escape',cancelable:true}));
     return true;
   };

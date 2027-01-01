@@ -1,3 +1,4 @@
+import {robotTeam} from './lineupNames';
 import {tr} from './options';
 import {useEffect,useRef,type CSSProperties} from 'react';
 import {ChevronsRight} from 'lucide-react';
@@ -33,7 +34,9 @@ function Roster({robots,config,images,team,portraits=false}:{team:TeamId;portrai
       return <div key={r.id} style={{'--i':i,'--portrait-trim':`${-100*trim}%`} as CSSProperties} className={player(r,config)?'mine':''}>
       <b>{r.slot}</b>
       {portraits?portrait:images[r.id]&&<img src={images[r.id]} alt=""/>}
-      <span>{roleTitle(r)}<strong title={portraits?operator:undefined}>{portraits?operator:r.design_name}</strong></span><em>{mode(r,config)}</em>
+      {portraits?<span>{roleTitle(r)}<strong title={operator}>{operator}</strong></span>:
+        <span className="walk-identity"><strong title={r.design_name}>{robotTeam(r)}</strong><small>{roleTitle(r)}</small></span>}
+      <em>{mode(r,config)}</em>
     </div>;})}</div>
   </section>;
 }
@@ -50,9 +53,15 @@ export function WalkOn({stage,cut,paused,onHome,onSkip,onCut,...crew}:Props){
   const elapsed=stage.duration-stage.remaining-cut.start;
   const comparison=segment.kind==='open'&&cut.end-cut.start>=4&&elapsed<(cut.end-cut.start)*.52;
   const unit=segment.kind==='robot'?robots.find(r=>r.id===segment.id):null;
+  const portrait=segment.kind==='open'&&robots.length?crew.images[robots[0].id]:undefined;
   return <div className={'walk-on'+(unit?' walk-robot':'')+(paused?' paused':'')}>
     {stage.remaining<=.4&&<div className="court-reveal closing" aria-hidden
       style={{'--gap':Math.max(0,(stage.remaining-.08)/.32)*105+'%'} as CSSProperties}><Sweep/></div>}
+    {/* Rasterize the broadcast portrait filter under the opening backdrop.
+        Decoding the image alone leaves GPU pipeline creation to first blood. */}
+    {portrait&&<span aria-hidden className="frag-seat frag-preload">
+      <span className="frag-disc"><img src={portrait} alt=""/></span>
+    </span>}
     {segment.kind!=='robot'&&<div className="walk-backdrop"/>}
     <header><Mark/><span>{competitionTitle(config.season,config.map)}</span><i/>阵容展示</header>
     <div className="walk-cut" key={cut.key}>
@@ -75,7 +84,7 @@ export function WalkOn({stage,cut,paused,onHome,onSkip,onCut,...crew}:Props){
       {segment.kind==='robot'&&unit&&<div className={'walk-spec side-'+unit.team}>
         <div>{teamTitle(unit.team)}　/　{roleTitle(unit)}　·　{mode(unit,config)}</div>
         <b>{String(unit.slot).padStart(2,'0')}</b>
-        <h2>{unit.design_name}</h2>
+        <h2 title={unit.design_name}>{robotTeam(unit)}</h2>
         <p>{unit.design_focus}</p>
         <dl>
           {unit.role!=='aerial'&&<div><dt>生命上限</dt><dd>{unit.max_hp}</dd></div>}
@@ -94,7 +103,7 @@ export function WalkOn({stage,cut,paused,onHome,onSkip,onCut,...crew}:Props){
       {config.rmul_series&&<span className="league-break">
         {config.rmul_series.format==='bo2'?'小组 BO2':'淘汰 BO3'} · 第 {config.rmul_series.rounds.length+1} 局
       </span>}
-      {onHome&&<button className="cer-skip" onClick={onHome}>{tr('回到主页','回到主頁','Home','ホーム')}</button>}
+      {onHome&&<button className="cer-skip" onClick={onHome}>{tr('返回首页','返回首頁','Home','ホーム')}</button>}
       <button className="cer-skip" disabled={paused||stage.skipped} onClick={onSkip}>{stage.skipped?tr('等待其他玩家','等待其他玩家','Waiting for players','他のプレイヤーを待機中'):tr('跳过展示','跳過展示','Skip intro','スキップ')} <ChevronsRight size={18}/></button>
     </div>
   </div>;

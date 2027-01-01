@@ -160,6 +160,44 @@ impl PhysicsWorld {
             }
         }
         for (i,r) in robots.iter().enumerate() {
+            if balance_model(self.season, r.design_slot()) {
+                // Geometry fixed to the deck. Use a separate field contact so
+                // free rollers carry normal load without braking the tread.
+                let mut parts = Vec::new();
+                if r.design_slot() == 2735 {
+                    let deck = folding_infantry::pose(2735, 0.);
+                    let base = Isometry::new(vector![0., 0., deck[1]], Vector::y() * -deck[2]);
+                    // The front J8009 cases extend below the central deck.
+                    for side in [-1., 1.] {
+                        parts.push((Isometry::translation(0.069685, side * 0.1304, 0.147085),
+                            SharedShape::capsule_y(0.0319, 0.038865)));
+                    }
+                    for x in [-0.235, 0.235] {
+                        for y in [-0.103, 0.103] {
+                            parts.push((base * Isometry::translation(x, y, -0.063),
+                                SharedShape::capsule_y(folding_infantry::ROLLER_HALF_TREAD, 0.017)));
+                        }
+                    }
+                } else {
+                    // 305 forward roller bracket and lower plate in the CAD frame.
+                    for y in [-0.097, 0.097] {
+                        parts.push((Isometry::translation(0.15345, y, 0.16915), SharedShape::capsule_y(0.013, 0.015)));
+                    }
+                    for y in [-0.1265, 0.1265] {
+                        parts.push((Isometry::translation(0.23057, y, 0.18955), SharedShape::ball(0.015)));
+                    }
+                    parts.push((Isometry::translation(0.202, 0., 0.202), SharedShape::cuboid(0.030, 0.075, 0.008)));
+                }
+                let deck = ColliderBuilder::compound(parts)
+                    .density(0.).collision_groups(FIELD_ONLY)
+                    .friction(0.).friction_combine_rule(CoefficientCombineRule::Min)
+                    // Keep a predictive margin on these field contacts only.
+                    // The tread and vertical suspension retain their exact radii.
+                    .contact_skin(0.004).build();
+                self.deck_contacts[i] = Some(self.colliders.insert_with_parent(
+                    deck, self.handles[i], &mut self.bodies,
+                ));
+            }
             let hull = &self.colliders[self.hulls[i]];
             let Some(shape) = guard(r, &self.designs[i], r.transform_progress, hull) else { continue };
             // A fast impact can occur between the field query and solver

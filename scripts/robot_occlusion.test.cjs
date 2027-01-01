@@ -9,7 +9,68 @@ const {cloneForTeam}=require('../frontend/src/teamMaterials.ts');
 const {batchMatchJoints}=require('../frontend/src/matchBatches.ts');
 const {bindRobotLod,preloadRobotLod}=require('../frontend/src/robotLod.ts');
 const {models}=require('../player/catalog.json')['drive/models'];
+const {mountMatrixArmor}=require('../frontend/src/matrixArmor.ts');
+const {robotStrips}=require('../frontend/src/robotStrips.ts');
+const {studioRobot}=require('../frontend/src/studioRobot.ts');
 const links=readOcclusion(readFileSync('frontend/src/robotOcclusion.bin'));
+
+test('AS4 instanced fittings retain real baked samples on the team copy',async()=>{
+  const url=models[2764].asset;
+  const {scene}=await new GLTFLoader().parseAsync(Uint8Array.from(readFileSync('frontend/public'+url)).buffer,'');
+  const root=cloneForTeam(attachRobotOcclusion(prepareRobotScene(scene,url,false),links),'blue');
+  const baked=new Set();
+  root.traverse(o=>{
+    if(!o.isInstancedMesh||o.material.name!=='AS4')return;
+    const g=o.geometry,samples=links.get(occlusionKey(g));
+    assert.equal(g.attributes.aOcclusion.count,g.attributes.position.count);
+    if(samples&&samples===g.attributes.aOcclusion&&samples.array.some(v=>v!==0))baked.add(g);
+  });
+  assert.ok(baked.size>0);
+});
+
+for(const [id,counts] of [[2711,[91161]],[2712,[43656]],[2774,[756,5220,9408]]]){
+  test('Welded armor is removed with its markings and stays removed across LODs '+id,async()=>{
+    const url=models[id].asset;
+    const {scene}=await new GLTFLoader().parseAsync(Uint8Array.from(readFileSync('frontend/public'+url)).buffer,'');
+    const source=attachRobotOcclusion(prepareRobotScene(scene,url,false),links);
+    const previous=globalThis.fetch;
+    globalThis.fetch=async u=>new Response(readFileSync(u));
+    try{assert.equal((await preloadRobotLod()).length,3);}finally{globalThis.fetch=previous;}
+    for(const root of [studioRobot(source,'red'),cloneForTeam(source,'blue')]){
+      const originals=new Map();
+      root.traverse(o=>{if(o.isMesh)originals.set(o,o.geometry);});
+      const strips=robotStrips(root,url),release=mountMatrixArmor(strips,id===2774?'7':'1');
+      const cut=[...originals.keys()].filter(o=>o.geometry!==originals.get(o));
+      assert.deepEqual(cut.map(o=>o.geometry.index.count),counts);
+      const near=cut.map(o=>o.geometry);
+      for(const g of near){
+        const samples=links.get(occlusionKey(g));
+        assert.ok(samples&&samples===g.attributes.aOcclusion);
+      }
+      if(id===2711){
+        const side=strips.plates[1];
+        assert.ok(new T.Vector3(0,0,-.0031).applyMatrix4(side.matrix).distanceTo(new T.Vector3(.049775,.227564,.266972))<1e-7);
+        assert.ok(Math.abs(side.matrix.elements[9]-Math.sin(Math.PI/12))<1e-7);
+      }
+      const camera=new T.PerspectiveCamera(60,1,.05,100);
+      const select=bindRobotLod(root,true,()=>'low');
+      await Promise.resolve();
+      const undo=batchMatchJoints(root,id===2712);
+      const allowed=near.map(g=>new Set(g.index.array));
+      for(const distance of [.25,4,45,.25]){
+        select(camera,new T.Vector3(0,0,-distance),900,false);
+        root.updateMatrixWorld(true);
+        cut.forEach(({geometry:g},i)=>{
+          assert.ok(g.index.array.every(v=>allowed[i].has(v)));
+          assert.ok(g.attributes.aOcclusion===near[i].attributes.aOcclusion);
+          if(id===2711)assert.ok(g.index.array.every(v=>v<49355));
+        });
+      }
+      undo();select.reset();release();
+      for(const [m,g] of originals)assert.ok(m.geometry===g);
+    }
+  },{timeout:60000});
+}
 
 test('link visibility distinguishes split normals and rejects incomplete streams',()=>{
   const g=new T.BoxGeometry(),key=occlusionKey(g);
@@ -33,7 +94,17 @@ test('link visibility distinguishes split normals and rejects incomplete streams
 for(const id of [2733,2712,2774])test('baked visibility survives team cloning, joint batching and near/far/near '+id,async()=>{
   const url=models[id].asset;
   const {scene}=await new GLTFLoader().parseAsync(Uint8Array.from(readFileSync('frontend/public'+url)).buffer,'');
-  const template=prepareRobotScene(scene,url,false),plain=cloneForTeam(template,'red');
+  const template=prepareRobotScene(scene,url,false);
+  // Another model can already have attached samples to shared hardware.
+  // Keep the unbaked comparison local without mutating those shared buffers.
+  const unbaked=new Map();
+  template.traverse(o=>{
+    if(!o.isMesh||!o.geometry.hasAttribute('aOcclusion'))return;
+    const g=o.geometry;
+    if(!unbaked.has(g))unbaked.set(g,g.clone().deleteAttribute('aOcclusion'));
+    o.geometry=unbaked.get(g);
+  });
+  const plain=cloneForTeam(template,'red');
   const before=batchMatchJoints(plain,id===2712);
   const batchCount=o=>o.children.filter(c=>c.name==='JointBatch').length;
   const originalCount=batchCount(plain);

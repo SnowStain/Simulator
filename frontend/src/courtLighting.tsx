@@ -59,11 +59,27 @@ function livePlate(plate:THREE.Mesh){
   return m;
 }
 
+// Keep the fixed flash slots so that firing cannot change shader variants.
+// Three marks a point light invisible only at exactly zero attenuated RGB.
+// Limit the change to the point-light loop, retaining its shadow sampling.
+function fieldLights(){
+  const chunk=THREE.ShaderChunk.lights_fragment_begin;
+  const start=chunk.indexOf('getPointLightInfo(');
+  const direct=chunk.indexOf('RE_Direct(',start);
+  const end=chunk.indexOf(';',direct);
+  if(start<0||direct<start||end<direct||end>chunk.indexOf('#pragma unroll_loop_end',start))return chunk;
+  return chunk.slice(0,start)+'if ( pointLight.color != vec3( 0.0 ) ) {\n'+
+    chunk.slice(start,direct)+'if ( directLight.visible ) '+chunk.slice(direct,end+1)+'\n}\n'+chunk.slice(end+1);
+}
+export const activeLights=fieldLights();
+
 // Apply to the actual receiving surfaces. The shadow map and contact occlusion
 // attenuate hall light only. Armour irradiance is added afterwards in linear
 // space, including on painted lines, kerbs and the sides of steps.
 export function fieldLighting(capacity:number,simple=options.effects==='low'){
   const cues=hallCues();
+  const grain={value:null as THREE.Texture|null};
+  const screen={map:{value:null as THREE.Texture|null},centre:{value:new THREE.Vector3()}};
   const span=Math.max(1,capacity),centres=Array.from({length:span},()=>new THREE.Vector4());
   const active={value:0},point=new THREE.Vector3(),centre=new THREE.Vector3();
   const strips=new Map<string,ReturnType<typeof robotStrips>>();
@@ -174,10 +190,14 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
       groundData.value=ranges[active.value];
     }
   }
-  function bind(m:THREE.MeshStandardMaterial,finish:{relief:FieldRelief;grain:THREE.Texture;normal?:THREE.Texture;stepFloor?:boolean},kind:FieldSurface){
+  function bind(m:THREE.MeshStandardMaterial,finish:{relief:FieldRelief;grain:THREE.Texture;normal?:THREE.Texture;stepFloor?:boolean;league?:boolean},kind:FieldSurface){
     const measured=kind==='rubber'&&finish.stepFloor;
+    const leagueBake=!!m.aoMap&&!!finish.league;
+    const reflections=!!finish.league&&!simple;
     const reliefDetail=!simple&&finish.normal&&kind!=='solid';
-    m.customProgramCacheKey=()=>'field-light-'+span+'-'+kind+(simple?'-contact':'')+(measured?'-step-print':'')+(reliefDetail?'-normal':'');
+    grain.value=finish.grain;
+    const finals=!!axes&&!finish.league;
+    m.customProgramCacheKey=()=>'field-light-'+span+'-'+kind+(leagueBake?'-league-ao':'')+(reflections?'-league-light':'')+(simple?'-contact':'')+(measured?'-step-print':'')+(reliefDetail?'-normal':'')+(finals?'-active-lights':'');
     m.onBeforeCompile=shader=>{
       Object.assign(shader.uniforms,cues);
       shader.uniforms.uGrain={value:finish.grain};
@@ -187,7 +207,7 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
       // Read it once before applying wear, lighting and wheel shadows.
       const pigment=measured?'#include <color_fragment>':'#include <map_fragment>';
       shader.fragmentShader=hallUniforms+(simple?fastRelief:fieldOcclusion)+'uniform sampler2D uGrain;\n'+shader.fragmentShader
-        .replace(pigment,pigment+'\n'+(kind==='rubber'?rubber(measured):kind==='aggregate'?kerb:''))
+        .replace(pigment,pigment+'\n'+(kind==='rubber'?(finish.league?leagueMat:rubber(measured)):kind==='aggregate'?kerb:''))
         .replace('#include <metalnessmap_fragment>','#include <metalnessmap_fragment>\n'+
           (kind==='powder'?powder:'const float sand=0.;\n'));
       if(axes){
@@ -209,13 +229,21 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
         // paint and grain, and use the same two world-space lights as the rigs.
         shader.uniforms.uGroundPower={value:power};
         shader.fragmentShader=common+'uniform float uGroundPower['+span+'];\n'+shader.fragmentShader
-          .replace('#include <lights_physical_fragment>',matteFloor)
+          .replace('#include <lights_physical_fragment>',matteFloor(leagueBake))
           .replace('#include <lights_fragment_begin>','')
           .replace('#include <lights_fragment_maps>','')
           .replace('#include <lights_fragment_end>','')
           .replace('#include <aomap_fragment>','')
           .replace('#include <opaque_fragment>',floorBanks+contact+'\n#include <opaque_fragment>');
         return;
+      }
+      if(reflections){
+        shader.uniforms.uLeagueScreen=screen.map;
+        shader.uniforms.uLeagueCentre=screen.centre;
+        shader.vertexShader='attribute float leagueGloss; varying float vLeagueGloss;\n'+shader.vertexShader.replace(
+          '#include <begin_vertex>','#include <begin_vertex>\n vLeagueGloss=leagueGloss;');
+        shader.fragmentShader='uniform sampler2D uLeagueScreen; uniform vec3 uLeagueCentre; varying float vLeagueGloss;\n'+shader.fragmentShader
+          .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\n roughnessFactor=mix(.96,.64,vLeagueGloss);');
       }
       if(reliefDetail){
         shader.uniforms.uFieldNormal={value:finish.normal};
@@ -228,7 +256,7 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
       // The upper decks screen reflected light from the stands. Leave the
       // shadow-mapped key, paint and the local lamps at their own intensities.
       shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`
-        ${kind==='powder'?'':'#include <aomap_fragment>'}
+        ${kind==='powder'||leagueBake?'':'#include <aomap_fragment>'}
         reflectedLight.indirectDiffuse*=.58;
         ${reliefDetail?'reflectedLight.indirectDiffuse*=poreVisibility; reflectedLight.indirectSpecular*=poreVisibility;':''}
         ${kind==='rubber'?`
@@ -244,11 +272,12 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
         shader.fragmentShader='uniform vec2 uReaderOffset['+span+'];\nuniform vec4 uReader['+span+'];\n'+
           'uniform vec4 uPlate['+(4*span)+'];\nuniform vec4 uWheelPair['+(2*span)+'];\n'+shader.fragmentShader;
       }
+      if(finals)shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_begin>',activeLights);
       shader.fragmentShader=common+
-        shader.fragmentShader.replace('#include <opaque_fragment>',floorBanks+bounce(!!axes)+'\n#include <opaque_fragment>');
+        shader.fragmentShader.replace('#include <opaque_fragment>',floorBanks+bounce(!!axes,leagueBake,reflections)+'\n#include <opaque_fragment>');
     };
   }
-  return {update,bind,axles,plates,windows,strips,capacity:span,cues,atlas:{value:null as THREE.Texture|null}};
+  return {update,bind,screen,axles,plates,windows,strips,capacity:span,cues,grain,atlas:{value:null as THREE.Texture|null}};
 }
 
 // The two base lights and both overhead fills have finite reach. Three
@@ -305,12 +334,13 @@ const fastRelief=/* glsl */`
 uniform sampler2D uRelief;
 uniform vec3 uReliefScale;
 `;
-const matteFloor=/* glsl */`
+const matteFloor=(baked:boolean)=>/* glsl */`
 {
   vec3 n=inverseTransformDirection(normal,viewMatrix);
   float key=max(0.,dot(n,normalize(vec3(4.5,23.,-12.))));
   float fill=max(0.,dot(n,normalize(vec3(-3.,5.,9.))));
   vec2 uv=vFieldPoint.xz*uReliefScale.xz+.5;
+  ${baked?'float shade=1.-.87*(1.-texture2D(aoMap,vAoMapUv).r);':`
   float rise=textureLod(uRelief,uv+n.xz*mix(.095,.20,sand)*uReliefScale.xz,2.4).r*uReliefScale.y-vFieldPoint.y;
   float shade=1.-mix(.52,.28,sand)*smoothstep(.012,mix(.10,.18,sand),rise);
   // Reuse the same height for the short contact band on the wall.
@@ -319,6 +349,7 @@ const matteFloor=/* glsl */`
   #ifdef USE_AOMAP
     shade=mix(shade,1.,sand);
   #endif
+  `}
   vec2 edge=smoothstep(vec2(.29,.31),vec2(.51,.52),abs(uv-.5));
   shade*=(1.-.19*edge.x)*(1.-.24*edge.y);
   reflectedLight.directDiffuse=diffuseColor.rgb*shade*(
@@ -352,7 +383,25 @@ const contact=/* glsl */`
 
 // Tiles per metre, shared by pigment, surface normals and pore visibility.
 // Large-scale wear and the measured markings keep their own coordinates.
-const grainTiles={rubber:.66,aggregate:.84,powder:.86};
+const grainTiles={rubber:1.08,aggregate:1.38,powder:1.44};
+
+// South venue, wide and onboard views. Keep the CAD pigment boundaries.
+// The unprinted mat and the slightly darker card surfaces share a warm
+// neutral base. Soften the saturated ink, keeping team colours distinct.
+const leagueMat=/* glsl */`
+{
+  vec3 face=diffuseColor.rgb;
+  float peak=max(face.r,max(face.g,face.b));
+  float base=min(face.r,min(face.g,face.b));
+  float ink=smoothstep(.23,.34,peak-base);
+  float panel=smoothstep(.11,.18,peak);
+  vec3 mat=mix(face,vec3(.415,.406,.363),.78*panel);
+  vec3 pigment=face*.61+vec3(.041,.047,.038);
+  vec3 grain=texture2D(uGrain,vFieldPoint.xz*${grainTiles.rubber}).rgb-.5;
+  float wear=texture2D(uGrain,vFieldPoint.zx*.153).b-.5;
+  diffuseColor.rgb=mix(mat,pigment,ink)*(1.+dot(grain,vec3(.43,.24,.07))+.09*wear);
+}
+`;
 
 // Rebalance the two neutral albedos without tinting paint or losing seams.
 const rubber=(measured=false)=>/* glsl */`
@@ -456,18 +505,70 @@ const powder=/* glsl */`
 #endif
 `;
 
-const bounce=(axes:boolean)=>/* glsl */`
+// Reflected rays hit the actual 5 x 9 overhead grid and live stage display.
+// Broad lobes on the mat, sharper on the metal tunnel plates. No extra camera.
+const leagueReflections=/* glsl */`
+  {
+    vec3 eye=normalize(cameraPosition-vFieldPoint);
+    vec3 n=normalize(mix(surfaceNormal,inverseTransformDirection(normal,viewMatrix),.23));
+    vec3 ray=reflect(-eye,n);
+    float grazing=1.-clamp(dot(n,eye),0.,1.);
+    float gloss=vLeagueGloss;
+    float blur=mix(.132,.062,gloss);
+    float strength=(.013+.055*gloss+.035*grazing*grazing)*visibility*visibility;
+    // Test the reflected path at the two metal caps (#27487 and #29118).
+    // The mat under a cap can see a lamp through an opening, never through
+    // the plate. Fade the rim over the angular width of the reflection.
+    if(vFieldPoint.y<.25&&ray.y>.015){
+      vec2 atPlate=vFieldPoint.xz+ray.xz*((.26-vFieldPoint.y)/ray.y);
+      vec2 edge=abs(atPlate-sign(atPlate.y)*vec2(2.5,3.46))-vec2(.175,.48);
+      strength*=smoothstep(-.025,.025,max(edge.x,edge.y));
+    }
+    vec3 highlight=vec3(0.);
+    if(ray.y>.08){
+      float t=(8.88-vFieldPoint.y)/ray.y;
+      vec2 hit=vFieldPoint.xz+ray.xz*t;
+      vec2 pitch=vec2(6.,3.38);
+      vec2 lamp=pitch*clamp(round(hit/pitch),vec2(-2.,-4.),vec2(2.,4.));
+      vec2 size=vec2(.70,.23)+t*blur;
+      vec2 d=(hit-lamp)/size;
+      highlight=vec3(1.,.967,.9)*exp2(-2.*dot(d,d))*min(1.75,1.6/(size.x*size.y));
+    }
+    if(ray.z<-.1&&ray.y>0.){
+      float t=(uLeagueCentre.z-vFieldPoint.z)/ray.z;
+      vec2 uv=(vFieldPoint.xy+t*ray.xy-uLeagueCentre.xy)/vec2(6.64,3.735);
+      vec2 border=vec2(.5)-abs(uv);
+      vec2 fade=smoothstep(vec2(-.18),vec2(.18),border);
+      // Coarse mips retain the screen's colour without reproducing digits.
+      vec3 led=textureLod(uLeagueScreen,clamp(uv+.5,0.,1.),mix(8.,7.,gloss)).rgb;
+      float rail=vFieldPoint.y+ray.y*((-4.-vFieldPoint.z)/ray.z);
+      highlight+=led*fade.x*fade.y*.74*smoothstep(.34,.46,rail);
+    }
+    outgoingLight+=highlight*strength*(1.-.45*uHallCue.y);
+  }
+`;
+
+const bounce=(axes:boolean,baked:boolean,reflections:boolean)=>/* glsl */`
 {
   float contact=0.0;
   vec3 spill=vec3(0.0);
   float tread=0.0;
   vec3 surfaceNormal=inverseTransformDirection(nonPerturbedNormal,viewMatrix);
-  outgoingLight*=floorShade(vFieldPoint,surfaceNormal,sand);
+  // Baked contact is applied before the dynamic wheel shadows and LED
+  // spill. The tunnel floor, underside and cap have independent charts.
+  ${baked?`
+    vec2 edge=smoothstep(vec2(.29,.31),vec2(.51,.52),abs(vFieldPoint.xz*uReliefScale.xz));
+    float visibility=texture2D(aoMap,vAoMapUv).r;
+    outgoingLight*=(.16+.84*visibility)*(1.-.13*edge.x)*(1.-.16*edge.y);
+  `:'float visibility=1.; outgoingLight*=floorShade(vFieldPoint,surfaceNormal,sand);'}
+  ${reflections?leagueReflections:''}
   ivec2 tile=ivec2(clamp(floor(vFieldPoint.xz+vec2(16.,8.)),vec2(0.),vec2(31.,15.)));
   ${axes?`
   highp int nearby=uGroundAxes[tile.x>>2][tile.x&3] & uGroundAxes[8+(tile.y>>2)][tile.y&3];
-  for(int i=0;nearby!=0;++i,nearby>>=1){
-    if((nearby & 1)==0)continue;
+  // The isolated low bit is an exact power of two. Its float exponent
+  // gives the chassis index, in the same ascending order, even for bit 30.
+  for(;nearby!=0;nearby&=nearby-1){
+    highp int i=(floatBitsToInt(float(nearby & -nearby))>>23)-127;
   `:`
   int count=(uGroundTiles[tile.y] & (1 << tile.x))!=0 ? uGroundCount : 0;
   for(int i=0;i<count;i++){
@@ -542,7 +643,7 @@ function bankLight(lamp:THREE.PointLight|null,show:number,side:number,accent:num
   lamp.color.setRGB(.85,.89,1).lerp(left?redGel:blueGel,focus).lerp(gel,level);
 }
 
-export function CourtLighting({season,feed,cues,segment,finishStart}:{season:Season;feed:MutableRefObject<RenderFeed>;
+export function CourtLighting({league=false,season,feed,cues,segment,finishStart}:{league?:boolean;season:Season;feed:MutableRefObject<RenderFeed>;
   cues:HallCues;segment?:IntroSegment;finishStart?:number}){
   const {gl,scene}=useThree();
   const simple=options.effects==='low';
@@ -552,10 +653,13 @@ export function CourtLighting({season,feed,cues,segment,finishStart}:{season:Sea
   const gel=useMemo(()=>new THREE.Color(),[]);
   const motion=useMemo(()=>window.matchMedia('(prefers-reduced-motion: reduce)'),[]);
   useFrame(()=>{
-    const {frame,prematch}=feed.current;
+    const {frame,prematch,previous}=feed.current;
     if(!frame)return;
+    // Follow the same interpolated playhead as the robots while gates close.
+    const drawTime=!league&&!prematch&&frame.time<1.1&&previous
+      ?THREE.MathUtils.lerp(previous.time,frame.time,liveAlpha(feed.current)):frame.time;
     setHallCues(cues,frame,prematch,segment,motion.matches,
-      finishStart===undefined?Infinity:(performance.now()-finishStart)/1000);
+      finishStart===undefined?Infinity:(performance.now()-finishStart)/1000,drawTime);
     const {y:show,z:side,w:accent}=cues.uHallCue.value;
     const wash=cues.uFinalWash.value,driver=cues.uDriverView.value;
     gel.setRGB(wash.x,wash.y,wash.z);
@@ -568,13 +672,14 @@ export function CourtLighting({season,feed,cues,segment,finishStart}:{season:Sea
       if(!simple)scene.environmentIntensity=.52*(1.-.18*show+.08*accent);
     }
     if(key.current){
-      key.current.intensity=(driver?4.05:3.55)*(1-.29*show+.045*accent);
+      key.current.intensity=(driver?4.05:3.55)*(league?.94:1)*(1-.29*show+.045*accent);
       if(driver)key.current.color.setRGB(.99,1,1);
+      else if(league)key.current.color.setRGB(.94,.96,1);
       else key.current.color.setRGB(.81,.855,1);
       key.current.color.lerp(gel,.86*wash.w);
     }
     if(fill.current){
-      fill.current.intensity=(simple?1.1:.43)*(1+.17*show);
+      fill.current.intensity=(simple?1.1:league?.66:.43)*(1+.17*show);
       if(driver)fill.current.color.setRGB(.84,.9,1);
       else fill.current.color.setRGB(.65,.76,1);
       fill.current.color.lerp(gel,.8*wash.w);
@@ -600,14 +705,17 @@ export function CourtLighting({season,feed,cues,segment,finishStart}:{season:Sea
   // A rear key throws the gantry shadow towards the broadcast camera.
   // The slight diagonal needs extra vertical coverage at the far corners.
   // Keep the same shadow texture on camera changes.
+  // Cover the 12.6 x 8.6 m field projected along the key, including
+  // raised robots. The texture budget and shadow update cadence stay fixed.
+  const halfWidth=league?8:16,halfHeight=league?6.5:11;
   const high=season==='2027'&&options.quality==='high';
   const width=options.quality==='performance'?1024:touch?(high?2048:1536):(high?3072:2048);
   return <>
     <hemisphereLight ref={ambient} args={['#e8edff','#af9e97',simple?1.35:.35]}/>
-    <directionalLight ref={key} key={width} color="#e8edff" position={[4.5,23,-12]} intensity={3.55}
+    <directionalLight ref={key} key={width+'-'+league} color="#e8edff" position={[4.5,23,-12]} intensity={3.55}
       castShadow={!simple} shadow-mapSize={[width,width*5/8]} shadow-camera-near={keyNear} shadow-camera-far={keyFar}
-      shadow-camera-left={-16} shadow-camera-right={16} shadow-camera-top={11} shadow-camera-bottom={-11}
-      shadow-bias={-.00034} shadow-normalBias={.016} shadow-radius={1.8}/>
+      shadow-camera-left={-halfWidth} shadow-camera-right={halfWidth} shadow-camera-top={halfHeight} shadow-camera-bottom={-halfHeight}
+      shadow-bias={league?-.00017:-.00034} shadow-normalBias={league?.007:.016} shadow-radius={1.8}/>
     <directionalLight ref={fill} position={[-3,5,9]} color="#d9e4ff" intensity={simple?1.1:.43}/>
     {/* Short throw keeps the two side fills off the centre of the raised deck. */}
     {!simple&&[-9,9].map(x=><pointLight ref={x<0?red:blue} key={x} position={[x,7,1.6]} color="#edf2ff" intensity={86} distance={13} decay={2}/>)}

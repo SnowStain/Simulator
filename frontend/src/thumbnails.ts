@@ -1,4 +1,5 @@
-import {studioStrips} from './robotStrips';
+import {robotStrips,studioStrips} from './robotStrips';
+import {mountMatrixArmor} from './matrixArmor';
 import {installFeedLight} from './feedLight';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -37,7 +38,7 @@ function model(url:string){
   return m;
 }
 
-export async function renderPortrait(url:string,team:TeamId,size:ImageSize,slot?:number){
+export async function renderPortrait(url:string,team:TeamId,size:ImageSize,slot?:number,matrix=false){
   const [w,h]=SIZES[size],source=await model(url);
   if(!renderer){renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true});renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.08;renderer.outputColorSpace=THREE.SRGBColorSpace;}
   renderer.setPixelRatio(1);renderer.setSize(w,h,false);renderer.setClearColor(0x000000,0);
@@ -76,7 +77,8 @@ export async function renderPortrait(url:string,team:TeamId,size:ImageSize,slot?
     ?new THREE.Vector3().setFromSphericalCoords(1,Math.PI/2-.135,2.35)
     :new THREE.Vector3(.95,.55,.85).normalize();
   camera.position.copy(center).add(view.multiplyScalar(distance));camera.lookAt(center.x,center.y-extent.y*.04,center.z);
-  const release=slot!==undefined&&robot.userData.whiteArmorDigits===true?applyArmorNumber(robot,String(slot)):undefined;
+  const panel=matrix&&!isCustomAsset(url)?mountMatrixArmor(robotStrips(robot,url),String(slot)):undefined;
+  const release=panel??(slot!==undefined&&robot.userData.whiteArmorDigits===true?applyArmorNumber(robot,String(slot)):undefined);
   const clearLights=isCustomAsset(url)?undefined:studioStrips(scene,robot,url);
   try{
     renderer.render(scene,camera);
@@ -89,15 +91,15 @@ export async function renderPortrait(url:string,team:TeamId,size:ImageSize,slot?
   }
 }
 
-export function robotImage(url:string,team:TeamId,size:ImageSize='card',slot?:number){
-  if(size==='card'&&slot!==undefined){
+export function robotImage(url:string,team:TeamId,size:ImageSize='card',slot?:number,matrix=false){
+  if(!matrix&&size==='card'&&slot!==undefined){
     const index=atlas.keys.indexOf([team,slot,url].join('|'));
     const card=cards['./player/cards/'+index+'.png'];
     if(card)return Promise.resolve(card);
   }
-  const key=`${url}|${team}|${size}|${slot??''}`;let image=images.get(key);
+  const key=`${url}|${team}|${size}|${slot??''}|${matrix}`;let image=images.get(key);
   if(!image){
-    image=queue.then(()=>renderPortrait(url,team,size,slot));queue=image.catch(()=>undefined);images.set(key,image);image.catch(()=>images.delete(key));
+    image=queue.then(()=>renderPortrait(url,team,size,slot,matrix));queue=image.catch(()=>undefined);images.set(key,image);image.catch(()=>images.delete(key));
   }
   return image;
 }

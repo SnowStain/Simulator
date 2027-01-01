@@ -262,6 +262,18 @@ test('2733 pitch leaves the lower pair untouched and preserves pending uploads',
   }
 });
 
+test('2733 incremental cable bounds follow the complete vertex buffer after pitch and fold changes',async()=>{
+  const {get,pitch,fold}=await load();
+  const geometry=get('OmniLinkHarness').geometry;
+  for(const [a,t] of [[0,0],[.13,0],[-.24,0],[.12,.3],[0,1],[0,.6],[0,0]]){
+    pitch.rotation.z=a;fold(t);
+    const bounds=geometry.boundingBox.clone(),sphere=geometry.boundingSphere.clone();
+    geometry.computeBoundingBox();
+    assert.ok(bounds.equals(geometry.boundingBox));
+    assert.ok(sphere.equals(geometry.boundingBox.getBoundingSphere(sphere.clone())));
+  }
+});
+
 test('2733 cable lengths, clearance and repeatability through the full pitch and fold ranges',async()=>{
   const {scene,get,arm,pitch,fold}=await load();
   const pos=get('OmniLinkHarness').geometry.attributes.position;

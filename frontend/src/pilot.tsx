@@ -10,10 +10,10 @@ import {OMNI_TUNNEL_YAW} from './rmCad';
 import type {GimbalSetting} from './GimbalSensitivity';
 import {RunePress,runeAvailability,runeHitReport,runeOperator} from './pilotRune';
 import {assemblyActive,canExtractCore,coreInput,jobActive,onAssemblyCard,pairDeadlines,coreName,type AssemblySnapshot,type CoreJob} from './pilotHud';
-import {assistTracking,balanceInfantry,directFold,fortressHint,fortressReserve,inBalanceStance,nextFold,launcherStage} from './pilotHud';
+import {assistTracking,balanceInfantry,chassisSpinRate,directFold,fortressHint,fortressReserve,inBalanceStance,nextFold,launcherStage} from './pilotHud';
 import {gameUrl,touch,offline} from './mobile/device';
 import {TouchControls,type TouchPilot} from './mobile/TouchControls';
-import {trainingAim} from './mobile/training';
+import {trainingAim,LocalPlateTrack} from './mobile/training';
 import {RespawnPanel} from './RespawnPanel';
 import {FPV_EYE_LIFT,liveAlpha} from './world';
 import {logisticsOf} from './logistics';
@@ -79,7 +79,7 @@ const LOCK_FOLLOW=16.8;
 // standard mecanum spin. The engine caps a chassis yaw command at ±12 rad/s. A pilot spins with the
 // yaw motors' burst authority (`yaw_boost`), which is what makes the hull twice as fast as the
 // rated motors allow: measured 10.3 rad/s against 5.0 rad/s for the same chassis without it.
-const SPIN_MAX=12,SPIN_MARGIN=.9,SPIN_LUNGE=1.9;
+
 // C requests maximum assist. The balance controller uses its own converter and current limits.
 const SUPERCAP_POWER=200;
 // Wheel-legged jump, tuned to the engine's leg thrust: crouch, push, then absorb. The latest
@@ -283,11 +283,9 @@ const usesBalanceDrive=(frame:Frame,robot:Robot|null)=>frame.court.name==='rmuc2
 // 小陀螺 rate for this model: the engine's chassis yaw cap, scaled from the model's own gimbal slew
 // so a slow turret does not out-turn its hull. The supercap behind C asks for the whole 12 rad/s.
 function spinRateFor(frame:Frame,robot:Robot|null,boost=false){
-  if(boost||usesBalanceDrive(frame,robot))return SPIN_MAX;
   const slot=String(robot?.model_slot??robot?.slot??'');
   const design=(frame.robot_models as Record<string,{turret_yaw_rate_rad_s?:number}>|undefined)?.[slot];
-  const turret=design?.turret_yaw_rate_rad_s??5.5;
-  return Math.min(SPIN_MAX,turret*SPIN_MARGIN*SPIN_LUNGE);
+  return chassisSpinRate(design?.turret_yaw_rate_rad_s,boost||usesBalanceDrive(frame,robot));
 }
 
 type LegRange={min:number;nominal:number;max:number};
@@ -660,6 +658,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
   const lastCoreStage=useRef('');
   // The plate the aim assist currently holds, so an established lock is not traded away every tick.
   const lockId=useRef<string|null>(null);
+  const localTrack=useRef<LocalPlateTrack|null>(null);
   // How many warm-up passes the assist has had this match (see the send loop).
   const assistWarm=useRef(0);
   const removeLauncher=useRef(false);
@@ -752,7 +751,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
     setAssistOn(false);tapFire.current=false;
     jump.current={stage:'idle',at:0,seen:false};
     heavyHold.current={pick:false,install:false};returnUnit.current=null;
-    lobShot.current=null;lockId.current=null;
+    lobShot.current=null;lockId.current=null;localTrack.current?.reset();
     setLockInfo(null);setClimbHeld(false);setClimbPulse(0);
     // Cancel any unconsumed mouse delta so opening a dialog stops the turret.
     if(view.current)input.current={...view.current};
@@ -1123,8 +1122,10 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       }
       const next=assisted?{id:assisted.id,distance:assisted.distance,side:assisted.side}:null;
       lockId.current=next?.id??null;
+      // Only the HUD rounds range. Tracking and fire control still use
+      // the current observation on every send tick.
       setLockInfo(prev=>prev?.id===next?.id&&prev?.side===next?.side&&
-        (prev?.distance===next?.distance||touch&&prev?.distance.toFixed(1)===next?.distance.toFixed(1))?prev:next);
+        (prev?.distance===next?.distance||prev?.distance.toFixed(1)===next?.distance.toFixed(1))?prev:next);
       // While assisted the engine owns the angles; the input eases onto the gun instead of
       // snapping, so releasing the button never jumps the camera.
       if(assisted||target){
@@ -1330,8 +1331,14 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       }
       if(keepRaised)action.track_launcher=true;
       if(localPhysics){
-        const point=action.aim_point??assisted?.plate?.point;
-        if(point)Object.assign(action,trainingAim(live,robot,point));
+        if(assisted?.plate&&!action.aim_point){
+          const shot=(localTrack.current??=new LocalPlateTrack()).sample(live,robot,assisted.id,assisted.plate.point);
+          action.aim=shot.aim;action.pitch=shot.pitch;
+          if(!shot.ready)action.fire=false;
+        }else{
+          localTrack.current?.reset();
+          if(action.aim_point)Object.assign(action,trainingAim(live,robot,action.aim_point));
+        }
         delete action.aim_point;
       }
       if(!localPhysics&&assisted?.plate)action.assist_face=assisted.plate.face;
@@ -1382,7 +1389,11 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       // can predate the last input event delivered in that frame.
       const previous=sent.current,pitch=view.current?.pitch;
       steerAim(performance.now());
-      if(previous!==null&&(previous!==sent.current||pitch!==view.current?.pitch)){dirty.current=true;flush();}
+      // The authoritative aim is sampled on the simulation timer. Rendering
+      // its interpolation must not feed a second steering packet back into
+      // the lock loop. Keys, mouse motion and trigger edges remain immediate.
+      const following=lockId.current!==null&&assistTracking(keys.current,touch)&&!held.current;
+      if(!following&&previous!==null&&(previous!==sent.current||pitch!==view.current?.pitch)){dirty.current=true;flush();}
       const live=feed.current,current=live.frame??frameRef.current;
       if(current!==snapshot){
         if(isLive()&&robotRef.current)feedback(live.events,robotRef.current,current.time);
@@ -1813,7 +1824,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(own)setLockError(false);
       // Escape can be consumed by the browser. A deliberate release clears hadLock first.
       if(lost&&postureWheel.current)setPosturePanel(false);
-      else if(lost&&canLook())requestMenu();
+      else if(lost&&canLook())clearControls();
     };
     function stop(){
       if(disposed)return;
@@ -1929,6 +1940,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(event.repeat||event.altKey||event.ctrlKey||event.metaKey||frame.status==='finished')return;
       if(!menu&&(event.target as HTMLElement|null)?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
       const esc=event.code==='Escape';
+      if(esc&&!menu&&!confirming&&!store&&!assembly&&!posturePanel)return;
       if(!esc&&event.code!=='KeyP'&&!(event.code==='KeyI'&&assembly))return;
       event.preventDefault();
       if(event.isTrusted)interfaceAudio?.ui(confirming||menu||(event.code!=='KeyP'&&(store||assembly||posturePanel))?'back':'open');

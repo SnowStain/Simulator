@@ -7,7 +7,19 @@ import {readFileSync} from 'node:fs';
 import {DoubleSide,Raycaster,Vector3} from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {prepareRobotScene} from '../frontend/src/customModels';
-import {bindDogleg,radius,savedY} from '../frontend/src/dogleg';
+import {atHeight,bindDogleg,mechanism,radius,savedY} from '../frontend/src/dogleg';
+
+test('2771 cached suspension probes reproduce all 25 bisections on repeated and reversing travel',()=>{
+  const rad=Math.PI/180;
+  for(const y of [radius,savedY,0,50,-50,90,180,210,50,50.00000001,90,savedY,radius]){
+    let low=-50*rad,high=50*rad-Math.acos((85**2+180**2-(190-47)**2)/(2*85*180));
+    for(let i=0;i<25;i++){
+      const mid=(low+high)/2;
+      if(mechanism(mid).wy<y)low=mid;else high=mid;
+    }
+    assert.deepEqual(atHeight(y),mechanism((low+high)/2));
+  }
+});
 
 for(const variant of ['spec2027','three']){
   test('2771 '+variant+' deck seating and full magazine',async()=>{

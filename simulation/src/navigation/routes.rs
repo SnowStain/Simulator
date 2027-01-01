@@ -126,6 +126,34 @@ type Path = Vec<(P, Leg)>;
 const HIGH_RUN: f64 = 1.40;
 const ROOF_RUN: f64 = 2.05;
 
+// Pick a speed request that reaches the launch line on a two-tick AI
+// decision. Fit to loaded-wheel runs: dv/dt ~ 3.2 * (request - 0.05 - v).
+// Integrate that response to solve distance + clearance + push * final_v
+// for each horizon. Recompute from measured velocity, never set it directly.
+fn run_up_speed(lead: f64, speed: f64, nominal: f64, high: bool, artinx: bool) -> f64 {
+    // Z crosses the kerb one tyre diameter past the apex (44 physics steps).
+    // Small-jump offsets account for the different front overhangs.
+    let (clearance, push, speeds) = if high {
+        (0.122, 44. / 120., 1.42..=1.72)
+    } else {
+        (if artinx { 0.25 } else { 0.21 }, 0.20, 1.20..=1.60)
+    };
+    let mut correction: f64 = 0.;
+    let mut best = f64::INFINITY;
+    for i in 1..=5 {
+        let time = i as f64 * (2. * rmuc_sim::DT);
+        let response = 1. - (-3.2 * time).exp();
+        let rate = time + (push - 1. / 3.2) * response;
+        let change = (lead - clearance - speed * (push + time)) / rate;
+        let delta = change + speed + 0.05 - nominal;
+        if speeds.contains(&(speed + response * change)) && delta.abs() < best {
+            best = delta.abs();
+            correction = delta;
+        }
+    }
+    nominal + correction.clamp(-0.25, 0.25)
+}
+
 // The straight sloping side of the central deck is split into equal
 // colliders. Approach their midpoint along the inward wall normal.
 fn highland_jump(a: &V, side: &str) -> Option<(P, P)> {
@@ -765,22 +793,25 @@ impl Nav {
                 // Approach on short legs. Holding climb here raises the hips
                 // and consumes the stroke needed for a level running jump.
                 let high = matches!(k, Highland | FarRoof);
-                let target = if high { 1.8 } else { 1.55 };
-                pace = pace.min(target / n(&r["speed_reference_mps"]));
-                // A 20 cm first step takes the Space pulse. Reserve Z for
-                // the direct deck entry and the roof between the side rails.
-                let (face, seconds, minimum) = match k {
-                    // The highland kerb is taller than the tunnel roof.
-                    // Clear it with the front plate before the wheels arrive.
-                    Highland => (HIGH_RUN, 0.47, 0.55),
-                    FarRoof => (ROOF_RUN, 0.41, 0.50),
-                    Steps => (1.05, 0.39, 0.40),
-                    _ => (1.09, 0.39, 0.37),
+                let artinx = r["model_slot"] == 305;
+                // Enforce both front clearance and time to rise. The far
+                // roof and road have their own lower, unobstructed lips.
+                let (face, minimum, trigger) = match k {
+                    Highland => (HIGH_RUN, (speed * 0.395).max(0.60), speed * 0.50),
+                    Steps if artinx => (1.05, (0.26 + speed * 0.17).max(0.42), speed * 0.42),
+                    Steps => (1.05, 0.42, speed * 0.40),
+                    FarRoof => (ROOF_RUN, 0.55, speed * 0.46),
+                    _ => (1.09, 0.37, speed * 0.39),
                 };
                 let lead = face - along;
-                let speeds = if high { 1.35..=1.95 } else { 1.1..=1.5 };
+                let mut target = if high { 1.8 } else if k == Steps { 1.60 } else { 1.55 };
+                if matches!(k, Steps | Highland) && self.jumped.is_none() && lead > trigger && speed > 0.55 {
+                    target = run_up_speed(lead, speed, target, high, artinx);
+                }
+                pace = pace.min(target / n(&r["speed_reference_mps"]));
+                let speeds = if high { 1.35..=1.95 } else if k == Steps { 1.1..=1.6 } else { 1.1..=1.5 };
                 if self.jumped.is_none() && speeds.contains(&speed)
-                    && (minimum..=speed * seconds).contains(&lead)
+                    && (minimum..=trigger).contains(&lead)
                     && error < 0.12 && grounded && yes(&r["powered"])
                     && n(&r["wheel_loads_n"][0]) > 0. && n(&r["wheel_loads_n"][1]) > 0.
                 {
@@ -791,10 +822,10 @@ impl Nav {
                     self.reverse = true;
                     return Some(out);
                 } else if !high && grounded
-                    && ((k == Steps && lead <= -0.25 && lead > -0.80)
+                    && ((k == Steps && lead <= -0.20 && lead > -0.80)
                         || (0.0..minimum).contains(&lead) && self.jumped.is_none_or(|at| t - at >= 0.95))
                 {
-                    // Settle 25 cm onto the tread before extending the legs
+                    // Settle 20 cm onto the tread before extending the legs
                     // for the upper lip. Recover a missed first jump in place.
                     out["climb"] = json!(1.);
                 }
@@ -945,10 +976,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jump_before_the_next_decision_would_be_too_close() {
+        for model in [305, 2735] {
+            for (leg, face, speed, lead, strength) in [
+                (Highland, HIGH_RUN, 1.50, 0.74, 0.5),
+                (Steps, 1.05, 1.35, 0.535, 0.25),
+            ] {
+                let mut nav = Nav::default();
+                let link = (leg, [0., 0.], [face + 1., 0.]);
+                let mut r = json!({"model_slot":model, "powered":true, "grounded":true,
+                    "x":face-lead, "vx":speed, "speed_reference_mps":3.5, "wheel_loads_n":[100.,100.]});
+                nav.enter(link, 0.);
+                assert_eq!(nav.traverse(&r, 0., None, &[]).unwrap()["jump"], strength);
+
+                // Miss this decision on one wheel. Recovering contact a tick
+                // pair later must not turn a missed run into a late jump.
+                nav.enter(link, 1.);
+                r["wheel_loads_n"][1] = json!(0.);
+                assert!(nav.traverse(&r, 1., None, &[]).unwrap()["jump"].is_null());
+                r["wheel_loads_n"][1] = json!(100.);
+                r["x"] = json!(face - lead + speed * 2. * rmuc_sim::DT);
+                let late = nav.traverse(&r, 1.1, None, &[]).unwrap();
+                assert!(nav.reverse && late["jump"].is_null() && late["climb"].is_null());
+                assert!(n(&nav.traverse(&r, 1.2, None, &[]).unwrap()["move"][0]) < 0.);
+            }
+        }
+    }
+
+    #[test]
     fn jump_needs_both_tyres_and_fires_once_per_crossing() {
         for model in [305, 2735] {
             for (leg, face, speed, lead, strength) in [
-                (Steps, 1.05, 1.35, 0.45, 0.25),
+                (Steps, 1.05, 1.35, if model == 305 { 0.52 } else { 0.45 }, 0.25),
                 (Road, 1.09, 1.35, 0.45, 0.25),
                 (Highland, HIGH_RUN, 1.55, 0.67, 0.5),
                 (FarRoof, ROOF_RUN, 1.55, 0.60, 0.5),
@@ -974,6 +1033,11 @@ mod tests {
                     let late = nav.traverse(&r, 1.1, None, &[]).unwrap();
                     assert!(nav.reverse && late["jump"].is_null() && late["climb"].is_null());
                 }
+                if leg == Steps && model == 305 {
+                    nav.enter((leg, [0., 0.], [face + 1., 0.]), 2.);
+                    r["x"] = json!(face - 0.45);
+                    assert!(nav.traverse(&r, 2., None, &[]).unwrap()["jump"].is_null() && nav.reverse);
+                }
             }
         }
     }
@@ -990,7 +1054,10 @@ mod tests {
         for (leg, start, goal) in [
             (StepsDown, Some([10.76, 7.72]), [8.13, 7.72]),
             (Steps, None, [10.76, 7.72]),
+            (Steps, Some([6.32, 7.72]), [10.76, 7.72]),
+            (Steps, Some([8.83, 7.72]), [10.76, 7.72]),
             (Highland, Some([8.4, 5.3]), [12.1, 4.65]),
+            (Highland, None, [12.1, 4.65]),
             (FarRoof, Some([11.5, 14.43]), [16.35, 14.43]),
             (FarRoof, Some([16.65, 14.43]), [11.5, 14.43]),
         ] {
@@ -999,11 +1066,19 @@ mod tests {
                     (team.to_owned(), vec![Deployment { slot: 4, model }])
                 });
                 let mut e = Engine::new_with_terrain(42, 420., "rmuc2027", Some(teams.into()), None, true).unwrap();
+                // Resume 39 cm from the diagonal with no run-up. Back out
+                // along the actual kerb normal before attempting the jump.
+                let diagonal = (leg == Highland).then(|| highland_jump(&json!(e.court), "red").unwrap());
+                let mut yaw = if leg == StepsDown { PI } else { 0. };
+                let start = start.or_else(|| diagonal.map(|(a, b)| {
+                    let u = unit(a, b);
+                    yaw = u[1].atan2(u[0]);
+                    plus(a, HIGH_RUN - 0.39, u)
+                }));
                 if let Some([x, y]) = start {
-                    let yaw = if leg == StepsDown { PI } else { 0. };
                     e.apply_training_scenario(&json!({"robots":{
                         "red-4":{"x":x,"y":y,"heading":yaw},
-                        "blue-4":{"x":28.-x,"y":15.-y,"heading":PI-yaw}
+                        "blue-4":{"x":28.-x,"y":15.-y,"heading":wrap(PI+yaw)}
                     }})).unwrap();
                 }
                 let mut scheduler = Scheduler::default();
@@ -1015,6 +1090,12 @@ mod tests {
                     let mut cmd = json!({"player_drive":true,"player_field":true});
                     for (team, target) in ["red", "blue"].into_iter().zip(targets) {
                         let route = scheduler.route(&e, &json!({"id":format!("{team}-4"),"goal":target})).unwrap();
+                        if let Some((a,b)) = diagonal.filter(|_| route["motion"]["jump"].is_number()) {
+                            let r = e.robots.iter().find(|r| r.team == team).unwrap();
+                            let pos = if team == "red" { [r.x, r.y] } else { [28.-r.x, 15.-r.y] };
+                            let lead = HIGH_RUN - dot(sub(pos, a), unit(a, b));
+                            assert!(lead >= 0.62, "{model} {team} late diagonal jump at {lead}");
+                        }
                         cmd[team]["4"] = route["motion"].clone();
                     }
                     for _ in 0..2 {

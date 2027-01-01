@@ -26,14 +26,41 @@ const turns:Point[]=[
   [12.05,13.55],[12.15,11.85],[12.1,10.45],[12.35,4.8],[10.85,6],[10.85,9.5],[13.7,4.85],[14.9,4.85],
 ];
 const tunnels=[['road_tunnel',.93,.44],['near_tunnel',1.75,.66],['far_tunnel',1.65,1.55]] as const;
-// Distance to the face in metres, time to contact in seconds and minimum
-// clearance for the front plate. Keep these in sync with Nav::traverse.
+// Distance from the start of each run to its first vertical face.
 const jumps={
-  steps:{face:1.05,seconds:.39,minimum:.40},
-  road:{face:1.09,seconds:.39,minimum:.37},
-  highland:{face:1.40,seconds:.47,minimum:.55},
-  farRoof:{face:2.05,seconds:.41,minimum:.50},
+  steps:{face:1.05},
+  road:{face:1.09},
+  highland:{face:1.40},
+  farRoof:{face:2.05},
 } as const;
+function jumpWindow(kind:keyof typeof jumps,v:number,artinx:boolean){
+  switch(kind){
+    case 'highland':return {minimum:Math.max(.60,v*.395),trigger:v*.50};
+    case 'steps':return artinx
+      ? {minimum:Math.max(.42,.26+v*.17),trigger:v*.42}
+      : {minimum:.42,trigger:v*.40};
+    case 'farRoof':return {minimum:.55,trigger:v*.46};
+    case 'road':return {minimum:.37,trigger:v*.39};
+  }
+}
+// Match run_up_speed in the native navigator. Estimate the loaded-wheel
+// response over the next five decisions, each held for two engine ticks.
+function runUpSpeed(lead:number,v:number,nominal:number,high:boolean,artinx:boolean,dt:number){
+  const clearance=high ? .122 : artinx ? .25 : .21;
+  const push=high ? 44/120 : .20;
+  let correction=0,best=Infinity;
+  for(let i=1;i<=5;i++){
+    const time=i*2*dt,response=1-Math.exp(-3.2*time);
+    const rate=time+(push-1/3.2)*response;
+    const change=(lead-clearance-v*(push+time))/rate;
+    const delta=change+v+.05-nominal,next=v+response*change;
+    if((high ? next>=1.42&&next<=1.72 : next>=1.20&&next<=1.60)&&Math.abs(delta)<best){
+      best=Math.abs(delta);
+      correction=delta;
+    }
+  }
+  return nominal+Math.max(-.25,Math.min(.25,correction));
+}
 const canClimb=(r:Robot)=>balanceInfantry(r.model_slot)||r.model_slot===2771||(r.step_climb_m??0)>=.2;
 export const rm26=(r:Robot)=>[2736,2737,2738,2775,2776].includes(r.model_slot??r.slot);
 
@@ -370,19 +397,23 @@ export class Navigator{
         if(!inBalanceStance(r))return {...motion,transform:false};
         // Match the native run-up. Keep the short stance until both tyres
         // can push, then climb only the remaining lip after touchdown.
-        speed=Math.min(speed,(high?1.8:1.55)/r.speed_reference_mps!);
-        const v=r.vx*ux+r.vy*uy;
-        const {face,seconds,minimum}=jumps[kind];
-        const lead=face-along;
-        const ready=high?v>=1.35&&v<=1.95:v>=1.1&&v<=1.5;
-        if(c.jumped===undefined&&ready&&lead>=minimum&&lead<=v*seconds&&error<.12&&
+        const v=r.vx*ux+r.vy*uy,artinx=r.model_slot===305;
+        const {minimum,trigger}=jumpWindow(kind,v,artinx);
+        const lead=jumps[kind].face-along;
+        let target=high?1.8:kind==='steps'?1.60:1.55;
+        if((kind==='steps'||kind==='highland')&&c.jumped===undefined&&lead>trigger&&v>.55){
+          target=runUpSpeed(lead,v,target,high,artinx,f.dt);
+        }
+        speed=Math.min(speed,target/r.speed_reference_mps!);
+        const ready=high?v>=1.35&&v<=1.95:v>=1.1&&v<=(kind==='steps'?1.6:1.5);
+        if(c.jumped===undefined&&ready&&lead>=minimum&&lead<=trigger&&error<.12&&
           r.grounded&&r.powered&&(r.wheel_loads_n?.[0]??0)>0&&(r.wheel_loads_n?.[1]??0)>0){
           motion.jump=high ? .5 : .25;c.jumped=now;
         }else if((high||kind==='steps')&&c.jumped===undefined&&lead<minimum&&lead>0){
           c.reverse=true;
           return motion;
         }else if(!high&&r.grounded&&(
-          (kind==='steps'&&lead<=-.25&&lead>-.80)||
+          (kind==='steps'&&lead<=-.20&&lead>-.80)||
           (lead>=0&&lead<minimum&&(c.jumped===undefined||now-c.jumped>=.95)))){
           motion.climb=1;
         }

@@ -3,17 +3,22 @@ import {hallUniforms,type HallCues} from './hallCues';
 
 // One extra byte per vertex keeps the stadium in the original three opaque
 // batches. No second scene or full-screen bloom pass.
-export const circuit={house:0,crowd:1,ribbon:2,portal:3,arrows:4,lane:5,screen:6} as const;
+export const circuit={house:0,crowd:1,ribbon:2,portal:3,arrows:4,lane:5,screen:6,gateMinus:7,gatePlus:8,booth:9} as const;
 export const trussLights=[[3.83,13.55],[13.28,11.8]] as const;
 
 export function hallSkin(map:THREE.Texture,cues:HallCues){
   const skin=new THREE.MeshBasicMaterial({map,vertexColors:true,side:THREE.DoubleSide,toneMapped:false});
-  skin.customProgramCacheKey=()=>'finals-hall';
+  skin.customProgramCacheKey=()=>'finals-hall-gates';
   skin.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,cues);
     const varying='varying vec4 vHall;\n';
-    shader.vertexShader=varying+'attribute float circuit;\n'+shader.vertexShader.replace('#include <begin_vertex>',
-      '#include <begin_vertex>\nvHall=vec4(position,circuit);');
+    // Both entrances share the stationary bowl batch. Determine travel
+    // from the leaf's side of the centre seam, including its inner edge.
+    shader.vertexShader=varying+'attribute float circuit;\nuniform float uGateTravel;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+      `#include <begin_vertex>
+      if(circuit==${circuit.gateMinus}.)transformed.z-=uGateTravel;
+      if(circuit==${circuit.gatePlus}.)transformed.z+=uGateTravel;
+      vHall=vec4(transformed,circuit);`);
     shader.fragmentShader=varying+hallUniforms+shader.fragmentShader.replace('#include <opaque_fragment>',lighting+'\n#include <opaque_fragment>');
   };
   return skin;
@@ -109,7 +114,7 @@ const lighting=/* glsl */`
     // The two banks travel inwards. Use world units so the pitch stays
     // constant over interruptions for steps and access lanes.
     float x=side*2.25;
-    float y=abs((p.y-.485)*3.15);
+    float y=abs((p.y+.16)*11.);
     float d=abs(fract(x-.74*y)-.5);
     float aa=min(.22,fwidth(x-.74*y));
     float led=(1.-smoothstep(.083,.125+aa,d))*(1.-smoothstep(.75,.96,y));
@@ -119,16 +124,25 @@ const lighting=/* glsl */`
       (.17+.51*run+show*focus*.38+accent*.58+win);
   }else if(id==${circuit.lane}){
     // Flood from the floor strips fades out before it reaches the barrier.
-    float lane=abs(abs(p.z)-12.);
-    float strip=abs(abs(side-10.8)-1.65);
+    float lane=abs(p.z-14.6);
+    float strip=abs(side-1.99);
     float pool=exp2(-1.3*strip*strip-.34*lane*lane);
-    float end=abs(side-18.);
-    float gate=abs(abs(p.z)-1.6);
-    pool+=exp2(-1.3*gate*gate-.38*end*end);
+    float end=abs(side-19.28);
+    float booth=max(0.,abs(p.z)-4.);
+    pool+=exp2(-1.3*booth*booth-.78*end*end);
     outgoingLight+=lamp*pool*(.075+.34*show*focus+.18*win);
   }else if(id==${circuit.screen}){
-    outgoingLight*=.64+accent*.36;
+    outgoingLight*=1.09+accent*.27;
     outgoingLight=mix(outgoingLight,gel*(.07+outgoingLight*1.3),win*.72);
+  }else if(id==${circuit.booth}){
+    // Project the overhead lamps onto the front glass. The tint and
+    // grazing highlights share the interior's depth and opaque pass.
+    vec3 view=cameraPosition-p;
+    float d=clamp((side-19.28)/max(.01,-sign(p.x)*view.x),0.,1.);
+    vec2 pane=p.zy+view.zy*d;
+    float reflection=abs(fract(.27*pane.x+.1*pane.y)-.52);
+    float strip=1.-smoothstep(.046,.09,reflection+abs(pane.y-2.3)*.26);
+    outgoingLight=outgoingLight*vec3(.83,.97,1.1)+vec3(.024,.04,.065)*(.51+2.*strip);
   }else{
     outgoingLight*=vec3(.49,.53,.72);
     outgoingLight+=outgoingLight*lamp*(.22*show*focus+.85*win);
@@ -143,7 +157,7 @@ const lighting=/* glsl */`
       outgoingLight*=vec3(.53,.46,.25);
       outgoingLight+=vec3(.041,.029,.016)*exp2(-4.5*abs(p.y-9.82));
     }else if(id==${circuit.house}||id==${circuit.screen}){
-      outgoingLight*=vec3(.51,.46,.32);
+      outgoingLight*=id==${circuit.screen}?vec3(.78,.76,.69):vec3(.51,.46,.32);
     }else if(id==${circuit.arrows}){
       outgoingLight*=.63;
     }

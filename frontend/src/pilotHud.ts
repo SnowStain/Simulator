@@ -6,6 +6,9 @@ export function assistTracking(keys:ReadonlySet<string>,touch:boolean){
 }
 
 export const balanceInfantry=(model:number|undefined)=>model===305||model===2735;
+export function chassisSpinRate(turretRate:number|undefined,fullRate:boolean){
+  return fullRate?12:Math.min(12,(turretRate??5.5)*.9*1.9);
+}
 export const inBalanceStance=(robot:Robot,wanted:boolean|null=null)=>
   robot.model_slot!==2735||(robot.transform_progress===0&&wanted!==true);
 

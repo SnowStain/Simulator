@@ -1,6 +1,6 @@
 import {equipped,useGarage} from './garage';
 import type {Rig} from './privateRig';
-import {lineupNames} from './lineupNames';
+import {rigLabel,shortName,stripName} from './lineupNames';
 import {useEffect,useRef,useState,type PointerEvent} from 'react';
 import {Check,ChevronDown,ChevronLeft,ChevronRight,Layers} from 'lucide-react';
 import {robotImage} from '../thumbnails';
@@ -9,23 +9,23 @@ import {roleTitle,type Catalog,type Squad} from './formation';
 import {tr} from './options';
 import {lineupPortrait} from './lineupPortrait';
 
-type Portrait={asset:string;team:TeamId;slot:number};
+type Portrait={matrix?:boolean;asset:string;team:TeamId;slot:number};
 export function UnitArt(props:Portrait){
   const {asset,team,slot}=props;
-  const portrait=lineupPortrait(team,slot,asset);
+  const portrait=lineupPortrait(team,slot,asset,props.matrix);
   return <div className="bay-art" aria-hidden>
     {portrait?<i style={portrait}/>:<CustomArt key={asset} {...props}/>}
   </div>;
 }
 
 // Only a new model or a player-supplied appearance needs a live card render.
-function CustomArt({asset,team,slot}:Portrait){
+function CustomArt({matrix,asset,team,slot}:Portrait){
   const [src,setSrc]=useState<string>();
   useEffect(()=>{
     let current=true;
-    robotImage(asset,team,'card',slot).then(url=>{if(current)setSrc(url);}).catch(()=>{});
+    robotImage(asset,team,'card',slot,matrix).then(url=>{if(current)setSrc(url);}).catch(()=>{});
     return()=>{current=false;};
-  },[asset,team,slot]);
+  },[asset,team,slot,matrix]);
   return src?<img src={src} alt="" draggable={false}/>:null;
 }
 
@@ -36,13 +36,14 @@ export function portraitAsset(catalog:Catalog,squad:Squad,item:RobotHardware){
 type Choice={id:number;rig?:Rig};
 const value=(v:Choice)=>v.rig?'private/'+v.rig.name:String(v.id);
 export type BrowseProps={
+  matrix?:boolean;
   preview?:Choice;setPreview:(model?:Choice)=>void;sound:(id:number)=>void;pending:boolean;
 };
 type Props=BrowseProps&{
   team:TeamId;slot:number;catalog:Catalog;squad:Squad;variants:RobotHardware[];
   choose:(id:number,rig?:Rig)=>void;stepSeat:(direction:number)=>void;
 };
-export function ModelStrip({team,slot,catalog,squad,variants,choose,stepSeat,preview,setPreview,sound,pending}:Props){
+export function ModelStrip({matrix,team,slot,catalog,squad,variants,choose,stepSeat,preview,setPreview,sound,pending}:Props){
   const {stored}=useGarage();
   const choices:Choice[]=[...variants.map(m=>({id:m.slot})),...stored.filter(r=>variants.some(m=>m.slot===r.baseModel)).map(r=>({id:r.baseModel,rig:r}))];
   const current=squad.lineup[slot],selected=value({id:current,rig:equipped(catalog.seasons[catalog.default_season],team,slot,current)});
@@ -52,6 +53,7 @@ export function ModelStrip({team,slot,catalog,squad,variants,choose,stepSeat,pre
   useEffect(()=>{selectedButton.current?.scrollIntoView({block:'nearest',inline:'nearest'});},[selected,count]);
   const label=command?tr('无人机库','無人機庫','Hangar','格納庫'):tr('可选型号','可選型號','Models','機種');
   const caption=(item:RobotHardware)=>item.name+(command?' · '+item.drone_count+tr(' 架',' 架',' UAVs',' 機'):'');
+  const choiceLabel=(v:Choice)=>v.rig?'私人 · '+rigLabel(v.rig):shortName(catalog.models[v.id]);
   const title=(v:Choice)=>v.rig?'私人 · '+v.rig.name:caption(catalog.models[v.id]);
   const next=(step:number)=>choices[((index+step)%count+count)%count];
   const hoverTimer=useRef<number>(undefined);
@@ -120,7 +122,7 @@ export function ModelStrip({team,slot,catalog,squad,variants,choose,stepSeat,pre
         <Layers size={17}/>{label}<b>{String(index+1).padStart(2,'0')}</b> / {String(count).padStart(2,'0')}<ChevronDown size={15}/>
         <select data-model-picker="" aria-label={command?label:roleTitle(model)+tr('型号','型號',' model','の機種')}
           value={selected} onChange={e=>select(choices[e.target.selectedIndex])}>
-          {choices.map(v=><option key={value(v)} value={value(v)}>{title(v)}</option>)}
+          {choices.map(v=><option key={value(v)} value={value(v)}>{choiceLabel(v)}</option>)}
         </select>
       </label>
       <small>{tr('滚轮缩放　← → 换车','滾輪縮放　← → 換車','Wheel zoom · ← → models','ホイールで拡大縮小　← → 機種変更')}</small>
@@ -144,8 +146,8 @@ export function ModelStrip({team,slot,catalog,squad,variants,choose,stepSeat,pre
           return <button key={value(v)} ref={index===i?selectedButton:null} data-model={v.rig?undefined:v.id} data-private={v.rig?.name} data-sound-model={v.id}
             aria-label={title(v)} title={title(v)} aria-pressed={index===i} data-preview={!!preview&&value(preview)===value(v)}
             onPointerEnter={e=>hover(e,v)} onClick={()=>select(v)}>
-            {v.rig?<b>私人</b>:<UnitArt asset={portraitAsset(catalog,squad,item)} team={team} slot={slot}/>}
-            <span>{v.rig?.name??lineupNames.get(item.name)?.join('\n')??caption(item)}</span>
+            {v.rig?<b>私人</b>:<UnitArt matrix={matrix&&!command} asset={portraitAsset(catalog,squad,item)} team={team} slot={slot}/>}
+            <span>{v.rig?rigLabel(v.rig):stripName(item)}</span>
             {index===i&&<Check size={15} strokeWidth={3} aria-hidden/>}
           </button>;
         })}

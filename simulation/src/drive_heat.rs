@@ -30,6 +30,16 @@ pub(super) fn tick(r: &mut Robot, d: &Value) -> f64 {
     }
     extra
 }
+pub(super) fn tread_inertia(d: &Value) -> f64 {
+    let radius = n(d, "wheel_radius_m");
+    // Volume integral of r^2 for the 3.0 tyre CAD, in m^5.
+    // Same rubber density estimate as the other treads.
+    if d["slot"] == 305 || d["slot"] == 2735 {
+        return 1100. * 1.5009429006468055e-7;
+    }
+    let width = n(d, "wheel_width_m");
+    1100. * std::f64::consts::TAU * radius.powi(3) * width * width * 0.25
+}
 pub(super) fn speed(r: &Robot, d: &Value, k: usize, rolling: f64) -> f64 {
     let radius = n(d, "wheel_radius_m");
     let load = r.wheel_loads_n[k];
@@ -42,9 +52,8 @@ pub(super) fn speed(r: &Robot, d: &Value, k: usize, rolling: f64) -> f64 {
     let torque = r.wheel_current_a[k] * kt;
     // Thin annular tread, width/4 effective thickness. Coulomb limit is
     // already applied to patch force. Invert a linear brush below saturation.
-    let width = n(d, "wheel_width_m");
-    let mass = 1100. * std::f64::consts::TAU * radius * width * width * 0.25;
-    let inertia = mass * radius * radius;
+    let inertia = tread_inertia(d);
+    let mass = inertia / (radius * radius);
     let previous = r.wheel_angular_velocity[k];
     if load <= 1e-6 {
         return previous

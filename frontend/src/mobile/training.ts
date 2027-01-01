@@ -1,10 +1,10 @@
-import {H01_BASE,H01_SHOULDER,H01_UPPER,h01FiringShoulder} from '../heavyFeed';
+import {lowArc} from '../lowArc';
 import {Mission,type TeamOrder} from './missions';
 import {ammoPrices,disengageWait,inSupply,respawnClock,reviveCostFor,reviveWait} from '../pilotHud';
 import {Navigator,rm26,type Point} from './routes';
 import {Defense} from './defense';
-import {robotPlate,sightBlocked,rotateVector} from '../aiming';
-import {isLeague,SEASON_MAPS,type Frame,type Robot,type TeamId,type Metadata} from '../types';
+import {robotPlate,sightBlocked} from '../aiming';
+import {isLeague,RMUL_MAP,SEASON_MAPS,type Frame,type Robot,type TeamId,type Metadata} from '../types';
 import type {Catalog} from '../player/formation';
 import type {Formation} from '../player/transport';
 
@@ -24,44 +24,58 @@ export function trainingSetup(plan:Formation,catalog:Catalog){
     spectate:plan.spectate,players:plan.spectate?[]:[{team,slot,model:lineup[slot],name:'本地玩家',crew:plan.crew}]},
     skins:{red:skins(plan.red_skins),blue:skins(plan.blue_skins)},
     teams:{red:{name:'ARTINX',mode:'robot',version:catalog.version},blue:{name:'BRTINX',mode:'robot',version:catalog.version}}};
+  if(map===SEASON_MAPS['2027']||map===RMUL_MAP)metadata.armor_style=plan.armor_style??'classic';
   const detailed_mechanisms=plan.detailed_mechanisms===true;
   return {metadata:{...metadata,detailed_mechanisms},init:{op:'init',map,seed,duration,lineups,sentry_modes,detailed_mechanisms,skins:metadata.skins,...(plan.rmul_series?{rmul_series:plan.rmul_series}:{})}};
 }
 
-// Low arc for the training bots and touch assist. Same integration interval, drag
-// and launch point as the simulator. The referee still decides every hit.
-export function trainingAim(frame:Frame,r:Robot,point:number[]){
-  const single=r.model_slot===2711;
-  const pivot:[number,number,number]=single?[H01_BASE,0,H01_SHOULDER]:[0,0,r.muzzle_height_m??.55];
-  const [ox,oy,oz]=r.quaternion?rotateVector(r.quaternion,pivot):pivot;
-  const dx=point[0]-r.x-(single?ox:0),dy=point[1]-r.y-(single?oy:0),d=Math.max(.01,Math.hypot(dx,dy)),aim=Math.atan2(dy,dx);
-  const speed=r.role==='hero'?(r.deployed?16.5:12):
+function trainingSpeed(frame:Frame,r:Robot){
+  return r.role==='hero'?(r.deployed?16.5:12):
     frame.robot_models?.[r.model_slot??r.slot]?.muzzle_speed_mps??(r.role==='heavy'?15.6:25);
-  const reach=r.muzzle_reach_m??.3,z0=r.z+oz;
-  const carry=(r.vx*dx+r.vy*dy)/d,heavy=r.role==='heavy';
-  const drag=.5*1.225*.47*Math.PI*(heavy?.02125:.0084)**2/(heavy?.0445:.0032),dt=1/120;
-  function height(angle:number){
-    const barrel=single?.422:r.dual_launcher?.304:reach;
-    let x=barrel*Math.cos(angle)+(r.dual_launcher?.087+.090*Math.max(0,-Math.sin(angle)):0),z=z0+barrel*Math.sin(angle);
-    if(single){
-      const shoulder=h01FiringShoulder(angle);
-      x+=H01_UPPER*Math.cos(shoulder);z+=H01_UPPER*Math.sin(shoulder);
+}
+export function trainingAim(frame:Frame,r:Robot,point:number[]){
+  return lowArc(trainingSpeed(frame,r),r,point);
+}
+
+// Offline physics bypasses the native Pilot. Keep the same observation reset,
+// 50 ms command delay and Shooter gate without changing the trigger binding.
+export class LocalPlateTrack {
+  private id='';
+  private time=0;
+  private motion:number[]=[];
+  private previous?:number;
+  reset(){this.id='';this.previous=undefined;}
+  sample(frame:Frame,r:Robot,id:string,p:number[]){
+    const target=frame.robots.find(t=>t.id===id);
+    const measured=target?[target.vx,target.vy,target.vz,target.angular_velocity?.[2]??0]:[0,0,0,0];
+    const dt=frame.time-this.time;
+    if(this.id!==id||dt<0||dt>.100001){
+      this.previous=undefined;
+      this.motion=measured;
+    }else if(dt>0){
+      const gain=1-Math.exp(-dt/.05);
+      this.motion=this.motion.map((v,i)=>v+gain*(measured[i]-v));
     }
-    let vx=speed!*Math.cos(angle)+carry,vz=speed!*Math.sin(angle)+r.vz;
-    for(let i=0;i<540&&vx>0&&z>z0-8;i++){
-      const a=-drag*Math.hypot(vx,vz),ax=a*vx,az=a*vz-9.81;
-      const nx=x+vx*dt+.5*ax*dt*dt,nz=z+vz*dt+.5*az*dt*dt;
-      if(nx>=d)return z+(nz-z)*(d-x)/Math.max(1e-8,nx-x);
-      x=nx;z=nz;vx+=ax*dt;vz+=az*dt;
+    this.time=frame.time;this.id=id;
+    const [vx,vy,vz,w]=this.motion,x=target?.x??p[0],y=target?.y??p[1];
+    const speed=trainingSpeed(frame,r),d=Math.hypot(p[0]-r.x,p[1]-r.y);
+    const timing={flight:d/speed,reachable:false};
+    let aim=r.aim,pitch=r.pitch;
+    for(let i=0;i<4;i++){
+      const flight=timing.flight,t=flight+.05,c=Math.cos(w*t),s=Math.sin(w*t);
+      const point=[x+vx*t+c*(p[0]-x)-s*(p[1]-y),y+vy*t+s*(p[0]-x)+c*(p[1]-y),p[2]+vz*t];
+      const arc=lowArc(speed,r,point,timing);
+      aim=Math.atan2(point[1]-r.y-r.vy*timing.flight,point[0]-r.x-r.vx*timing.flight);
+      if(r.model_slot===2711)aim=arc.aim;
+      pitch=arc.pitch;
+      if(!timing.reachable||Math.abs(timing.flight-flight)<.001)break;
     }
-    return -Infinity;
+    const tolerance=(d>2?2:3)*Math.PI/180;
+    const diff=(v:number)=>Math.abs(Math.atan2(Math.sin(v),Math.cos(v)));
+    const ready=timing.reachable&&this.previous!==undefined&&diff(this.previous-aim)<2*tolerance&&diff(this.previous-r.aim)<tolerance;
+    this.previous=timing.reachable?aim:undefined;
+    return {aim:timing.reachable?aim:r.aim,pitch:timing.reachable?pitch:r.pitch,ready};
   }
-  let lo=r.dual_launcher?-25*Math.PI/180:-Math.PI/12,hi=Math.PI/4;
-  for(let i=0;i<13;i++){
-    const mid=(lo+hi)/2;
-    if(height(mid)<point[2])lo=mid;else hi=mid;
-  }
-  return {aim,pitch:(lo+hi)/2};
 }
 
 const {local,remote}=ammoPrices(null,'2027','17mm');

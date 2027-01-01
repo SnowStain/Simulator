@@ -1,11 +1,12 @@
 import * as T from 'three';
+import {heavyShell,studioSources} from './armorChassis';
 import {occlusionKey} from './robotOcclusion';
 import {cloneForTeam} from './teamMaterials';
 import type {TeamId} from './types';
 import plate from './sidePlate.json';
 
-// Prepared GLBs share buffers with the match. Only the studio clone gets
-// the flat film, after baked occlusion has been associated with the original.
+// Share the corrected film across gallery and match clones after baked
+// occlusion has been associated with the unmodified template.
 const cache=new WeakMap<T.BufferGeometry,T.BufferGeometry>();
 const panelStarts=new Map<number,number[]>([
   [3154632391,[1464]], // SideArmorHousing
@@ -14,12 +15,13 @@ const panelStarts=new Map<number,number[]>([
   [991810048,[1768,3908,5868,8008]], // dual heavy chassis
   [3244033202,[48,132,216,300]], // TDT chassis
 ]);
-const heavy=2609797249,a234=400461758;
-const counts=new Set([84,345,768,1656,19646,49708]);
+const heavy=heavyShell.key,a234=400461758;
+const counts=new Set([84,345,768,1656,19646,heavyShell.count]);
 
 function studioPanel(source:T.BufferGeometry){
   const hit=cache.get(source);
-  if(hit)return hit;
+  // A preview can populate this cache before the shared shell gets its bake.
+  if(hit&&hit.hasAttribute('aOcclusion')===source.hasAttribute('aOcclusion'))return hit;
   const key=occlusionKey(source);
   const starts=key===undefined?undefined:panelStarts.get(key);
   if(!starts&&key!==heavy&&key!==a234)return source;
@@ -56,8 +58,10 @@ function studioPanel(source:T.BufferGeometry){
     // The reduced H01 chassis has four independent films and embossed 1s.
     // Recover each plane from the top and bottom edges of the actual digit.
     // The extrusion in heavy_body.mjs starts at 0.1 mm and ends at 1.1 mm.
-    for(const [start,end,digit] of [[27029,27085,49547],[27085,27143,49589],
-      [27143,27199,49631],[27199,27255,49673]]){
+    const edges=[0,56,114,170,226];
+    for(let faceIndex=0;faceIndex<4;faceIndex++){
+      const start=heavyShell.film+edges[faceIndex],end=heavyShell.film+edges[faceIndex+1];
+      const digit=heavyShell.digits+42*faceIndex+7;
       const top=point(digit);
       const n=point(digit+6).sub(top).cross(point(digit+4).sub(top)).normalize();
       if(n.dot(axis(digit))<0)n.negate();
@@ -84,11 +88,15 @@ function studioPanel(source:T.BufferGeometry){
   g.computeBoundingBox();
   g.computeBoundingSphere();
   cache.set(source,g);
+  studioSources.set(g,source);
   return g;
 }
 
 export function studioRobot(scene:T.Object3D,team:TeamId){
-  const robot=cloneForTeam(scene,team,true);
+  return applyArmorFilm(cloneForTeam(scene,team,true));
+}
+
+export function applyArmorFilm(robot:T.Object3D){
   robot.traverse(o=>{
     if(o instanceof T.Mesh&&counts.has(o.geometry.attributes.position.count))o.geometry=studioPanel(o.geometry);
   });

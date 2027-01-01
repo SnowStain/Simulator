@@ -42,6 +42,12 @@
 }
 .frag-seat.red{--seat:#c43029}
 .frag-seat.blue{--seat:#126d9c}
+/* Keep a paintable layer behind the walk-on gradient until the first cut.
+   A fully transparent layer is culled before the filter can run. */
+.frag-seat.frag-preload{
+  position:absolute;top:0;left:0;pointer-events:none;animation:none;
+  opacity:.02;will-change:transform
+}
 .frag-disc{
   position:absolute;inset:0;display:grid;place-items:center;border-radius:50%;overflow:hidden;
   background:radial-gradient(circle at 50% 35%,#626468,#15191de8 76%);

@@ -11,7 +11,7 @@ import {REBOUND_LIFE,Ricochets} from './ricochets';
 import {liveAlpha,robotWorld,sceneNow,toWorld} from './world';
 import {options} from './player/options';
 
-// Recoil follows the shot event. Armour lamps read the simulation's per-face hit times.
+// Only 42 mm shots drive the recoil animation. Armour lamps read the simulation's per-face hit times.
 export const pulses=new Map<string,number>();
 export const pulse=(key:string,span=.22)=>{const t=pulses.get(key);return t===undefined?0:Math.max(0,1-(sceneNow()-t)/(span*1000));};
 
@@ -22,8 +22,46 @@ const GLOW:Record<TeamId,RGB>={red:rgb('#ff6b4f'),blue:rgb('#4fb4ff')};
 // Rulebook table 4-1. The mesh scale is the physical radius, for live and spent balls.
 // RMUC table 4-1: fluorescent yellow-green TPU. The thin motion smear
 // integrates a fraction of a video frame, independent of simulation ticks.
-const EXPOSURE_17=1/130;
-const BALL=rgb('#baff52'),STREAK=rgb('#80ea33'),LUMINOUS=rgb('#e8fff6'),CALIBRE_SPLIT=(.0084+.02125)/2;
+const EXPOSURE_17=1/110;
+// Both rulebook_fire and fire_2027 start at 40 m and subtract path length each substep.
+const RANGE_M=40;
+export const shotOutlets=new WeakMap<Projectile,THREE.Vector3>();
+// All rigs and tracers consume the same pair of simulation snapshots. Index
+// them once, but always sample the muzzle again at the current render alpha.
+class ShotIndex {
+  previous=new Map<number,Projectile>();
+  fresh=new Map<string,Projectile[]>();
+  frame?:Frame;
+  prior?:Frame|null;
+  shots?:Projectile[];
+  oldShots?:Projectile[];
+  tick=-1;
+  update(frame:Frame,prior:Frame|null){
+    if(this.frame===frame&&this.tick===frame.tick&&this.prior===prior&&
+      this.shots===frame.projectiles&&this.oldShots===prior?.projectiles)return this;
+    this.frame=frame;this.tick=frame.tick;this.prior=prior;
+    this.shots=frame.projectiles;this.oldShots=prior?.projectiles;
+    this.previous.clear();
+    if(this.oldShots)for(const p of this.oldShots)this.previous.set(p.id,p);
+    for(const list of this.fresh.values())list.length=0;
+    for(const p of this.shots){
+      if(p.role==='hero'||p.role==='heavy'||this.previous.has(p.id))continue;
+      let list=this.fresh.get(p.source);
+      if(!list)this.fresh.set(p.source,list=[]);
+      list.push(p);
+    }
+    return this;
+  }
+}
+// liveSnapshotFeed replaces feed.current on every tick. The ref survives
+// those replacements so the two maps and the per-robot lists can be reused.
+const shotIndices=new WeakMap<MutableRefObject<RenderFeed>,ShotIndex>();
+export function shotIndex(feed:MutableRefObject<RenderFeed>){
+  let index=shotIndices.get(feed);
+  if(!index)shotIndices.set(feed,index=new ShotIndex());
+  return index;
+}
+const BALL=rgb('#adff29'),STREAK=rgb('#93ff21'),LUMINOUS=rgb('#e8fff6'),CALIBRE_SPLIT=(.0084+.02125)/2;
 const ballVertex=`varying vec3 vNormal;varying float vHeavy;
 void main(){
   vHeavy=step(${CALIBRE_SPLIT.toFixed(6)},length(instanceMatrix[0].xyz));
@@ -33,13 +71,13 @@ void main(){
 const ballFragment=`varying vec3 vNormal;varying float vHeavy;
 void main(){
   float facing=abs(normalize(vNormal).z);
-  vec3 small=mix(vec3(${BALL.join(',')})*.78,vec3(.86,1.,.54),facing*facing);
+  vec3 small=mix(vec3(${BALL.join(',')})*.96,vec3(.91,1.,.47),facing*facing);
   vec3 large=mix(vec3(${LUMINOUS.join(',')}),vec3(1.),1.-facing);
-  gl_FragColor=vec4(mix(small,large,vHeavy),1.-.38*vHeavy*facing);
+  gl_FragColor=vec4(mix(small,large,vHeavy),mix(smoothstep(.0,.52,facing),1.-.38*facing,vHeavy));
 }`;
 const rand=(a:number,b:number)=>a+Math.random()*(b-a);
 const randomDir=(out=new THREE.Vector3(),up=0)=>{const u=Math.random()*2-1,a=Math.random()*Math.PI*2,s=Math.sqrt(1-u*u);out.set(s*Math.cos(a),u,s*Math.sin(a));if(up)out.y=Math.abs(out.y)*up+out.y*(1-up);return out.normalize();};
-const cone=(axis:THREE.Vector3,spread:number)=>randomDir().multiplyScalar(spread).add(axis).normalize();
+const cone=(axis:THREE.Vector3,spread:number,out:THREE.Vector3)=>randomDir(out).multiplyScalar(spread).add(axis).normalize();
 const aim=(yaw:number,pitch:number,out=new THREE.Vector3())=>out.set(Math.cos(yaw)*Math.cos(pitch),Math.sin(pitch),Math.sin(yaw)*Math.cos(pitch));
 const UP=new THREE.Vector3(0,1,0);
 
@@ -54,6 +92,7 @@ function upload(attribute:THREE.BufferAttribute|THREE.InterleavedBuffer,count:nu
   attribute.clearUpdateRanges();attribute.addUpdateRange(0,size);attribute.needsUpdate=true;
 }
 class SpritePool{
+  private spare:Sprite[]=[];
   items:Sprite[]=[];geometry=new THREE.BufferGeometry();n=0;
   private buffer:THREE.InterleavedBuffer;
   constructor(readonly capacity:number,transient:number){
@@ -63,8 +102,23 @@ class SpritePool{
     this.geometry.setDrawRange(0,0);
   }
   add(s:Partial<Sprite>&{p:THREE.Vector3}){
-    if(this.items.length>=this.capacity)this.items.splice(0,this.items.length-this.capacity+1);
-    this.items.push({v:s.v??new THREE.Vector3(),age:0,life:.5,s0:.2,s1:.2,c0:HOT,c1:HOT,a:1,drag:0,g:0,seed:Math.random(),fadeIn:0,...s});
+    const slot=this.items.length>=this.capacity?this.items.shift():this.spare.pop();
+    const seed=Math.random();
+    const {age=0,life=.5,s0=.2,s1=.2,c0=HOT,c1=HOT,a=1,drag=0,g=0,fadeIn=0}=s;
+    if(!slot){
+      this.items.push({p:s.p.clone(),v:s.v?.clone()??new THREE.Vector3(),age,life,s0,s1,c0,c1,a,drag,g,seed:s.seed??seed,fadeIn});
+      return;
+    }
+    slot.p.copy(s.p);
+    if(s.v)slot.v.copy(s.v);else slot.v.set(0,0,0);
+    slot.age=age;slot.life=life;slot.s0=s0;slot.s1=s1;slot.c0=c0;slot.c1=c1;
+    slot.a=a;slot.drag=drag;slot.g=g;slot.seed=s.seed??seed;slot.fadeIn=fadeIn;
+    this.items.push(slot);
+  }
+  // The worker consumes a packed copy and clears the births array synchronously.
+  // Keep the objects for the next emit, never a reference to the transfer page.
+  recycleBirths(){
+    for(const item of this.items)this.spare.push(item);
   }
   write(p:THREE.Vector3,size:number,c0:RGB,c1:RGB,t:number,alpha:number,seed=0){
     if(this.n>=this.buffer.count)return;
@@ -74,15 +128,16 @@ class SpritePool{
     a[i+6]=size;a[i+7]=alpha;a[i+8]=seed;
   }
   step(dt:number){
-    let j=0;
+    let j=0,drag=NaN,decay=1;
     for(const s of this.items){
       // The elapsed delta precedes a newly received event. Even a 40 ms
       // muzzle glint must get its first image on a slow frame.
-      if(s.age>=s.life)continue;
+      if(s.age>=s.life){this.spare.push(s);continue;}
       const t=s.age/s.life,grow=1-(1-t)*(1-t),fade=(s.fadeIn>0?Math.min(1,t/s.fadeIn):1)*Math.pow(1-t,1.3);
       this.write(s.p,s.s0+(s.s1-s.s0)*grow,s.c0,s.c1,t,s.a*fade,s.seed+.09*t);this.items[j++]=s;
       s.age+=dt;
-      s.v.multiplyScalar(Math.exp(-s.drag*dt));s.v.y-=s.g*dt;s.p.addScaledVector(s.v,dt);
+      if(s.drag!==drag){drag=s.drag;decay=Math.exp(-drag*dt);}
+      s.v.multiplyScalar(decay);s.v.y-=s.g*dt;s.p.addScaledVector(s.v,dt);
     }
     this.items.length=j;
   }
@@ -96,6 +151,7 @@ class SpritePool{
 }
 
 class SparkPool{
+  private spare:Spark[]=[];
   private tail=new THREE.Vector3();private tint:RGB=[0,0,0];
   items:Spark[]=[];geometry=new THREE.InstancedBufferGeometry();n=0;
   private buffer:THREE.InstancedInterleavedBuffer;
@@ -107,8 +163,14 @@ class SparkPool{
     this.geometry.instanceCount=0;
   }
   add(s:Partial<Spark>&{p:THREE.Vector3;v:THREE.Vector3}){
-    if(this.items.length>=this.capacity)this.items.splice(0,this.items.length-this.capacity+1);
-    this.items.push({age:0,life:.3,w:.014,tail:.03,c0:HOT,c1:EMBER,a:1,drag:1.5,g:9.8,floor:-Infinity,...s});
+    const spark=this.items.length>=this.capacity?this.items.shift():this.spare.pop();
+    const {p,v,age=0,life=.3,w=.014,tail=.03,c0=HOT,c1=EMBER,a=1,drag=1.5,g=9.8,floor=-Infinity}=s;
+    if(!spark)this.items.push({p:p.clone(),v:v.clone(),age,life,w,tail,c0,c1,a,drag,g,floor});
+    else{
+      spark.p.copy(p);spark.v.copy(v);spark.age=age;spark.life=life;spark.w=w;spark.tail=tail;
+      spark.c0=c0;spark.c1=c1;spark.a=a;spark.drag=drag;spark.g=g;spark.floor=floor;
+      this.items.push(spark);
+    }
   }
   write(from:THREE.Vector3,to:THREE.Vector3,width:number,c:RGB,alpha:number){
     if(this.n>=this.buffer.count)return;
@@ -119,7 +181,7 @@ class SparkPool{
   step(dt:number){
     let j=0,drag=NaN,decay=1;const tail=this.tail,c=this.tint;
     for(const s of this.items){
-      if((s.age+=dt)>=s.life)continue;
+      if((s.age+=dt)>=s.life){this.spare.push(s);continue;}
       // One emission produces adjacent sparks with the same drag.
       if(s.drag!==drag){drag=s.drag;decay=Math.exp(-drag*dt);}
       s.v.multiplyScalar(decay);s.v.y-=s.g*dt;s.p.addScaledVector(s.v,dt);
@@ -183,15 +245,19 @@ void main(){
   #endif
   gl_FragColor=vec4(vColor*(.78+.36*(1.-gl_PointCoord.y)),smoothstep(0.,1.2,m)*vAlpha);
 }`;
+// Negative opacity tags a clipped 17 mm trail in the existing instance
+// buffer. Its ends stop at the outlet and ball centre, without spark caps.
 const sparkVertex=`attribute vec3 aStart;attribute vec3 aEnd;attribute vec4 aColor;attribute float aWidth;uniform float uScale;varying vec2 vCorner;varying vec4 vColor;
 void main(){vec3 s=(modelViewMatrix*vec4(aStart,1.)).xyz,e=(modelViewMatrix*vec4(aEnd,1.)).xyz,p=mix(s,e,position.x),d=e-s;float len=length(d);d=len>1e-5?d/len:vec3(0.,1.,0.);
 vec3 side=cross(d,normalize(p));float sl=length(side);side=sl>1e-4?side/sl:vec3(1.,0.,0.);float w=max(aWidth,1.6*max(.05,-p.z)/uScale);
-p+=side*position.y*w*.5+d*(position.x*2.-1.)*w*.5;gl_Position=projectionMatrix*vec4(p,1.);vCorner=position.xy;vColor=vec4(aColor.rgb,aColor.a*aWidth/w);}`;
+float clipped=step(aColor.a,-.00001);
+p+=side*position.y*w*.5+d*(position.x*2.-1.)*w*.5*(1.-clipped);gl_Position=projectionMatrix*vec4(p,1.);vCorner=position.xy;vColor=vec4(aColor.rgb,aColor.a*aWidth/w);}`;
 const sparkFragment=`varying vec2 vCorner;varying vec4 vColor;
 void main(){
   float along=vCorner.x;
   float across=1.-smoothstep(.08,.62+.38*along,abs(vCorner.y));
-  float a=across*along*(.4+.6*along)*vColor.a;
+  float tip=vColor.a<0.?1.-smoothstep(.86,1.,along):1.;
+  float a=across*along*(.4+.6*along)*abs(vColor.a)*tip;
   gl_FragColor=vec4(mix(vColor.rgb,vec3(1.),across*along*.52)*a,1.);
 }`;
 
@@ -209,17 +275,18 @@ function writeBall(mesh:THREE.InstancedMesh,index:number,p:THREE.Vector3,radius:
 class FxWorld{
   // Limit secondary debris at spawn. Never thin live projectiles, rebounds,
   // armour hits or referee signals, even when several robots fire together.
-  constructor(readonly density=1,readonly lightCount=LIGHTS){}
+  constructor(readonly density=1,readonly lightCount=LIGHTS,private shots=new ShotIndex()){}
   glow=new SpritePool(1100,320);smoke=new SpritePool(800,0);sparks=new SparkPool(1000,320);
   renderer?:SpriteRenderer;
   flashes:Flash[]=[];later:{at:number;run:()=>void}[]=[];emitters=new Map<string,number>();
-  court:Frame['court']|null=null;time=0;private previous:Frame|null=null;private projectiles=new Map<number,Projectile>();
+  court:Frame['court']|null=null;time=0;
   private v=new THREE.Vector3();private w=new THREE.Vector3();private robot=new THREE.Vector3();
 
   private rebounds=new Ricochets();
   private head=new THREE.Vector3();private tail=new THREE.Vector3();
+  private velocity=new THREE.Vector3();
   private collisionFlashes=new CollisionFlashes();
-  clear(){this.renderer?.clear();this.collisionFlashes.clear();this.rebounds.clear();this.previous=null;this.projectiles.clear();pulses.clear();this.time=0;this.glow.items=[];this.smoke.items=[];this.sparks.items=[];this.flashes=[];this.later=[];this.emitters.clear();}
+  clear(){this.renderer?.clear();this.collisionFlashes.clear();this.rebounds.clear();pulses.clear();this.time=0;this.glow.items=[];this.smoke.items=[];this.sparks.items=[];this.flashes=[];this.later=[];this.emitters.clear();}
   ground(x:number,z:number){const a=this.court;return a?terrainHeight(a,x+a.width/2,z+a.height/2):0;}
   light(p:THREE.Vector3,color:RGB|string,i:number,life:number,range=8){
     if(!this.lightCount)return;
@@ -229,10 +296,10 @@ class FxWorld{
   muzzle(p:THREE.Vector3,dir:THREE.Vector3,heavy:boolean){
     // The small ball itself provides the light once it leaves the feed.
     if(!heavy)return;
-    this.glow.add({p:p.clone(),v:dir.clone().multiplyScalar(.5),life:.04,s0:.10,s1:.025,c0:LUMINOUS,c1:LUMINOUS,a:.5});
+    this.glow.add({p,v:this.velocity.copy(dir).multiplyScalar(.5),life:.04,s0:.10,s1:.025,c0:LUMINOUS,c1:LUMINOUS,a:.5});
     if(this.flashes.length<this.lightCount)this.light(p,LUMINOUS,.15,.05,1);
     if(this.density<.5)return;
-    this.smoke.add({p:p.clone(),v:dir.clone().multiplyScalar(.25),life:.22,s0:.035,s1:.12,c0:DUST,c1:DUST,a:.06,drag:3,fadeIn:.1});
+    this.smoke.add({p,v:this.velocity.copy(dir).multiplyScalar(.25),life:.22,s0:.035,s1:.12,c0:DUST,c1:DUST,a:.06,drag:3,fadeIn:.1});
   }
   ricochet(p:THREE.Vector3,e:MatchEvent){
     this.rebounds.add(e);
@@ -243,14 +310,14 @@ class FxWorld{
     const heavy=(e.radius??0)>=CALIBRE_SPLIT;
     const drift=new THREE.Vector3(v.vx,v.vz,v.vy).normalize().multiplyScalar(heavy?.55:.32);
     drift.y+=.12;
-    this.smoke.add({p:p.clone(),v:drift,life:.25,s0:.035,s1:heavy?.23:.13,c0:CONTACT,c1:DUST,a:heavy?.22:.13,drag:3,fadeIn:.08});
+    this.smoke.add({p,v:drift,life:.25,s0:.035,s1:heavy?.23:.13,c0:CONTACT,c1:DUST,a:heavy?.22:.13,drag:3,fadeIn:.08});
     // Dust ejected along the measured rebound, sharing the existing smoke
     // batch. An unscored contact must never look like a glowing armour hit.
     if(this.density<1)return;
     const speed=Math.min(1.7,Math.hypot(v.vx,v.vy,v.vz)*.12);
     for(let i=0;i<(heavy?6:3);i++){
-      const velocity=randomDir(undefined,.65).multiplyScalar(.42).addScaledVector(drift,speed);
-      this.smoke.add({p:p.clone(),v:velocity,life:rand(.14,.29),s0:.014,s1:heavy?.068:.04,
+      const velocity=randomDir(this.velocity,.65).multiplyScalar(.42).addScaledVector(drift,speed);
+      this.smoke.add({p,v:velocity,life:rand(.14,.29),s0:.014,s1:heavy?.068:.04,
         c0:CONTACT,c1:DUST,a:.42,drag:3.5,g:2.6});
     }
   }
@@ -258,11 +325,11 @@ class FxWorld{
     const floor=this.ground(p.x,p.z),tint=team?GLOW[team]:GOLD;
     // Keep the white core on the contact; a dimmer rim reads the target
     // colour without bleaching the number, the floor or adjacent armour.
-    this.glow.add({p:p.clone(),life:heavy?.12:.085,s0:heavy?.29:.16,s1:.06,c0:HOT,c1:GOLD,a:.94});
-    this.glow.add({p:p.clone(),life:heavy?.18:.13,s0:heavy?.44:.27,s1:heavy?.52:.34,c0:tint,c1:tint,a:.29});
+    this.glow.add({p,life:heavy?.12:.085,s0:heavy?.29:.16,s1:.06,c0:HOT,c1:GOLD,a:.94});
+    this.glow.add({p,life:heavy?.18:.13,s0:heavy?.44:.27,s1:heavy?.52:.34,c0:tint,c1:tint,a:.29});
     for(let i=0;i<(heavy?9:4)*this.density;i++){
-      const v=(normal?cone(normal,1.1):randomDir(undefined,.4)).multiplyScalar(rand(1.6,heavy?5:3.6));
-      this.sparks.add({p:p.clone(),v,life:rand(.09,heavy?.26:.18),w:rand(.006,.011),tail:.022,
+      const v=(normal?cone(normal,1.1,this.velocity):randomDir(this.velocity,.4)).multiplyScalar(rand(1.6,heavy?5:3.6));
+      this.sparks.add({p,v,life:rand(.09,heavy?.26:.18),w:rand(.006,.011),tail:.022,
         c0:HOT,c1:GOLD,a:.86,drag:3,floor});
     }
     if(heavy)this.light(p,GOLD,1.25,.15,1.25);
@@ -272,17 +339,17 @@ class FxWorld{
     // stays on the field; a detonation must not imply detached model parts.
     const floor=this.ground(p.x,p.z),tint=GLOW[team];
     this.light(this.w.copy(p).setY(p.y+.18),tint,3.8*k,.32,1.75*k);
-    this.glow.add({p:p.clone(),life:.13,s0:.46*k,s1:.7*k,c0:HOT,c1:GOLD,a:.9});
-    this.glow.add({p:p.clone(),life:.32,s0:.68*k,s1:1.08*k,c0:tint,c1:tint,a:.48});
+    this.glow.add({p,life:.13,s0:.46*k,s1:.7*k,c0:HOT,c1:GOLD,a:.9});
+    this.glow.add({p,life:.32,s0:.68*k,s1:1.08*k,c0:tint,c1:tint,a:.48});
     for(let i=0;i<20*k*this.density;i++){
-      const v=randomDir(undefined,.68).multiplyScalar(rand(1.8,5.6)*Math.sqrt(k));
+      const v=randomDir(this.velocity,.68).multiplyScalar(rand(1.8,5.6)*Math.sqrt(k));
       v.x+=vx*.38;v.z+=vz*.38;
-      this.sparks.add({p:p.clone(),v,life:rand(.22,.52),w:rand(.007,.014),tail:rand(.018,.04),
+      this.sparks.add({p,v,life:rand(.22,.52),w:rand(.007,.014),tail:rand(.018,.04),
         c0:i%3?HOT:tint,c1:i%3?FLAME:tint,a:.88,drag:2.1,floor});
     }
     for(let i=0;i<6*k*this.density;i++){
-      const q=p.clone().add(randomDir().multiplyScalar(.14*k));
-      const v=new THREE.Vector3(rand(-.36,.36)+vx*.12,rand(.35,.92),rand(-.36,.36)+vz*.12);
+      const q=randomDir(this.velocity).multiplyScalar(.14*k).add(p);
+      const v=this.w.set(rand(-.36,.36)+vx*.12,rand(.35,.92),rand(-.36,.36)+vz*.12);
       this.smoke.add({p:q,v,life:rand(.7,1.35),s0:.17*k,s1:rand(.55,.87)*k,c0:SMOKE,c1:ASH,a:.32,drag:1.2,g:-.15,fadeIn:.13});
     }
   }
@@ -297,7 +364,7 @@ class FxWorld{
       const floor=this.ground(x,z);
       if(Math.abs(floor-base)>.16)continue;
       const speed=lift*(j?.65:1);
-      this.sparks.add({p:new THREE.Vector3(x,floor+.055,z),v:new THREE.Vector3(0,speed,0),
+      this.sparks.add({p:new THREE.Vector3(x,floor+.055,z),v:this.velocity.set(0,speed,0),
         w:j?.014:.022,tail:.11,life,c0:color,c1:color,a:j?.56:.85,g:0,drag:1.65,floor});
     }
   }
@@ -312,11 +379,11 @@ class FxWorld{
   }
   supply(p:THREE.Vector3){this.signal(p,GOLD,.42,.62,.36);}
   steam(p:THREE.Vector3,count=8){
-    for(let i=0;i<count*this.density;i++)this.smoke.add({p:p.clone(),v:randomDir(undefined,.8).multiplyScalar(rand(.2,.6)).add(this.w.set(0,rand(.6,1.2),0)),life:rand(.8,1.4),s0:.1,s1:.7,c0:STEAM,c1:STEAM,a:.42,drag:1.6,g:-.4,fadeIn:.1});
+    for(let i=0;i<count*this.density;i++)this.smoke.add({p,v:randomDir(this.velocity,.8).multiplyScalar(rand(.2,.6)).add(this.w.set(0,rand(.6,1.2),0)),life:rand(.8,1.4),s0:.1,s1:.7,c0:STEAM,c1:STEAM,a:.42,drag:1.6,g:-.4,fadeIn:.1});
   }
   burst(p:THREE.Vector3,color:RGB,count:number){
-    this.glow.add({p:p.clone(),life:.22,s0:.48,s1:1.1,c0:HOT,c1:color,a:.62});this.light(p,color,4,.4,2.5);
-    for(let i=0;i<count*this.density;i++)this.sparks.add({p:p.clone(),v:randomDir().multiplyScalar(rand(2.5,4.5)),life:rand(.58,.95),w:.014,tail:.04,c0:HOT,c1:color,drag:1.2,g:3});
+    this.glow.add({p,life:.22,s0:.48,s1:1.1,c0:HOT,c1:color,a:.62});this.light(p,color,4,.4,2.5);
+    for(let i=0;i<count*this.density;i++)this.sparks.add({p,v:randomDir(this.velocity).multiplyScalar(rand(2.5,4.5)),life:rand(.58,.95),w:.014,tail:.04,c0:HOT,c1:color,drag:1.2,g:3});
   }
 
   // Robots render one frame behind the newest state, so event positions are shifted by the robot's rendered offset.
@@ -325,7 +392,10 @@ class FxWorld{
     robotWorld(feed,r,alpha,this.robot);return {r,offset:this.robot.clone().sub(toWorld(feed.frame!.court,r.x,r.y,r.z))};
   }
   spawn(e:MatchEvent,feed:RenderFeed,alpha:number){
-    const f=feed.frame!,p=toWorld(f.court,e.x??f.court.width/2,e.y??f.court.height/2,e.z??.5),now=sceneNow();
+    // 17 mm shots have no gimbal recoil travel. The moving tracer is their only launch effect.
+    if(e.type==='shot'&&e.role!=='hero'&&e.role!=='heavy')return;
+    const f=feed.frame!,now=sceneNow();
+    const p=toWorld(f.court,e.x??f.court.width/2,e.y??f.court.height/2,e.z??.5);
     if(e.type==='shot'){
       const s=this.rendered(feed,e.robot,alpha);if(!s)return;pulses.set('shot:'+s.r.id,now);
       const dir=aim(e.angle??s.r.aim,e.pitch??s.r.pitch??0),reach=s.r.muzzle_reach_m??.3;
@@ -347,7 +417,7 @@ class FxWorld{
     }else if(e.type==='collision'){
       const k=THREE.MathUtils.clamp((e.impulse_n_s??20)/40,.25,1);
       const floor=this.ground(p.x,p.z)+.05;
-      for(let i=0;i<(2+k*4)*this.density;i++)this.smoke.add({p:p.clone().setY(floor),v:this.w.set(rand(-1,1),rand(.1,.3),rand(-1,1)).multiplyScalar(.4+k*.5).clone(),life:rand(.35,.6),s0:.08,s1:.18+k*.25,c0:DUST,c1:DUST,a:.2,drag:2.5,fadeIn:.1});
+      for(let i=0;i<(2+k*4)*this.density;i++)this.smoke.add({p:this.velocity.copy(p).setY(floor),v:this.w.set(rand(-1,1),rand(.1,.3),rand(-1,1)).multiplyScalar(.4+k*.5),life:rand(.35,.6),s0:.08,s1:.18+k*.25,c0:DUST,c1:DUST,a:.2,drag:2.5,fadeIn:.1});
       if(k>.6 && (!e.robot || this.collisionFlashes.start(e.robot,e.tick,f.dt)))this.strike(p,null,false);
     }else if(['respawn','level_up','overheat','remote_heal','ammo_purchase'].includes(e.type)){
       const s=this.rendered(feed,e.robot,alpha);if(!s)return;const base=this.robot.clone();
@@ -374,10 +444,10 @@ class FxWorld{
       for(;acc>=1;acc--){
         const p=this.robot.clone().add(this.w.set(rand(-.15,.15),.35,rand(-.15,.15)));
         if(r.alive&&r.overheated&&(!low||Math.random()<.7))this.steam(p.setY(this.robot.y+(r.muzzle_height_m??.5)),1);
-        else if(r.alive)this.smoke.add({p,v:new THREE.Vector3(rand(-.1,.1),rand(.5,.9),rand(-.1,.1)),life:rand(1,1.5),s0:.1,s1:.55,c0:ASH,c1:ASH,a:.28,drag:.8,g:-.1,fadeIn:.15});
+        else if(r.alive)this.smoke.add({p,v:this.velocity.set(rand(-.1,.1),rand(.5,.9),rand(-.1,.1)),life:rand(1,1.5),s0:.1,s1:.55,c0:ASH,c1:ASH,a:.28,drag:.8,g:-.1,fadeIn:.15});
         else{
-          this.smoke.add({p,v:new THREE.Vector3(rand(-.15,.15),rand(.7,1.2),rand(-.15,.15)),life:rand(1.25,1.85),s0:.13,s1:.69,c0:SMOKE,c1:ASH,a:.35,drag:.8,g:-.15,fadeIn:.12});
-          if(Math.random()<.25)this.glow.add({p:p.clone(),v:new THREE.Vector3(rand(-.3,.3),rand(.6,1.4),rand(-.3,.3)),life:rand(.6,1.1),s0:.05,s1:.015,c0:FLAME,c1:EMBER,a:.9,drag:.5});
+          this.smoke.add({p,v:this.velocity.set(rand(-.15,.15),rand(.7,1.2),rand(-.15,.15)),life:rand(1.25,1.85),s0:.13,s1:.69,c0:SMOKE,c1:ASH,a:.35,drag:.8,g:-.15,fadeIn:.12});
+          if(Math.random()<.25)this.glow.add({p,v:this.velocity.set(rand(-.3,.3),rand(.6,1.4),rand(-.3,.3)),life:rand(.6,1.1),s0:.05,s1:.015,c0:FLAME,c1:EMBER,a:.9,drag:.5});
         }
       }
       this.emitters.set(r.id,acc);
@@ -386,21 +456,39 @@ class FxWorld{
 
   tracers(feed:RenderFeed,alpha:number,balls?:THREE.InstancedMesh){
     const f=feed.frame;if(!f)return;
-    if(this.previous!==feed.previous){
-      this.previous=feed.previous;this.projectiles.clear();
-      if(this.previous)for(const p of this.previous.projectiles)this.projectiles.set(p.id,p);
-    }
+    const {previous}=this.shots.update(f,feed.previous);
     const {head,tail}=this;let count=0;
+    const span=feed.previous&&f.time>feed.previous.time?f.time-feed.previous.time:f.dt;
     for(const p of f.projectiles){
       if(count>=320)break;
-      const old=this.projectiles.get(p.id),heavy=p.role==='hero'||p.role==='heavy',back=old?0:(1-alpha)*f.dt;
+      const old=previous.get(p.id),heavy=p.role==='hero'||p.role==='heavy',back=old?0:(1-alpha)*f.dt;
       if(old)toWorld(f.court,old.x+(p.x-old.x)*alpha,old.y+(p.y-old.y)*alpha,old.z+(p.z-old.z)*alpha,head);
-      else toWorld(f.court,p.x-p.vx*back,p.y-p.vy*back,p.z-p.vz*back,head);
+      else if(heavy)toWorld(f.court,p.x-p.vx*back,p.y-p.vy*back,p.z-p.vz*back,head);
       this.v.set(p.vx,p.vz,p.vy);const speed=this.v.length();if(speed<1e-3)continue;
-      tail.copy(head).addScaledVector(this.v,heavy?-Math.min(.035,.9/speed):-EXPOSURE_17);
-      this.sparks.write(tail,head,heavy?.045:p.radius*2.25,heavy?LUMINOUS:STREAK,heavy?.95:.77);
+      if(heavy)tail.copy(head).addScaledVector(this.v,-Math.min(.035,.9/speed));
+      else {
+        // A shot can start on any of the six substeps. Do not draw it before
+        // launch or project the exposure back through the speed sensor.
+        const age=Number.isFinite(p.remaining)?(RANGE_M-p.remaining)/speed:Infinity;
+        const elapsed=age-(1-alpha)*span;
+        if(elapsed < -1e-6)continue;
+        // Keep the first 60 Hz exposure connected to the lip, then
+        // shorten smoothly to the normal in-flight smear.
+        const exposure=Math.min(Math.max(0,elapsed),Math.max(EXPOSURE_17,1/30-elapsed));
+        const outlet=!old&&age>0&&age<=span+1e-3?shotOutlets.get(p):undefined;
+        if(!old)toWorld(f.court,p.x,p.y,p.z,head);
+        if(outlet&&alpha<=1){
+          const t=Math.max(0,elapsed)/age;
+          tail.lerpVectors(outlet,head,Math.max(0,t-exposure/age));
+          head.lerp(outlet,1-t);
+        }else{
+          if(!old)head.addScaledVector(this.v,-Math.min(age,(1-alpha)*span));
+          tail.copy(head).addScaledVector(this.v,-exposure);
+        }
+      }
+      this.sparks.write(tail,head,heavy?.045:p.radius*3.1,heavy?LUMINOUS:STREAK,heavy?.95:-1);
       const color=heavy?LUMINOUS:BALL;
-      this.glow.write(head,heavy?.14:p.radius*6.2,color,color,0,heavy?.65:.21);
+      this.glow.write(head,heavy?.14:p.radius*9.5,color,color,0,heavy?.65:.67);
       if(balls)writeBall(balls,count++,head,p.radius);
     }
     // Live shots always have priority in the original 320-instance draw.
@@ -426,6 +514,7 @@ class FxWorld{
     if(feed.frame)this.rebounds.step(feed.frame.court,dt);
     if(feed.frame){this.court=feed.frame.court;this.emit(feed,alpha,dt);this.tracers(feed,alpha,balls);}
     if(this.renderer){
+      this.glow.recycleBirths();this.smoke.recycleBirths();
       const page=this.renderer.draw(dt,this.glow.items,this.smoke.items);
       this.glow.append(page.glow);this.smoke.append(page.smoke);
     }else{
@@ -496,17 +585,17 @@ function baseShield(team:TeamId){
 }
 type DomeState={mode:'idle'|'break'|'form';age:number;hp:number;baseHp:number;shield:number;holder:TeamId};
 
-function createEffects(level:typeof options.effects){
-  if(level==='low')return new FxWorld(.25,0);
-  if(level==='medium')return new FxWorld(.55,1);
-  return new FxWorld();
+function createEffects(level:typeof options.effects,shots:ShotIndex){
+  if(level==='low')return new FxWorld(.25,0,shots);
+  if(level==='medium')return new FxWorld(.55,1,shots);
+  return new FxWorld(1,LIGHTS,shots);
 }
 
 export function Effects({feed,createRenderer}:{feed:MutableRefObject<RenderFeed>;
     createRenderer?:(canvas:HTMLCanvasElement,glow:number,smoke:number)=>SpriteRenderer|undefined}){
   const canvas=useThree(state=>state.gl.domElement);
   const lastEvents=useRef<MatchEvent[]|null>(null);
-  const fx=useMemo(()=>createEffects(options.effects),[]),seen=useRef(new Set<string>()),generation=useRef(''),balls=useRef<THREE.InstancedMesh>(null),lights=useRef<(THREE.PointLight|null)[]>([]);
+  const fx=useMemo(()=>createEffects(options.effects,shotIndex(feed)),[feed]),seen=useRef(new Set<string>()),generation=useRef(''),balls=useRef<THREE.InstancedMesh>(null),lights=useRef<(THREE.PointLight|null)[]>([]);
   const domes=useRef<Record<TeamId,THREE.Mesh|null>>({red:null,blue:null}),domeState=useRef<Record<TeamId,DomeState>>({red:{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1,holder:'red'},blue:{mode:'idle',age:0,hp:-1,baseHp:-1,shield:-1,holder:'blue'}});
   const domeMaterials=useMemo(()=>({red:baseShield('red'),blue:baseShield('blue')}),[]);
   const dome=useMemo(()=>new THREE.SphereGeometry(1.25,48,24,0,Math.PI*2,0,Math.PI/2),[]);
@@ -518,7 +607,7 @@ export function Effects({feed,createRenderer}:{feed:MutableRefObject<RenderFeed>
       smoke:new THREE.ShaderMaterial({uniforms,defines:options.effects==='high'?{PUFF_DETAIL:1}:{},
         vertexShader:spriteVertex,fragmentShader:smokeFragment,transparent:true,depthWrite:false}),
       spark:new THREE.ShaderMaterial({uniforms,vertexShader:sparkVertex,fragmentShader:sparkFragment,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}),
-      ball:new THREE.SphereGeometry(1,10,6),plastic:new THREE.ShaderMaterial({vertexShader:ballVertex,fragmentShader:ballFragment,transparent:true,depthWrite:false})};
+      ball:new THREE.SphereGeometry(1,18,12),plastic:new THREE.ShaderMaterial({vertexShader:ballVertex,fragmentShader:ballFragment,transparent:true,depthWrite:false})};
     // The station renders each lens into its own viewport. Scaling particles
     // against the window would turn a muzzle flash into a full drone frame.
     const fitLens:THREE.Material['onBeforeRender']=(gl,_,eye)=>{

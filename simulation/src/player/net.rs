@@ -437,6 +437,7 @@ async fn forward(
             path.as_str(),
             "lan/join"
                 | "lan/ready"
+                | "lan/armor"
                 | "lan/leave"
                 | "lan/state"
                 | "lan/start"

@@ -7,7 +7,7 @@ import {is42, type Robot} from './types';
 //    crawl hums and a dash buzzes;
 //  · suspension jolts — a damped impulse when the vertical velocity changes abruptly (landing a
 //    step, a jump, a collision), scaled by how hard the change was;
-//  · gun and hits — a pitch kick on the shot (about twice as hard for the 42 mm) and a lateral
+//  · gun and hits — a pitch kick only on 42 mm shots and a lateral
 //    shoulder knock on damage.
 // The rumble sits in the 3–9 Hz band a driver reads as "the machine is rolling"; anything faster than
 // that stops reading as motion and starts reading as vibration, which is what a first-person pilot
@@ -48,7 +48,7 @@ export function shakeOf(s: ShakeState, r: Robot, dt: number): ShakeOffset {
   const shot = r.last_shot_time ?? 0;
   if (shot !== s.lastShot) {
     s.lastShot = shot;
-    if (alive) { s.pitchv += is42(r.role) ? .12 : .05; s.yv -= .0025; }
+    if (alive && is42(r.role)) { s.pitchv += .12; s.yv -= .0025; }
   }
   const hit = r.last_damage_time ?? 0;
   if (hit !== s.lastHit) {

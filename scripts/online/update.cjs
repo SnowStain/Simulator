@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const https = require('node:https');
-const version = '1.3.4';
+const version = '1.3.5';
 const publicKey = fs.readFileSync(path.join(__dirname,'public.pem'));
 const product = 'ARTINX-Soul Online';
 const releases = 'https://github.com/SnowStain/Simulator/releases/latest';
@@ -74,9 +74,9 @@ async function latestVersion(get=https.get,details=false) {
   throw Error('版本地址有误');
 }
 
-function install(origin, getWindow, {dialog,shell}=require('electron'), read=latestVersion,automatic=true) {
+function install(origin, getWindow, {ask,shell}={ask:require('./panel.cjs').ask,shell:require('electron').shell}, read=latestVersion,automatic=true) {
   let busy=false, checked=false;
-  const say=message=>dialog.showMessageBox(getWindow(),{message,buttons:['知道了']});
+  const say=message=>ask(getWindow(),'桌面更新',message);
   async function check(manual=false) {
     if (busy) return;
     busy=true;
@@ -88,11 +88,8 @@ function install(origin, getWindow, {dialog,shell}=require('electron'), read=lat
         if (manual) await say('当前桌面版本 '+version+' 已是最新版。');
         return;
       }
-      const {response}=await dialog.showMessageBox(getWindow(),{
-        type:'question',title:'ARTINX-Soul',message:'发现新版本 '+latest+'，是否更新？',
-        detail:'当前桌面版本 '+version+'。选择「是」将在系统浏览器打开 GitHub 发布页。',buttons:['是','否'],defaultId:0,cancelId:1
-      });
-      if (response===0 && !getWindow().isDestroyed()) await shell.openExternal(releases);
+      const accepted=await ask(getWindow(),'发现新版本 '+latest,'当前桌面版本 '+version+'。将在系统浏览器打开 GitHub 发布页。','查看更新','稍后','update');
+      if (accepted && !getWindow().isDestroyed()) await shell.openExternal(releases);
     } catch (error) {
       // Response errors may include temporary signed download URLs.
       console.warn('Desktop version',error.name);

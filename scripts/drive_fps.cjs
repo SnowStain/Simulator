@@ -1,10 +1,11 @@
-// node scripts/drive_fps.cjs <browser executable> [balanced|performance|high] [seconds] [width height]
+// node scripts/drive_fps.cjs <browser executable> [balanced|performance|high] [seconds] [width height] [manual|assist]
 // Use a production build, an isolated match and the browser's normal refresh limit.
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const path=require('node:path');
 const {chromium}=require('playwright');
-const [executablePath,quality='balanced',duration='60',width='2560',height='1440']=process.argv.slice(2);
+const [executablePath,quality='balanced',duration='60',width='2560',height='1440',aim='manual']=process.argv.slice(2);
+assert.ok(['manual','assist'].includes(aim));
 assert.ok(executablePath&&['balanced','performance','high'].includes(quality));
 assert.ok(Number.isInteger(+duration)&&+duration>=10);
 assert.ok([+width,+height].every(n=>Number.isInteger(n)&&n>0));
@@ -93,6 +94,16 @@ async function test(){
       robots:soulDiagnostics().robots,tick:soulDiagnostics().tick,at:driveSamples.length,
       time:soulMotion.frame.time,wall:performance.now()}));
     assert.equal(start.robots,10);
+    // Sample both runs at the same cadence. Holding the button alone
+    // doesn't tell us how often a target actually entered the camera.
+    await page.evaluate(()=>{
+      window.driveLocks={samples:0,locked:0};
+      window.drivePoll=setInterval(()=>{
+        driveLocks.samples++;
+        if(document.querySelector('.pilot-lock span')?.textContent)driveLocks.locked++;
+      },100);
+    });
+    if(aim==='assist')await page.mouse.down({button:'right'});
     await page.keyboard.down('w');
     for(let i=0;i<+duration;i++){
       if(i===3)await page.keyboard.up('w');
@@ -106,6 +117,8 @@ async function test(){
       shot:soulMotion.frame.robots.find(r=>r.id==='red-4').last_shot_time,
       fieldWorker:window.soulRender?.fieldWorker,spriteWorker:window.soulRender?.spriteWorker,
       tick:soulDiagnostics().tick,dpr:soulDebug.gl.getPixelRatio(),time:soulMotion.frame.time,wall:performance.now()}));
+    const locks=await page.evaluate(()=>{clearInterval(drivePoll);return driveLocks;});
+    if(aim==='assist')await page.mouse.up({button:'right'});
     assert.ok(shot>0&&tick>start.tick&&time>start.time&&samples.length>start.at);
     assert.deepEqual(errors,[]);
     const build=(await (await fetch(new URL('build.txt',url))).text()).trim();
@@ -114,7 +127,7 @@ async function test(){
       const end=phases[i+1]?.at??samples.length;
       return {...phase,...summary(samples.slice(at,end),samples[at-1]??opened,samples[end-1])};
     });
-    console.log(JSON.stringify({build,quality,viewport,dpr,robots:start.robots,tick,shot,workers,fieldWorker,spriteWorker,dartPhases,
+    console.log(JSON.stringify({build,quality,viewport,dpr,aim,locks,robots:start.robots,tick,shot,workers,fieldWorker,spriteWorker,dartPhases,
       simulation:{ticks:tick-start.tick,seconds:+(time-start.time).toFixed(3),wallSeconds:+seconds.toFixed(3),
         speed:+((time-start.time)/seconds).toFixed(3)},
       openingAndPurchase:summary(samples.slice(0,start.at),opened,start.wall),

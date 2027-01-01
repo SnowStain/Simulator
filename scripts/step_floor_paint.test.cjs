@@ -23,7 +23,7 @@ test('STEP spawn stripes keep only the printed floor, retaining both base return
   const root=cloneForTeam(scene);
   removeStaticDartStations(root);
   for(const name of ['StepBase_red','StepBase_blue','StepOutpost_red','StepOutpost_blue'])root.getObjectByName(name)?.removeFromParent();
-  assert.equal(root.getObjectByName('StepFloor').userData.stepInstance,24852);
+  assert.equal(root.getObjectByName('StepFloor').userData.stepInstance,38564);
   const bake=readFieldBake(readFileSync('frontend/src/fieldBake.bin'));
   const white=root.getObjectByName('CourtChapter4_WhiteFieldPaint').geometry;
   const sections=[];
@@ -122,9 +122,53 @@ test('raised STEP print has a single coloured cap and a closed edge on both tunn
     sample(team+'Road',s*-4.65342,s*5.81504,'White');
     sample('CentralDeck',s*-3.4632,s*2.81145,team);
     sample('CentralDeck',s*-2.45575,s*4.53484,'White');
-    // #24852 inner bars retain their 40 mm width and 201 mm pitch.
+    // V1.1: the narrow stair is a separate part with two strips.
+    for(const y of [.08,1.063])sample(team+'Trapezoid',s*-3,s*(y-7.5),team);
+    sample('StepFloor',s*-8.9,s*.020,team);
+    sample('StepFloor',s*(5.96-14),s*(6.32-7.5),team);
+    sample('StepFloor',s*-8.7,s*0.020);
+    sample('StepFloor',s*-8.7,s*0.221,team);
+    // #38564 inner bars retain their 40 mm width and 201 mm pitch.
     for(const offset of [-.201,0,.201])for(const dz of [-.021,-.019,.019,.021]){
       sample('StepFloor',s*-10.27,s*(.020+offset+dz),Math.abs(dz)<.020?team:null);
+    }
+  }
+  // The chamfers have different angles on the two mats.
+  sample('StepFloor',5-14,6.31-7.5,'White');
+  sample('StepFloor',23-14,8.64-7.5,'White');
+});
+
+test('V1.1 outpost feet, stair guards and far roof match both sides of the field',async()=>{
+  const T=await import('three');
+  const bytes=readFileSync('frontend/public'+STEP_FIELD);
+  const {scene}=await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer,'');
+  scene.updateMatrixWorld(true);
+  const ray=new T.Raycaster();
+  for(const sign of [1,-1]){
+    const team=sign===1?'Red':'Blue';
+    const foot=scene.getObjectByName('CADOutpostFoot18'+(sign===1?'A':'B'));
+    const x=foot.geometry.attributes.position;
+    const inner=new T.Vector3();
+    let edge=0;
+    for(let i=0;i<x.count;i++){
+      inner.fromBufferAttribute(x,i).applyMatrix4(foot.matrixWorld);
+      const mm=14000+sign*inner.x*1000;
+      if(Math.abs(mm-10731.918)<.02)edge++;
+      assert.ok(Math.abs(mm-10803.918)>1);
+    }
+    assert.ok(edge>=8);
+    for(const [mesh,count,x,y,d] of [['Trapezoid',6,10.28,1.24,-1],['Road',3,8.05,12.81,1]]){
+      const part=scene.getObjectByName(team+mesh);
+      assert.equal(part.userData.stepScreens.length,count);
+      ray.ray.origin.set(sign*(x-14),.1+Math.min(y,15-y)*.02618,sign*(y-7.5));
+      ray.ray.direction.set(0,0,sign*d);
+      assert.ok(ray.intersectObject(part,false)[0]?.distance<.1);
+    }
+    for(const y of [.105,1.031]){
+      ray.ray.origin.set(0,.42,sign*(y-7.5));
+      ray.ray.direction.set(0,1,0);
+      const hit=ray.intersectObject(scene.getObjectByName('StepSideFaces'),false)[0];
+      assert.ok(hit&&Math.abs(hit.point.y-(.450154254+y*Math.tan(Math.PI/120)))<.00001);
     }
   }
 });

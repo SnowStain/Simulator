@@ -118,7 +118,7 @@ function Side({spectate,team,radar,frame,robot,images,pin}:Props&{team:TeamId;ra
       const image=images[r.id]??images[r.model_asset+'|'+team];
       return <div key={r.id} className="br-grid br-row" data-you={!spectate&&robot.id===r.id} data-focus={focused}>
         <div className="br-id">{number(r)}{image&&<img src={image} alt=""/>}
-          <span>{ROLE_NAMES[r.role]}{badge(r)}<small>{spectate?'':robot.id===r.id?'当前机位':own?(league?r.role==='sentry'?'全自动':'我方':'Lv. '+r.level):focused?'已关注':row?.point?'按 '+r.slot+' 关注':'—'}</small></span>
+          <span>{ROLE_NAMES[r.role]}{badge(r)}<small>{spectate?'':robot.id===r.id?'当前机位':own?(league?'我方':'Lv. '+r.level):focused?'已关注':row?.point?'按 '+r.slot+' 关注':'—'}</small></span>
         </div>
         <div><b>{row?Math.max(0,Math.ceil(row.hp)):'—'}</b>{own&&<small> / {r.max_hp}</small>}</div>
         <div><b>{row?.ammo??'—'}</b></div>

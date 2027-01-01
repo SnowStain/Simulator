@@ -7,17 +7,29 @@ import {deflateSync} from 'fflate';
 import {fieldParts} from '../frontend/src/fieldBake';
 import {removeStaticDartStations} from '../frontend/src/dartStations';
 
-const loader=new GLTFLoader().register(()=>({name:'geometryOnly',loadTexture:async()=>new T.Texture()}));
-const bytes=await readFile('frontend/public/assets/map-rmuc2027-terrain.glb');
-const {scene}=await loader.parseAsync(Uint8Array.from(bytes).buffer,'');
-// These have separate renderers in CourtMap and can move during the match.
-removeStaticDartStations(scene);
-for(const name of ['StepBase_red','StepBase_blue','StepOutpost_red','StepOutpost_blue'])scene.getObjectByName(name)?.removeFromParent();
+// bun scripts/bake_field.ts --rmul uses the two STEP batches, never the
+// control indicators, robots or venue. Keep the UC input and output separate.
+const league=process.argv.includes('--rmul');
+async function source(){
+  if(league){
+    const {createLeagueField}=await import('../frontend/src/leagueField');
+    const court=JSON.parse(await readFile('config/rmul2027.json','utf8'));
+    return createLeagueField(court).root;
+  }
+  const loader=new GLTFLoader().register(()=>({name:'geometryOnly',loadTexture:async()=>new T.Texture()}));
+  const bytes=await readFile('frontend/public/assets/map-rmuc2027-terrain.glb');
+  const {scene}=await loader.parseAsync(Uint8Array.from(bytes).buffer,'');
+  // These have separate renderers in CourtMap and can move during the match.
+  removeStaticDartStations(scene);
+  for(const name of ['StepBase_red','StepBase_blue','StepOutpost_red','StepOutpost_blue'])scene.getObjectByName(name)?.removeFromParent();
+  return scene;
+}
+const scene=await source();
 const {solids,panels,key}=fieldParts(scene);
 const points:T.Vector3[]=[],indices:number[]=[];
 const charts:{tri:number[];coords:Map<number,T.Vector2>;w:number;h:number;left:number;top:number}[]=[];
 let panelCount=0;
-const density=72,pad=3;
+const density=league?80:72,pad=3;
 for(const mesh of [...panels,...solids.filter(o=>!panels.includes(o))]){
   const base=points.length,pos=mesh.geometry.attributes.position,index=mesh.geometry.index!;
   const ids=Array.from(index.array,i=>base+i);
@@ -114,7 +126,7 @@ await Promise.all(Array.from({length:workers},async(_,i)=>{
     const shade=await new Promise<Uint8Array>((resolve,reject)=>{
       worker.onmessage=e=>resolve(e.data);
       worker.onerror=e=>reject(Error(e.message));
-      worker.postMessage({position,index,samples:batch});
+      worker.postMessage({position,index,samples:batch,reach:league?.68:.36});
     });
     shade.forEach((value,j)=>pixels[batch[7*j+6]]=value);
     console.log('Baked',i,shade.length);
@@ -137,5 +149,5 @@ for(let j=width+1;j<pixels.length-width-1;j++)if(used[j]){
 }
 const header=new Uint32Array([key,width,height,panelCount]);
 const file=deflateSync(Buffer.concat([Buffer.from(header.buffer),Buffer.from(uv.buffer),smooth]),{level:9});
-await writeFile('frontend/src/fieldBake.bin',file);
+await writeFile(league?'frontend/src/leagueBake.bin':'frontend/src/fieldBake.bin',file);
 console.log('Atlas bytes',file.length);

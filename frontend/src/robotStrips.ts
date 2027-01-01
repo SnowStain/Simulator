@@ -114,7 +114,7 @@ export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof 
       }
     }
   }
-  return {windows,draw,plates,mask};
+  return {root,url,windows,draw,plates,mask};
 }
 
 // Keep the helper outside the pickable hierarchy and its framing bounds.

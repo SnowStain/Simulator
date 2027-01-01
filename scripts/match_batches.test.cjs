@@ -15,6 +15,75 @@ const {inHandsetView,batchMobileHardware,batchCoreMetal,batchStationUnits,batchD
 deps['./collisionFlashes']=load('collisionFlashes.ts');
 deps['./runeLights']=load('runeLights.ts');
 const {batchRuneLamps}=load('runeDisplay.ts');
+test('desktop camera cuts only rewrite colour indices while the light retains all active hardware',()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(50,1,.1,30);
+  const lens=new T.Frustum().setFromProjectionMatrix(camera.projectionMatrix);
+  const parts=[-4,0,4].map(x=>{
+    const m=new T.Mesh(new T.PlaneGeometry(.2,.2),new T.MeshStandardMaterial({name:'DetectorShell'}));
+    m.position.set(x,0,-3);m.castShadow=true;scene.add(m);return m;
+  });
+  const restore=batchMobileHardware(scene,lens,new Set(),true,1024);
+  scene.updateMatrixWorld();
+  const batch=scene.getObjectByName('MobileHardware'),{drawRange,index}=batch.geometry;
+  const depth=index.array.slice(0,18);
+  assert.deepEqual(drawRange,{start:18,count:6});
+  assert.equal(index.getX(drawRange.start),4);
+  index.clearUpdateRanges();
+  camera.position.x=4;camera.updateMatrixWorld();
+  lens.setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse));
+  scene.updateMatrixWorld();
+  assert.deepEqual(index.updateRanges,[{start:18,count:6}]);
+  assert.equal(index.getX(drawRange.start),8);
+  assert.deepEqual(index.array.slice(0,18),depth);
+  parts[0].visible=false;
+  scene.updateMatrixWorld();
+  batch.onBeforeShadow();
+  assert.deepEqual(drawRange,{start:0,count:12});
+  assert.deepEqual(index.array.slice(0,12),depth.slice(6));
+  batch.onAfterShadow();
+  assert.deepEqual(drawRange,{start:18,count:6});
+  restore();
+});
+
+test('warm static textures once across hidden meshes and leave dynamic maps alone',()=>{
+  const scene=new T.Scene(),map=new T.Texture({width:4,height:4}),uploaded=[];
+  map.needsUpdate=true;
+  const material=new T.MeshStandardMaterial({normalMap:map,map,emissiveMap:new T.DataTexture(new Uint8Array(4),1,1)});
+  material.emissiveMap.needsUpdate=true;
+  const mesh=new T.Mesh(new T.PlaneGeometry(),[material,new T.MeshBasicMaterial({map})]);
+  mesh.visible=false;scene.add(mesh);
+  deps['./matchBatches'].warmMatchTextures({initTexture:t=>uploaded.push(t)},scene);
+  assert.deepEqual(uploaded,[map]);
+});
+
+test('spectator hardware stays pickable in the original vehicle across camera cuts',()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(64,1,.1,30);
+  const lens=new T.Frustum().setFromProjectionMatrix(camera.projectionMatrix);
+  const ray=new T.Raycaster(),group=new T.Group(),parts=[];
+  scene.add(group);
+  for(let i=0;i<3;i++){
+    const pin=new T.Mesh(new T.PlaneGeometry(.2,.2),new T.MeshStandardMaterial({name:'DetectorShell'}));
+    pin.position.set(i-.95,0,-3);pin.castShadow=true;
+    group.add(pin);parts.push(pin);
+  }
+  const target=()=>{ray.setFromCamera(new T.Vector2(),camera);return ray.intersectObject(group)[0]?.object;};
+  scene.updateMatrixWorld();
+  assert.equal(target(),parts[1]);
+  const previous=ray.layers.mask;
+  const restore=batchMobileHardware(scene,lens,new Set(),true,1024,ray);
+  scene.updateMatrixWorld();
+  const batch=scene.getObjectByName('MobileHardware');
+  assert.ok(batch.castShadow&&camera.layers.test(batch.layers));
+  assert.ok(parts.every(m=>!camera.layers.test(m.layers)));
+  assert.equal(target(),parts[1]);
+  group.position.x=-1;scene.updateMatrixWorld();
+  assert.equal(target(),parts[2]);
+  ray.layers.enable(4);
+  restore();
+  assert.equal(ray.layers.mask,previous|(1<<4));
+  assert.ok(parts.every(m=>m.layers.mask===1));
+  assert.equal(target(),parts[2]);
+});
 test('UW01 cables follow independent mounts in one draw and retain their vertex colours',()=>{
   const scene=new T.Scene(),lens=new T.Frustum().setFromProjectionMatrix(new T.PerspectiveCamera(80,1,.1,30).projectionMatrix);
   const parts=Array.from({length:3},(_,i)=>{
@@ -504,6 +573,45 @@ test('shared plate streams keep separate instance bindings across detail changes
   again.undo();
 });
 
+test('tilt support matches vertex heights on seams, overlapping decks and slope reversals',()=>{
+  deps['./allianceSuspension']=load('allianceSuspension.ts');
+  deps['./robotRig']=load('robotRig.ts');
+  const {terrainHeight}=deps['./terrain']=load('terrain.ts');
+  const {bindSupports}=load('balanceFall.ts','\nexport {bindSupports};');
+  const asset=new T.Group(),group=new T.Group();
+  group.add(asset);
+  for(const sign of [-1,1]){
+    const part=new T.Mesh(new T.BoxGeometry(.4,.2,.26,12,8,10));
+    part.position.x=.17*sign;asset.add(part);
+  }
+  const {rollSupport}=bindSupports(asset,[]);
+  const deck={x:1,y:.7,w:.4,h:.8,plane_m:[.03,-.01,.04],polygon:[[1,.7],[1.4,.7],[1.4,1.5],[1,1.5]]};
+  const lip={x:1.2,y:1,w:.3,h:.5,plane_m:[0,0,.8]};
+  const ramp={kind:'ramp',axis:'x',x:.7,y:.8,w:.25,h:.4,elevation:.045};
+  for(const terrain of [[],[deck,lip],[ramp,deck,lip]])for(const angle of [0,1.5,-1.5,undefined]){
+    const court={width:2,height:2,name:'rmuc2026',floor_slope_deg:angle,terrain};
+    const slope=Math.tan((angle??0)*Math.PI/180);
+    for(const i of [-5,-2,-1,0,1,3,5,0]){
+      group.position.set(i*.1,.061,i*.04);asset.rotation.set(.1*i,-.23*i,.21*i);
+      const lift=rollSupport(court,group);
+      // Legacy snapshots with no terrain and no explicit slope use
+      // the floor at the chassis centre for all vertices in this pose.
+      const base=terrainHeight(court,group.position.x+1,group.position.z+1);
+      const flat=!terrain.length&&!slope,top=flat?base:base+Math.abs(slope)+.02;
+      const v=new T.Vector3();let expected=0;
+      for(const part of asset.children){
+        const pos=part.geometry.attributes.position;
+        for(let j=0;j<pos.count;j++){
+          v.fromBufferAttribute(pos,j).applyMatrix4(part.matrixWorld);
+          const h=flat?base:terrainHeight(court,v.x+1,v.z+1);
+          expected=Math.max(expected,(h<=top?h:(1-Math.abs(v.z))*slope)-v.y);
+        }
+      }
+      assert.ok(Math.abs(lift-expected)<1e-8,JSON.stringify({i,angle,terrain,lift,expected}));
+    }
+  }
+});
+
 test('balance contacts use the posed CAD vertices before and after batching',async()=>{
   deps['./allianceSuspension']=load('allianceSuspension.ts');
   deps['./robotRig']=load('robotRig.ts');
@@ -918,12 +1026,16 @@ test('handset frustum agrees with all eight corners including tilted and mirrore
   const points=Array.from({length:8},(_,i)=>new T.Vector3(
     i&1?box.min.x:box.max.x,i&2?box.min.y:box.max.y,i&4?box.min.z:box.max.z));
   let tighter=0;
+  const hint={plane:-1};
   for(let i=0;i<1000;i++){
     const matrix=new T.Matrix4().makeRotationFromEuler(new T.Euler(i*.47,i*.31,i*.93))
       .scale(new T.Vector3(i%2?2:-2,.5,1.2)).setPosition(4*Math.cos(i),3*Math.sin(i*.21),-5*Math.sin(i*.49));
     const corners=points.map(p=>p.clone().applyMatrix4(matrix));
     const inside=lens.planes.every(plane=>corners.some(p=>plane.distanceToPoint(p)>=-1e-6));
     assert.equal(inHandsetView(lens,box,matrix),inside);
+    assert.equal(inHandsetView(lens,box,matrix,hint),inside);
+    assert.equal(inHandsetView(lens,box,matrix,hint),inside);
+    assert.equal(hint.plane<0,inside);
     if(!inside&&lens.intersectsBox(box.clone().applyMatrix4(matrix)))tighter++;
   }
   assert.ok(tighter>0);

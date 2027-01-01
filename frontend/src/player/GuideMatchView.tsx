@@ -127,7 +127,12 @@ function Station({game,seat,leave,finish,retry,sound,onSound}:{game:Game;seat:Gu
       .then(rows=>{if(active)setImages(Object.fromEntries(rows.filter((row):row is readonly [string,string]=>!!row[1])));});
     return()=>{active=false;};
   },[]);
-  const toggle=()=>{if(document.fullscreenElement)void document.exitFullscreen();else void document.documentElement.requestFullscreen().catch(noop);};
+  const toggle=()=>{
+    // Keep both the lesson and its controls above the modal backdrop.
+    const screen=viewport.current?.closest<HTMLElement>('.guide-screen');
+    if(document.fullscreenElement)void document.exitFullscreen().catch(e=>report(e.message));
+    else void screen?.requestFullscreen().catch(e=>report(e.message));
+  };
   const envelope=useMemo(()=>{
     let sequence=0;
     return Object.assign(()=>({match_id:matchId,player_id:robot.id,sequence:++sequence}),{submit:api.current.submit});

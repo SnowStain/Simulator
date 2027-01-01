@@ -29,7 +29,10 @@ for(const id of [2736,2737,2738,2775,2776]){
   const model=catalog.models[id]
   const seats=id<2775?[3,4]:[7]
   test('RM26 '+id+' can be piloted or assigned to AI on either side, including mobile training',()=>{
-    assert.equal(shortName(model),model.name)
+    assert.equal(shortName(model),{
+      2736:'Taurus · 过洞步兵',2737:'TCR · 折叠全向步兵',2738:'TCR · 四腿压缩步兵',
+      2775:'Taurus · 过洞哨兵',2776:'追梦 · 变形哨兵',
+    }[id])
     const available=catalog.seasons['2027'].slots.filter(slot=>modelsFor(catalog,'2027',slot).some(m=>m.slot===id))
     assert.deepEqual(available,seats)
     for(const team of ['red','blue'])for(const slot of seats){

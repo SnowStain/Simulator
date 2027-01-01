@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
 const THREE=require('three');
-const deps={three:THREE};
+const deps={three:THREE,'./pilotHud':require('../frontend/src/pilotHud.ts')};
 function load(name,append=''){
   const scope={exports:{},require:id=>deps[id]??require(id),performance};
   const source=fs.readFileSync(path.join(__dirname,'../frontend/src',name),'utf8');
@@ -96,6 +96,25 @@ test('hall and both field shaders share cues without tinting local plate spill',
   grain.dispose();relief.map.dispose();
 });
 
+test('only the detailed RMUL path reads the live display, both use its field bake',()=>{
+  const relief=fieldRelief(new THREE.Group(),12,8),grain=new THREE.Texture(),aoMap=new THREE.Texture();
+  for(const low of [true,false]){
+    const lighting=fieldLighting(6,low);
+    for(const league of [true,false]){
+      const mat=new THREE.MeshStandardMaterial({aoMap});
+      lighting.bind(mat,{relief,grain,stepFloor:true,league},'rubber');
+      const shader={...THREE.ShaderLib.standard,uniforms:{}};
+      mat.onBeforeCompile(shader);
+      assert.equal(shader.fragmentShader.includes('texture2D(aoMap,vAoMapUv)'),league);
+      assert.equal(shader.vertexShader.includes('vLeagueGloss=leagueGloss'),league&&!low);
+      assert.equal(shader.uniforms.uLeagueScreen,league&&!low?lighting.screen.map:undefined);
+      assert.equal(shader.uniforms.uLeagueCentre,league&&!low?lighting.screen.centre:undefined);
+      mat.dispose();
+    }
+  }
+  grain.dispose();aoMap.dispose();relief.map.dispose();
+});
+
 test('an overheated speed module can render successive frames near the driver',()=>{
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(),cleanups=[];
   let tick;
@@ -149,7 +168,7 @@ test('the shipped field, manifest and game rules all select the same STEP model'
   }
   const bytes=fs.readFileSync(path.join(assets,file));
   const glb=JSON.parse(bytes.subarray(20,20+bytes.readUInt32LE(12)).toString());
-  assert.equal(glb.nodes.find(n=>n.name==='StepFloor').extras.stepInstance,24852);
+  assert.equal(glb.nodes.find(n=>n.name==='StepFloor').extras.stepInstance,38564);
   for(const name of ['StepFloor','StepSideFaces','CADGantry19A','StepBase_red','StepBase_blue']){
     assert.ok(glb.nodes.some(n=>n.name===name),name);
   }
@@ -233,7 +252,7 @@ test('STEP print stays on its own floor and receives light in both effect modes'
 
 test('pigment and relief keep the same real-world grain size across effect presets',()=>{
   const relief=fieldRelief(new THREE.Group(),4,2),grain=new THREE.Texture(),normal=new THREE.Texture();
-  for(const [name,tiles] of [['MeasuredField',.66],['MeasuredKerb',.84],['MeasuredSide',.84],['Step27_Powder',.86]]){
+  for(const [name,tiles] of [['MeasuredField',1.08],['MeasuredKerb',1.38],['MeasuredSide',1.38],['Step27_Powder',1.44]]){
     const material=new THREE.MeshStandardMaterial({name}),kind=setFieldSurface(material);
     const plane=kind==='rubber'?'vFieldPoint.xz':'st';
     for(const low of [true,false]){
@@ -353,6 +372,21 @@ test('desktop ground light grid preserves overlaps, edge cells and compacted cha
   m.onBeforeCompile(shader);
   const {uGroundAxes,uGroundData}=shader.uniforms;
   assert.ok(uGroundAxes&&uGroundData);
+  assert.ok(shader.fragmentShader.includes('if ( pointLight.color != vec3( 0.0 ) )'));
+  assert.equal(shader.fragmentShader.split('if ( directLight.visible ) RE_Direct(').length,2);
+  assert.ok(shader.fragmentShader.includes('getPointShadow('));
+  const spot=THREE.ShaderChunk.lights_fragment_begin.indexOf('#if ( NUM_SPOT_LIGHTS');
+  assert.ok(spot>0&&shader.fragmentShader.includes(THREE.ShaderChunk.lights_fragment_begin.slice(spot)));
+  assert.ok(shader.fragmentShader.includes('floatBitsToInt(float(nearby & -nearby))'));
+  const bits=new Float32Array(1),words=new Int32Array(bits.buffer);
+  for(const mask of [1,2,0x40000000,0x40404040,0x7fffffff]){
+    const seen=[];
+    for(let n=mask;n;n&=n-1){
+      bits[0]=n&-n;
+      seen.push((words[0]>>23)-127);
+    }
+    assert.deepEqual(seen,Array.from({length:31},(_,i)=>i).filter(i=>mask&(1<<i)));
+  }
   const robots=[[0,0],[15.9,7.99],[16.5,8.3],[32,16],[10,13],[2,6],[13,3],[4,3],[7,9],[29,6]]
     .map(([x,y],i)=>({id:'red-'+i,team:'red',role:'infantry',x,y,z:0,radius:.35,alive:true,grounded:true}));
   const feed={paused:true,frame:{time:0,court:{width:32,height:16,terrain:[]},robots}};
@@ -688,5 +722,46 @@ test('A234 and PlateFace exports distinguish armour from LI01 and speed modules'
       }
     });
     assert.equal(count,4,url);
+  }
+});
+test('17 mm launch clips the head and exposure to the articulated exit for all six firing substeps',()=>{
+  for(const name of ['types','ricochets'])deps['./'+name]=load(name+'.ts');
+  const {FxWorld,shotOutlets}=load('effects.tsx','\nexport {FxWorld};');
+  const balls=new THREE.InstancedMesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial(),2);
+  for(const span of [.05,.1])for(let steps=1;steps<=6;steps++){
+    const fx=new FxWorld(),distance=24*steps/120,exit=new THREE.Vector3(.22,.53,-.01);
+    const p={id:5,source:'red-7',role:'sentry',radius:.0084,x:14.22+distance,y:7.5,z:.55,vx:24,vy:0,vz:0,remaining:40-distance};
+    shotOutlets.set(p,exit);
+    const feed={frame:{time:1,dt:.05,court:{width:28,height:15},projectiles:[p]},previous:{time:1-span,projectiles:[]}};
+    const draw=alpha=>{
+      fx.tracers(feed,alpha,balls);fx.sparks.commit();fx.glow.commit();
+      const pos=key=>new THREE.Vector3().fromBufferAttribute(fx.sparks.geometry.getAttribute(key),0);
+      return [pos('aStart'),pos('aEnd')];
+    };
+    const launch=1-steps/120/span;
+    draw(launch-.01);assert.equal(balls.count,0);assert.equal(fx.glow.geometry.drawRange.count,0);
+    const [tail,head]=draw(launch+.004/span);
+    assert.equal(balls.count,1);assert.ok(tail.distanceTo(exit)<1e-6);
+    const end=new THREE.Vector3(.22+distance,.55,0);
+    assert.ok(head.distanceTo(exit.clone().lerp(end,.004*120/steps))<1e-6);
+    assert.ok(fx.glow.geometry.getAttribute('aAlpha').getX(0)>.6);
+    assert.ok(draw(1)[1].distanceTo(end)<1e-6);
+    assert.ok(draw(1.01)[1].x>end.x);
+  }
+});
+
+test('17 mm bursts never drive gimbal recoil while 42 mm shots retain it',()=>{
+  for(const name of ['types','ricochets'])deps['./'+name]=load(name+'.ts');
+  const {FxWorld,pulses}=load('effects.tsx','\nexport {FxWorld};');
+  const fx=new FxWorld();
+  fx.muzzle=()=>{};
+  for(const role of ['infantry','sentry','hero','heavy']){
+    const r={id:'red-7',role,x:14,y:7.5,z:0,aim:0,pitch:0};
+    const feed={frame:{court:{width:28,height:15},robots:[r]},previous:null};
+    pulses.clear();
+    for(let i=0;i<10;i++){
+      fx.spawn({type:'shot',robot:r.id,role,x:14.2,y:7.5,z:.5,muzzle_origin:true},feed,i/10);
+      assert.equal(pulses.has('shot:'+r.id),role==='hero'||role==='heavy');
+    }
   }
 });

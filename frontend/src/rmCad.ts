@@ -187,18 +187,22 @@ function bindOmniHarness(arm:THREE.Object3D,height:number){
     along[j]=t*t*(3-2*t);bend[j]=4*t*(1-t);
     step[j]=along[j]-along[j-1];rise[j]=bend[j]-bend[j-1];
   }
+  const planar=new Float64Array(segments+1);
+  const pairBoxes=[new THREE.Box3(),new THREE.Box3(),new THREE.Box3()];
+  const stride=(segments+1)*sides;
   function pair(first:number,length:number,outward=1){
     const x=end.x-start.x,y=end.y-start.y,z=end.z-start.z,xy=x*x+y*y;
     u.set(-y,x,0).normalize();
     // Both terminals point out from the plate. Short straight boots at
     // the ends and two silver collars keep the bend away from the panel.
+    for(let j=1;j<=segments;j++)planar[j]=xy*step[j]*step[j];
     let lo=0,hi=length,depth=0;
     for(let pass=0;pass<14;pass++){
       depth=(lo+hi)/2;
       let sum=0;
       for(let j=1;j<=segments;j++){
         const dz=z*step[j]+outward*depth*rise[j];
-        sum+=Math.sqrt(xy*step[j]*step[j]+dz*dz);
+        sum+=Math.sqrt(planar[j]+dz*dz);
       }
       if(sum<length)lo=depth;else hi=depth;
     }
@@ -206,21 +210,29 @@ function bindOmniHarness(arm:THREE.Object3D,height:number){
       path[j].lerpVectors(start,end,along[j]);
       path[j].z+=outward*depth*bend[j];
     }
+    // The two jackets have identical cross-section normals. Write both
+    // rings together and keep the bounds of the unchanged pair intact.
+    const box=pairBoxes[first/2].makeEmpty(),p=position.array,n=normal.array;
     for(let j=0;j<=segments;j++){
       axis.subVectors(path[Math.min(j+1,segments)],path[Math.max(j-1,0)]).normalize();
       v.crossVectors(axis,u).normalize();
-      const d=Math.min(j,segments-j);
-
-      for(let side=0;side<2;side++){
-        const r=(side?2.35:3.05)+(d===2?.65:d<4?.35:d===5?.18:0);
-        const offset=side?3.35:-2.65;
-        for(let k=0;k<sides;k++){
-          const i=((first+side)*(segments+1)+j)*sides+k;
-          const [c,s]=circle[k],nx=u.x*c+v.x*s,ny=u.y*c+v.y*s,nz=v.z*s;
-          normal.setXYZ(i,nx,ny,nz);
-          position.setXYZ(i,(path[j].x+offset*u.x+r*nx)*.001,(path[j].y+offset*u.y+r*ny)*.001,(path[j].z+r*nz)*.001);
-        }
+      const d=Math.min(j,segments-j),boot=d===2?.65:d<4?.35:d===5?.18:0;
+      const a=3.05+boot,b=2.35+boot,centre=path[j];
+      const ax=centre.x-2.65*u.x,ay=centre.y-2.65*u.y;
+      const bx=centre.x+3.35*u.x,by=centre.y+3.35*u.y;
+      let i=(first*stride+j*sides)*3;
+      for(let k=0;k<sides;k++,i+=3){
+        const l=i+stride*3,c=circle[k][0],s=circle[k][1];
+        const nx=u.x*c+v.x*s,ny=u.y*c+v.y*s,nz=v.z*s;
+        n[i]=n[l]=nx;n[i+1]=n[l+1]=ny;n[i+2]=n[l+2]=nz;
+        p[i]=(ax+a*nx)*.001;p[i+1]=(ay+a*ny)*.001;p[i+2]=(centre.z+a*nz)*.001;
+        p[l]=(bx+b*nx)*.001;p[l+1]=(by+b*ny)*.001;p[l+2]=(centre.z+b*nz)*.001;
       }
+    }
+    const limit=(first+2)*stride*3,min=box.min,max=box.max;
+    for(let i=first*stride*3;i<limit;i+=3){
+      min.x=Math.min(min.x,p[i]);min.y=Math.min(min.y,p[i+1]);min.z=Math.min(min.z,p[i+2]);
+      max.x=Math.max(max.x,p[i]);max.y=Math.max(max.y,p[i+1]);max.z=Math.max(max.z,p[i+2]);
     }
   }
   let lastFold=NaN,lastHead=NaN;
@@ -254,8 +266,9 @@ function bindOmniHarness(arm:THREE.Object3D,height:number){
       attr.addUpdateRange(from,to-from);
     }
     position.needsUpdate=normal.needsUpdate=true;
-    geometry.computeBoundingBox();
-    geometry.boundingBox!.getBoundingSphere(geometry.boundingSphere??=new THREE.Sphere());
+    const bounds=geometry.boundingBox??=new THREE.Box3();
+    bounds.copy(pairBoxes[0]).union(pairBoxes[1]).union(pairBoxes[2]);
+    bounds.getBoundingSphere(geometry.boundingSphere??=new THREE.Sphere());
   };
 }
 

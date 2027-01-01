@@ -1,6 +1,8 @@
 import {tr} from './options';
-import {useEffect,useRef,useState} from 'react';
-import {ArrowRight,Network} from 'lucide-react';
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {Transfer} from './Transfer';
+import {Orbit} from './Identity';
+import {ArrowRight,Cloud,Network,Radio} from 'lucide-react';
 import {request} from './transport';
 import {offline,playerWindow} from '../mobile/device';
 
@@ -31,10 +33,10 @@ export async function cloudAddress(signal:AbortSignal){
   return 'http://127.0.0.1:'+data.port+'/';
 }
 
-export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;parse:(input:string)=>string;installed?:boolean}){
+export function RoomFinder({discovery,parse,installed=false,onConnection}:{onConnection?:(connection?:{cancel:()=>void})=>void;discovery:boolean;parse:(input:string)=>string;installed?:boolean}){
   const {location}=playerWindow();
   const [code,setCode]=useState('');
-  const [cloud,setCloud]=useState<CloudRoom>();
+  const [cloud,setCloud]=useState<CloudRoom>(),[cloudChecked,setCloudChecked]=useState(false);
   const [listing,setListing]=useState<Listing>(),[waiting,setWaiting]=useState(true);
   const [input,setInput]=useState(''),[error,setError]=useState(''),[fallback,setFallback]=useState('');
   const [checking,setChecking]=useState(''),active=useRef<AbortController|undefined>(undefined);
@@ -51,7 +53,7 @@ export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;
       }catch(e){
         if(controller.signal.aborted||(e as {status?:number}).status===404)return;
         setCloud(old=>old?{enabled:true,online:false}:undefined);
-      }
+      }finally{if(!controller.signal.aborted)setCloudChecked(true);}
       timer=window.setTimeout(poll,5000);
     }
     void poll();
@@ -72,23 +74,38 @@ export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;
     void poll();
     return ()=>{controller.abort();window.clearTimeout(timer);window.clearTimeout(delay);};
   },[discovery]);
-  useEffect(()=>()=>active.current?.abort(),[]);
+  useEffect(()=>{
+    const restore=()=>{setChecking('');active.current=undefined;};
+    playerWindow().addEventListener('pageshow',restore);
+    return ()=>{active.current?.abort();playerWindow().removeEventListener('pageshow',restore);};
+  },[]);
+  const cancel=useCallback(()=>{
+    active.current?.abort();
+    active.current=undefined;setChecking('');
+  },[]);
+  useEffect(()=>{onConnection?.(checking?{cancel}:undefined);},[checking,onConnection,cancel]);
+  const cloudPending=installed&&!cloudChecked;
+  const showCloud=offline||cloudPending||!!cloud?.enabled;
   const rooms=listing?.rooms??[];
   const matched=rooms.filter(r=>r.ip===input.trim());
   const ambiguous=matched.length>1;
   const available=installed&&cloud?.enabled;
   const label=cloud&&cloudStatus(cloud),joinable=label==='进入'||label==='加入'||label==='观战'||label==='已满';
   async function enterCloud(){
-    if(!available||active.current)return;
+    if((!offline&&(!available||!joinable))||active.current)return;
     const controller=new AbortController();
     active.current=controller;
     setError('');setFallback('');setChecking('cloud');
+    const timeout=window.setTimeout(()=>controller.abort(),15000);
     try{
-      const url=await cloudAddress(controller.signal);
+      const url=offline?'https://111.170.46.186:62719/':await cloudAddress(controller.signal);
       if(!controller.signal.aborted)location.assign(url);
     }catch(e){
-      if(!controller.signal.aborted){setError(e instanceof Error&&/[一-鿿]/.test(e.message)?e.message:'云房连接中断，请检查网络后重试。');}
-    }finally{active.current=undefined;setChecking('');}
+      if(active.current!==controller)return;
+      active.current=undefined;setChecking('');
+      setError(controller.signal.aborted?'连接超时，请检查网络后重试。':
+        e instanceof Error&&/[一-鿿]/.test(e.message)?e.message:'云房连接中断，请检查网络后重试。');
+    }finally{window.clearTimeout(timeout);}
   }
   async function enter(choice?:Room){
     if(active.current||(!choice&&ambiguous))return;
@@ -104,17 +121,21 @@ export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;
       const controller=new AbortController();
       active.current=controller;
       setChecking(url);
+      const timeout=window.setTimeout(()=>controller.abort(),15000);
       try{
         const joined=await request<{port?:number}>('/api/local/connect',{url,code:url.startsWith('https:')?code:'',
           instance:choice?.instance},controller.signal);
+        if(controller.signal.aborted)return;
         if(joined.port)location.assign('http://127.0.0.1:'+joined.port+'/');
         else location.replace('/');
-      }catch(e){setError((e as Error).message);}
-      finally{active.current=undefined;setChecking('');}
+      }catch(e){
+        if(active.current!==controller)return;
+        setError(controller.signal.aborted?'连接超时，请检查房间地址后重试。':(e as Error).message);cancel();
+      }finally{window.clearTimeout(timeout);}
       return;
     }
     // A secure room intentionally has no public status until admission.
-    if(offline||url.startsWith('https:')){location.assign(url);return;}
+    if(offline||url.startsWith('https:')){setChecking(url);location.assign(url);return;}
     const controller=new AbortController();
     active.current=controller;
     setChecking(url);
@@ -124,32 +145,39 @@ export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;
         credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
       if(!response.ok)throw new Error();
       const check:Check=await response.json();
+      if(controller.signal.aborted)return;
       if(check.game!=='ARTINX-SOUL/1')throw new Error();
       if(choice&&check.instance!==choice.instance){setError('房间已重开，请在更新后的列表里重新选择。');return;}
       if(!check.busy&&check.used>=check.capacity){setError('房间已满，请等待空位或开赛后进入观战。');return;}
       location.assign(url);
     }catch{
+      if(active.current!==controller)return;
       setError('未能确认房间。请检查房主是否在线、双方是否在同一网络，并核对玩家端口。');
       if(!choice)setFallback(url);
     }finally{
-      window.clearTimeout(timeout);active.current=undefined;setChecking('');
+      window.clearTimeout(timeout);if(active.current===controller)cancel();
     }
   }
-  return <section className="room-finder">
-    {available&&<><div className="room-list">
-      <button type="button" className="room-row" disabled={!!checking||!joinable} onClick={()=>void enterCloud()}>
-        <span><strong>{tr('云房间','雲端房間','Cloud room','クラウドルーム')}</strong><small>{label==='版本不符'?'请更新完整版':
-          tr('查看房间列表或创建房间','查看房間列表或建立房間','Browse or create rooms','ルーム一覧・作成')}</small></span>
-        <span>{cloud.online&&cloud.used!==undefined&&cloud.capacity!==undefined&&`${cloud.used} / ${cloud.capacity} 人`}</span>
-        <b>{checking==='cloud'?'连接中':(label==='已满'?'排队':label)}{joinable&&<ArrowRight size={17}/>}</b>
+  const connecting=checking==='cloud';
+  return <>
+    {checking&&<Transfer title={connecting?'正在连接云房间':'正在连接局域网房间'} detail={connecting?'正在建立连接':checking}>
+      {active.current&&!offline&&<button autoFocus type="button" data-sound="back" onClick={cancel}>取消连接</button>}
+    </Transfer>}
+    <section className="room-finder" inert={!!checking}>
+    {showCloud&&<div className="room-list cloud-entry">
+      <button type="button" className="room-row" disabled={!!checking||(!offline&&!joinable)} onClick={()=>void enterCloud()}>
+        <Orbit/>
+        <span className="cloud-label"><Cloud size={20}/> CLOUD</span>
+        <span className="cloud-copy"><strong>{tr('云房间','雲端房間','Cloud room','クラウドルーム')}</strong>
+          <small>{cloudPending?'正在检查服务':label==='版本不符'?'请更新完整版':label==='离线'?'服务离线，正在重试':
+            tr('查看房间列表或创建房间','查看房間列表或建立房間','Browse or create rooms','ルーム一覧・作成')}</small>
+          {cloud?.online&&cloud.used!==undefined&&cloud.capacity!==undefined&&<small>{cloud.used} / {cloud.capacity} 人</small>}
+        </span>
+        <b>{offline?'进入':cloudPending?'检查中':label==='已满'?'排队':label}{(offline||joinable)&&<ArrowRight size={19}/>}</b>
       </button>
-    </div>
-    </>}
-    {offline&&<div className="room-list"><button className="room-row" type="button"
-      onClick={()=>location.assign('https://111.170.46.186:62719/')}>
-      <span><strong>{tr('云房间','雲端房間','Cloud room','クラウドルーム')}</strong><small>{tr('查看房间列表或创建房间','查看房間列表或建立房間','Browse or create rooms','ルーム一覧・作成')}</small></span><b>进入<ArrowRight size={18}/></b>
-    </button></div>}
-    <div className="room-summary"><strong>{tr('局域网房间','區域網路房間','LAN rooms','LANルーム')}</strong>
+    </div>}
+    <div className="lan-entry">
+    <div className="room-summary"><strong><Radio size={18}/>{tr('局域网房间','區域網路房間','LAN rooms','LANルーム')}</strong>
       <span role="status">{!discovery?tr('手动连接','手動連線','Manual connection','手動接続'):listing?.available===false?'自动发现不可用':
         rooms.length?rooms.length+' 个房间':waiting?tr('正在查找…','正在搜尋…','Searching…','検索中…'):tr('正在监听','正在監聽','Listening','待機中')}</span></div>
     {rooms.length?<div className="room-list">
@@ -179,7 +207,10 @@ export function RoomFinder({discovery,parse,installed=false}:{discovery:boolean;
       <p>{installed&&'使用本机游戏资源。'}只填 IP 时优先使用已发现的端口，默认 62716。专职主持默认用 62717。</p>
     </form>
     {ambiguous&&!checking&&!error&&<p role="status">该地址有多个房间，请点击上方列表或补充端口。</p>}
-    {error&&<p role="alert">{error}</p>}
+
     {fallback&&<a rel="noreferrer" href={fallback}>使用旧版房间，直接打开玩家网址 →</a>}
-  </section>;
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    </section>
+  </>;
 }

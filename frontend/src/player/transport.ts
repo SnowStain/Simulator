@@ -9,6 +9,7 @@ export type LanPlayer={private_mounts?:import('./privateOptics').MountLayout;pri
 export type Formation={
   test_drive?:boolean;
   detailed_mechanisms?:boolean;
+  armor_style?:import('../types').ArmorStyle;
   crew?:import('./crew').Crew;
   spectate?:boolean;
   players?:LanPlayer[];

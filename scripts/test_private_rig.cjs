@@ -90,7 +90,10 @@ async function ui(url){
   const base=async()=>{await button('机体信息').click();await page.getByLabel('基础机型',{exact:true}).selectOption(String(model));};
   async function selectPrivate(name){
     await button('保存到车库').click();
+    await button('全部机体').click({timeout:12000});
     await page.locator('.atlas nav [data-private][aria-pressed=true]').waitFor({timeout:12000});
+    await page.keyboard.press('Escape');
+    await page.locator('.atlas dialog').waitFor({state:'hidden'});
     assert.equal(await page.locator('.atlas h2').textContent(),name);
     console.log('enter trial',name);await button('试驾').click();
     await page.waitForFunction(()=>window.soulDiagnostics?.()?.tick>3,null,{timeout:60000});
