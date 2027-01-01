@@ -16,7 +16,8 @@ function copyPublicAssets() {
   for (const source of files.split('\0')) {
     if (!source || source.includes('-custom.')) continue;
     const name = path.relative('frontend/public', source);
-    assert.ok(name === 'favicon.svg' || (name.startsWith('assets' + path.sep) &&
+    assert.ok(name === 'favicon.svg' || source === 'frontend/public/assets/rmucWatch.jpg' ||
+      source === 'frontend/public/assets/rmulWatch.jpg' || (name.startsWith('assets' + path.sep) &&
       ['.glb','.json','.png','.webp','.mp3','.m4a','.wav'].includes(path.extname(name))),
       'Review the new public asset before publishing: ' + source);
     assert.ok(fs.lstatSync(source).isFile(), source);
