@@ -94,6 +94,16 @@ export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof 
       chassisPairs(mesh,windows);
     }
   });
+  // The welded chassis has one mesh origin for eight diffusers. Locate
+  // each emitting pair in its own local frame, also on articulated mounts.
+  const centres=Array.from({length:4},(_,face)=>{
+    const pair=windows.filter(w=>w.face===face);
+    if(pair.length!==2)return;
+    const [a,b]=pair;
+    plates[face]=a.mesh;
+    return {mesh:a.mesh,point:a.from.clone().add(a.to).add(b.from).add(b.to).multiplyScalar(.25)};
+  });
+  const health=windows.find(w=>w.level);
   function draw(batch:StripBatch){
     // Traversal appends all windows of a mesh together. Resolve visibility
     // and intensity once per mesh for this pose (up to eight windows).
@@ -114,7 +124,7 @@ export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof 
       }
     }
   }
-  return {root,url,windows,draw,plates,mask};
+  return {root,url,windows,draw,plates,mask,centres,health};
 }
 
 // Keep the helper outside the pickable hierarchy and its framing bounds.

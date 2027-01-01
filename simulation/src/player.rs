@@ -1502,7 +1502,11 @@ async fn stream_user(mut ws: WebSocket, app: Shared, mode: u8, session: Option<S
                     .iter()
                     .find(|(token, _, _)| auth.as_ref().is_none_or(|q| q["player_id"] == *token))
                     .and_then(|(_, i, _)| p.player_views[*i].as_ref())
-                    .map(|v| if mobile { lan_delta::encode_wire(v, &mut previous, binary.then_some(&mut patch)) } else { v.full() })
+                    .map(|v| if mobile {
+                        lan_delta::encode_wire(v, &mut previous, binary.then_some(&mut patch))
+                    } else {
+                        lan_delta::encode_full(v, &mut previous)
+                    })
                     .or_else(|| {
                         previous = None;
                         p.watch.clone()

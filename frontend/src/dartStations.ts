@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {cloneForTeam,LED_COLORS} from './teamMaterials';
+import {cloneForTeam,LED_COLORS,statusLens} from './teamMaterials';
 import {createGuidedDart} from './guidedDart';
 import {dartLoad,selectDartModel} from './dartScene';
 import {bindDartLoader,trayTravel} from './dartLoader';
@@ -68,6 +68,7 @@ function finishRound(round:THREE.Mesh,team:TeamId){
     color:LED_COLORS[team],emissive:LED_COLORS[team],emissiveIntensity:.56,
     metalness:.12,roughness:.44,toneMapped:false,
   }));
+  statusLens(led.material);
   led.name='DartTrigger';
   const tail=new THREE.Mesh(split.fins,carbon);
   tail.name='DartTailFins';
@@ -156,6 +157,7 @@ export function createDartStation(team:TeamId,station:THREE.Object3D,launcher:TH
   root.position.set(-sign*slideX,(court.height/2-slideZ)*Math.tan(slope)+slideHeight/Math.cos(slope),-sign*slideZ);
   const gate=root.getObjectByName('StationGate')!;
   const lights=root.getObjectByName('StationIndicators') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>;
+  statusLens(lights.material);
   lights.material.emissiveIntensity=1;
   lights.material.color.setScalar(0);
   lights.material.metalness=0;

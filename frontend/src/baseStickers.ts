@@ -72,7 +72,7 @@ const detectorSticker=stickerGeometry(570,529,.1349/556,[
 
 // The STEP upper faces are already merged into a single mesh. Use the same
 // centres and outward normals as field_plates_2027, in Three.js X/Z/Y order.
-const upper=[
+export const upperBaseFaces=[
   [.1342691839,.8793045332,-.0000397281,.46174861411,.88701083266,-.0000109029],
   [-.0619205588,.8793045332,.1133099655,-.23086486486,.88701083266,.39989148143],
   [-.0619894016,.8793045332,-.1132701824,-.23088374924,.88701083266,-.39988057853],
@@ -111,7 +111,7 @@ export function installBaseStickers(asset:THREE.Object3D,map:THREE.Texture,detec
   }
   if(crown){
     const origin=new THREE.Vector3(),up=new THREE.Vector3(0,1,0);
-    attach(crown,upper.map(([x,y,z,nx,ny,nz])=>{
+    attach(crown,upperBaseFaces.map(([x,y,z,nx,ny,nz])=>{
       const normal=new THREE.Vector3(nx,ny,nz);
       return new THREE.Matrix4().lookAt(normal,origin,up).setPosition(x,y,z);
     }));

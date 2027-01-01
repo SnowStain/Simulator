@@ -5,6 +5,7 @@ import {occlusionKey} from './robotOcclusion';
 import {matrixBody,studioSources,weldedCounts} from './armorChassis';
 import plate from './sidePlate.json';
 import stepPlate from './stepPlate.json';
+import {upperBaseFaces} from './baseStickers';
 
 import type {Rig,buildRig} from './player/privateRig';
 import type {robotStrips} from './robotStrips';
@@ -37,13 +38,13 @@ const baked=new Map<string[],Uint8Array>();
 function ledFootprint(){
   // Precompute a single LED's optical footprint. R is its bright centre,
   // G the saturated body, B the much wider scatter under the plastic.
-  const radius=2*pitch;
+  const radius=3*pitch;
   const footprint:number[]=[];
   for(let y=-radius;y<radius;y++)for(let x=-radius;x<radius;x++){
     const r2=((x+.5)**2+(y+.5)**2)/(pitch*pitch);
-    if(r2>4)continue;
+    if(r2>9)continue;
     footprint.push(x,y,Math.round(255*Math.exp(-Math.pow(21*r2,2.15))),
-      Math.round(230*Math.exp(-5.65*r2)),Math.round(67*Math.exp(-1.62*r2)));
+      Math.round(230*Math.exp(-5.65*r2)),Math.round(49*Math.exp(-1.62*r2)+10*Math.exp(-.63*r2)));
   }
   return footprint;
 }
@@ -97,11 +98,13 @@ function lensShader(shader:Parameters<T.Material['onBeforeCompile']>[0]){
     vec4 lens=texture2D(emissiveMap,vEmissiveMapUv);
     float windowMask=step(.001,vEmissiveMapUv.x);
     diffuseColor.rgb*=mix(1.,lens.a,windowMask);
-    bool blue=emissive.b>emissive.r;
-    vec3 core=blue?vec3(.245,.76,.36):vec3(.24,.63,.16);
-    vec3 body=blue?vec3(.001,.142,1.28):vec3(1.98,.084,.02);
-    vec3 scatter=blue?vec3(.001,.017,.32):vec3(.58,.002,.024);
-    float power=max(emissive.r,emissive.b);
+    // Preserve the live linear RGB through the diffuser. The clear die
+    // reflects more white than the coloured skirt between adjacent LEDs.
+    float power=max(emissive.g,max(emissive.r,emissive.b));
+    vec3 hue=emissive/max(.001,power);
+    vec3 core=mix(vec3(.32,.68,.26),hue,.16);
+    vec3 body=hue*mix(vec3(1.94),vec3(1.28,.62,1.28),hue.b);
+    vec3 scatter=hue*mix(.50,.30,hue.b);
     float gain=min(1.,power)*(.95+.05*min(3.,power));
     totalEmissiveRadiance=(core*lens.r+body*lens.g+scatter*lens.b)*gain*windowMask;
   `);
@@ -160,7 +163,9 @@ function panelSet(rows:string[],mask:Mask,strips?:Strips){
     panel.name='MatrixArmor'+face;
     panel.matrixAutoUpdate=false;
     panel.matrix.copy(pose);
-    panel.onBeforeRender=()=>{
+    // Ground spill is collected before Three visits individual meshes,
+    // including those outside the camera frustum.
+    panel.userData.syncMatrixLamp=panel.onBeforeRender=()=>{
       material.emissive.copy(source.emissive);
       material.emissiveIntensity=mask.value&(1<<face)?0:source.emissiveIntensity;
     };
@@ -287,6 +292,9 @@ export function mountPrivateMatrix(rig:Rig,model:ReturnType<typeof buildRig>,slo
 
 export const STEP_ARMOR='/assets/structure-armor-v11.glb';
 export const lowerSeats=[.281109,.278,.278] as const;
+export function alignLowerMount(mount:T.Object3D,i:number){
+  mount.position.setY(0).setLength(.29924855495773437).setY(lowerSeats[i]+.067814713);
+}
 
 export function mountBaseMatrix(asset:T.Object3D,mask:Mask){
   const crown=asset.getObjectByName('UpperPlateLights'),upper=asset.getObjectByName('BaseUpperPlates');
@@ -301,7 +309,8 @@ export function mountBaseMatrix(asset:T.Object3D,mask:Mask){
   // entire contents but let the cover animation keep controlling this group.
   for(const child of lower.children)set.hide(child);
   for(const [i,matrix] of stepPlate.crown.entries()){
-    set.attach(upper.parent,new T.Matrix4().fromArray(matrix),i+3,crown.material);
+    const [x,y,z]=upperBaseFaces[i];
+    set.attach(upper.parent,new T.Matrix4().fromArray(matrix).setPosition(x,y,z),i+3,crown.material);
     // The field STEP supplies bare lower seats. Use its upper module on the
     // original mounting axis with the lowest housing vertex on the seat.
     const mount=lower.getObjectByName('LowerArmor_'+[0,2,1][i])!;

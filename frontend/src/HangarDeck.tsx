@@ -8,7 +8,7 @@ import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeomet
 import {beyondDriverRange,liveAlpha} from './world';
 import {sideAngles,mastAngles,commandChannels} from './commandView';
 import type {Drone,Robot,RenderFeed,TeamId,RobotHardware} from './types';
-import {cloneForTeam} from './teamMaterials';
+import {cloneForTeam,statusLens} from './teamMaterials';
 import {useRobotScene} from './customModels';
 import {batchStaticStructure} from './rigidMeshes';
 import {touch} from './mobile/device';
@@ -209,6 +209,7 @@ function buildDeck(team:TeamId,count:number){
     marking.rotation.x=-Math.PI/2;
     platform.attach(marking);
     const led=surface('#f0f4ff',0);
+    statusLens(led);
     led.emissive.set('#d6ebff');
     const lamp=mesh(root,block(18,1.2,1.2),led,x+39,199.4,z-71.8);
     lamp.castShadow=false;

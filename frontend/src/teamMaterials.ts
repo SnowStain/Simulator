@@ -74,6 +74,20 @@ export function teamMaterial(source:THREE.Material,team?:TeamId){
   return material;
 }
 
+// Small status lenses have no separate halo mesh. Scatter towards a pale
+// core normal to the diffuser, retaining the live spectrum at grazing angles.
+export function statusLens(material:THREE.MeshStandardMaterial){
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <emissivemap_fragment>',`
+      #include <emissivemap_fragment>
+      float peak=max(totalEmissiveRadiance.r,max(totalEmissiveRadiance.g,totalEmissiveRadiance.b));
+      float face=max(0.,dot(normal,normalize(vViewPosition)));
+      float lobe=face*face;
+      totalEmissiveRadiance=mix(totalEmissiveRadiance,vec3(peak),.22*lobe*lobe);
+    `);
+  };
+}
+
 // Only dedicated LI01 main lenses carry HP. The original four unprepared
 // RM27 templates can also be rendered directly by the asset tools.
 const barLevels=new WeakMap<THREE.MeshStandardMaterial,{value:number}>();

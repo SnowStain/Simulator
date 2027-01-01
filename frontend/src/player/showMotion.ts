@@ -1,5 +1,6 @@
 import {HEAVY_INSTALL_SECONDS,DEMO_STAGES,HEAVY_CONCEPT,HEAVY_DUAL,HEAVY_FIRE_DURATION} from '../heavyConcept';
 import type {RobotHardware} from '../types';
+import {galleryDualYaw} from '../sentryYaw';
 import {isDemonstration,type GalleryMotion} from './galleryMotion';
 
 export const dualAxes=['肩部偏航','肩部抬升','上臂旋转','肘部屈伸','前臂旋转','腕部俯仰','腕部旋转','夹爪开合'];
@@ -33,7 +34,7 @@ export function clipsFor(m:RobotHardware){
     add('腰部偏航',4);add('模块俯仰',4);add('摩擦轮',4);add('发射',HEAVY_FIRE_DURATION);add('收臂',2.75,13.25);
   }else{
     add('云台偏航',5);
-    if([2773,2774,2775].includes(m.slot))add('小轴微调',4);
+    if(galleryDualYaw(m))add('小轴微调',4);
     if(m.slot===2774)add('云台横滚',2*m.transform_time_s!);
     clips.push({label:'云台俯仰',duration:5,at:0,signedPitch:true});
     add('摩擦轮',4);

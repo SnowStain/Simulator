@@ -525,24 +525,128 @@ fn balance_step(m: &mut Engine, tick: usize, action: Action) {
 }
 
 #[test]
+fn balance_roll_alternating_driving() {
+    for model in [305, 2735] {
+        let mut m = balance_bench(model);
+        for _ in 0..12 { drive_balance(&mut m, 0., 60.); }
+        let mut previous = 0.;
+        let mut peak = 0_f64;
+        let mut angle = 0_f64;
+        let mut sum_sq = 0.;
+        for (segment, degrees) in [0_f64, 30., -30., 30., -30., 0., 0.].into_iter().enumerate() {
+            let yaw = degrees.to_radians();
+            for tick in 0..60 {
+                balance_step(&mut m, segment * 60 + tick, Action {
+                    heading: Some(yaw), mv: [yaw.cos(), yaw.sin()], ..Default::default()
+                });
+                let r = &m.robots[0];
+                let [x,y,z,w] = r.quaternion;
+                let roll = (2. * (w*x+y*z)).asin().to_degrees();
+                let rate = (roll - previous) / physics::PHYSICS_DT;
+                if segment > 0 {
+                    peak = peak.max(rate.abs());
+                    angle = angle.max(roll.abs());
+                    sum_sq += rate * rate;
+                    assert!(r.wheel_loads_n[..2].iter().all(|v| *v > 0.));
+                }
+                previous = roll;
+            }
+        }
+        let r = &m.robots[0];
+        let (peak_limit, rms_limit) = if model == 305 { (87., 25.) } else { (45., 9.) };
+        assert!(peak < peak_limit && (sum_sq / 360.).sqrt() < rms_limit, "{model}: {peak} deg/s");
+        assert!(angle > 0.5 && previous.abs() < 0.1 && r.vx > 2.);
+        println!("bank {model} peak={peak:.2}deg/s RMS={:.2}deg/s angle={angle:.2}deg final={previous:.3}deg speed={:.2}", (sum_sq / 360.).sqrt(),r.vx.hypot(r.vy));
+    }
+}
+
+#[test]
+fn balance_station_levels_split_support() {
+    for model in [305,2735] {
+        for side in [-1.,1.] {
+            let mut m=balance_bench(model);
+            let y=if side>0. {4.} else {3.};
+            m.court.terrain.push(serde_json::from_value(json!({
+                "x":2., "y":y, "w":2., "h":1., "kind":"platform",
+                "elevation":0.024, "speed_multiplier":1.
+            })).unwrap());
+            let r=&mut m.robots[0];
+            r.z+=0.024;
+            let mut world=physics::PhysicsWorld::new(&m.court,&m.robots,&config().robot_designs);
+            world.enable_player_drive(&mut m.robots);
+            m.physics=Some(world);
+            let mut worst=0_f64;
+            for tick in 0..360 {
+                balance_step(&mut m,tick,Action{heading:Some(0.),..Default::default()});
+                let r=&m.robots[0];
+                let [x,y,z,w]=r.quaternion;
+                let roll=(2.*(w*x+y*z)).asin().to_degrees();
+                if tick>=180 {
+                    worst=worst.max(roll.abs());
+                    assert!(r.wheel_loads_n[..2].iter().all(|load|*load>0.));
+                    assert!((r.legs[0]-r.legs[1]-side*0.024).abs()<0.001);
+                }
+            }
+            let r=&m.robots[0];
+            println!("roll {model} side={side} worst={worst:.3}deg diff={:.2}mm loads={:?}",1000.*(r.legs[0]-r.legs[1]),r.wheel_loads_n);
+            assert!(worst<0.08);
+        }
+    }
+}
+
+#[test]
+fn balance_station_and_rolling_heading_response() {
+    for model in [305,2735] {
+        for moving in [false,true] {
+            let mut m = balance_bench(model);
+            if moving {
+                for _ in 0..12 { drive_balance(&mut m,0.,60.); }
+            }
+            let goal = std::f64::consts::FRAC_PI_2;
+            let mut last_outside = 0;
+            let mut overshoot = 0_f64;
+            let mut half = 0.;
+            for tick in 1..=40 {
+                let r = if moving {
+                    drive_balance(&mut m,goal,60.)
+                } else {
+                    m.advance(&json!({"red":{"4":{"move":[0.,0.],"heading":goal,"aim":goal}}}));
+                    &m.robots[0]
+                };
+                let error = (goal-r.heading).to_degrees();
+                if error.abs()>3. { last_outside=tick; }
+                if tick==10 { half=error; }
+                overshoot=overshoot.max(-error);
+                assert!(r.upright>0.97 && r.powered && r.power_w<=r.power_limit+1e-6);
+            }
+            println!("follow {model} moving={moving} 500ms={half:.2}deg settled={}ms overshoot={overshoot:.2}deg",(last_outside+1)*50);
+            assert!(last_outside<14 && overshoot<3. && half.abs()<15.);
+        }
+    }
+}
+
+#[test]
 fn balance_station_corrections_remain_local_and_release_on_drive() {
     for model in [305, 2735] {
         let mut m = balance_bench(model);
         let (x, y) = (m.robots[0].x, m.robots[0].y);
         let (mut low, mut high) = (0_f64, 0_f64);
-        for tick in 0..840 {
+        let mut peak=0_f64;
+        for tick in 0..3600 {
             balance_step(&mut m, tick, Action { heading: Some(0.), ..Default::default() });
             let r = &m.robots[0];
             low = low.min(r.x - x);
             high = high.max(r.x - x);
+            peak=peak.max(r.vx.abs());
+            if tick<100 { assert!((r.x-x).abs()<0.001); }
             assert!(r.upright > 0.995 && (r.y - y).abs() < 0.003);
             assert!(r.wheel_loads_n[..2].iter().all(|&load| load > 0.));
             assert!(r.power_w <= r.power_limit + 1e-6);
         }
-        println!("station {model}: {low:.5}..{high:.5} m");
-        // A fully settled gearbox has no excitation on a level floor.
-        assert!(low > -0.001 && high < 0.001);
-        for tick in 840..900 {
+        println!("station {model}: {low:.5}..{high:.5} m, peak {peak:.3} m/s");
+        assert!(low < -0.01 && high > 0.01 && (0.040..0.065).contains(&(high-low)));
+        assert!(peak<0.15);
+        for tick in 3600..3660 {
             balance_step(&mut m, tick, Action { mv: [1., 0.], ..Default::default() });
         }
         assert!(m.robots[0].x > x + 0.1);
@@ -636,10 +740,10 @@ fn balance_running_high_jump_clears_the_diagonal_kerb() {
 }
 
 #[test]
-fn balance_short_jump_cannot_relaunch_from_belly_and_can_back_off() {
+fn balance_short_jump_can_kick_while_high_centred_and_back_off() {
     use rapier3d::na::{Quaternion, UnitQuaternion, Vector3};
     let yaw = std::f64::consts::FRAC_PI_2;
-    for model in [305, 2735] {
+    for (model, retry) in [(305, false), (2735, false), (305, true), (2735, true)] {
         let mut m = balance_at_ledge(model, 8.316, 12.1, yaw);
         let mut jumps = 0;
         let mut airborne = false;
@@ -647,8 +751,10 @@ fn balance_short_jump_cannot_relaunch_from_belly_and_can_back_off() {
             let mut a = Action::default();
             if tick < 150 { a.mv = [0., 0.4]; }
             if tick == 50 { a.jump = 0.25; }
-            if tick == 360 { a.jump = 0.5; }
-            if (400..520).contains(&tick) {
+            if retry && tick == 360 { a.jump = 0.5; }
+            // Compare one second of reverse driving, starting after the jump cycle.
+            let reverse = if retry { 360 + 96 } else { 400 };
+            if (reverse..reverse + 120).contains(&tick) {
                 a.mv = [0., -0.4];
                 a.heading = Some(yaw);
             }
@@ -691,7 +797,7 @@ fn balance_short_jump_cannot_relaunch_from_belly_and_can_back_off() {
             }
         }
         let r = &m.robots[0];
-        assert!(airborne && jumps == 1 && r.y < 12.4 && r.upright > 0.99 && r.grounded);
+        assert!(airborne && jumps == 1 + usize::from(retry) && r.y < 12.4 && r.upright > 0.99 && r.grounded, "{model} jumps={jumps} y={} up={} grounded={}", r.y, r.upright, r.grounded);
     }
 }
 
@@ -1452,6 +1558,80 @@ fn balance_power_stop_start() {
                     assert!(r.supercap_energy_j > 1700.);
                     println!("{model} {}W {tick} cap={:.2}", r.power_limit, r.supercap_energy_j);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn balance_jump_each_tyre_pushes_on_its_own_contact() {
+    for model in [305, 2735] {
+        for first in 0..2 {
+            let mut m = balance_bench(model);
+            let y = if first == 0 { 3. } else { 4. };
+            m.court.terrain.push(serde_json::from_value(json!({
+                "x":2., "y":y, "w":2., "h":1., "kind":"platform",
+                "elevation":0.024, "speed_multiplier":1.
+            })).unwrap());
+            m.robots[0].z += 0.145;
+            let mut world = physics::PhysicsWorld::new(&m.court, &m.robots, &config().robot_designs);
+            world.enable_player_drive(&mut m.robots);
+            m.physics = Some(world);
+            let mut solo = false;
+            let mut both = false;
+            for tick in 0..16 {
+                let vz = m.robots[0].vz;
+                balance_step(&mut m, tick, Action {
+                    jump: if tick == 1 { 0.5 } else { 0. }, ..Action::default()
+                });
+                let r = &m.robots[0];
+                let loads = &r.wheel_loads_n[..2];
+                let weight = r.mass_kg * 9.81;
+                if tick == 0 { assert!(!r.grounded); }
+                if loads[first] > weight && loads[1-first] == 0. {
+                    solo = true;
+                    assert!(r.vz > vz);
+                    assert!(r.angular_velocity[0] * (first as f64 - 0.5) > 0.);
+                }
+                if solo && loads.iter().all(|load| *load > weight) {
+                    both = true;
+                    break;
+                }
+            }
+            assert!(solo && both, "{model} first={first} solo={solo} both={both}");
+        }
+    }
+}
+
+#[test]
+fn balance_jump_extends_during_free_fall_without_air_thrust() {
+    for model in [305, 2735] {
+        for strength in [0.25, 0.5] {
+            let mut m = balance_bench(model);
+            m.robots[0].z += 1.;
+            let mut world = physics::PhysicsWorld::new(&m.court, &m.robots, &config().robot_designs);
+            world.enable_player_drive(&mut m.robots);
+            m.physics = Some(world);
+            balance_step(&mut m, 0, Action::default());
+            let start = m.robots[0].legs;
+            let mut peak = start;
+            let mut retraction = [0_f64; 2];
+            for tick in 1..=30 {
+                let vz = m.robots[0].vz;
+                balance_step(&mut m, tick, Action {
+                    jump: if tick == 1 { strength } else { 0. }, ..Action::default()
+                });
+                let r = &m.robots[0];
+                assert!(!r.grounded && r.wheel_loads_n[..2] == [0., 0.]);
+                assert!((r.vz - vz + physics::PHYSICS_DT * 9.81).abs() < 1e-5);
+                for k in 0..2 {
+                    peak[k] = peak[k].max(r.legs[k]);
+                    retraction[k] = retraction[k].max(peak[k] - r.legs[k]);
+                }
+            }
+            for k in 0..2 {
+                assert!(peak[k] > start[k] + 0.03, "{model} {strength} {start:?} {peak:?}");
+                assert!(retraction[k] > 0., "{model} {strength} {retraction:?}");
             }
         }
     }

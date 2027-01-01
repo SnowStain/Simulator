@@ -411,11 +411,14 @@ test('floor batch preserves the measured UV atlas and all triangles',async()=>{
   assert.ok(!batch.parent&&sections.every(o=>o.visible));
 });
 
-test('each aircraft keeps four separately rotating blades with one draw',async()=>{
-  for(const file of ['drone-2761-spec2027.glb','drone-2764-spec2027.glb']){
+test('each aircraft casts from its airframe, shell and four separately rotating blades with one rotor draw',async()=>{
+  for(const file of ['drone-2761-spec2027.glb','drone-2762-spec2027.glb','drone-2763-spec2027.glb','drone-2764-spec2027.glb']){
     const root=await model(file,s=>deps['./robotFinish'].finishRobot(s,'/assets/'+file,batchFlyingBody));
     const rotors=[0,1,2,3].map(i=>root.getObjectByName('Rotor_'+i));
     const restore=batchDroneRotors(root,rotors),batch=root.getObjectByName('RotorBatch');
+    const shadows=[];
+    root.traverse(o=>{if(o.castShadow)shadows.push(o.material.name);});
+    assert.deepEqual(shadows.sort(),['CarbonPlate','MachinedAlloy','TeamPrimaryShell']);
     rotors.forEach((r,i)=>r.rotation.y=(i%2?1:-1)*.86);
     root.updateMatrixWorld(true);
     assert.equal(batch.count,4);
@@ -430,6 +433,7 @@ test('each aircraft keeps four separately rotating blades with one draw',async()
     }
     restore();
     assert.ok(rotors.every(r=>r.children[0].layers.mask===root.layers.mask));
+    root.traverse(o=>assert.equal(o.castShadow,false));
   }
 });
 

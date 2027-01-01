@@ -1,4 +1,5 @@
 import {balanceInfantry,chassisSpinRate} from '../pilotHud';
+import {galleryDualYaw,galleryTrim,nationalTaurus} from '../sentryYaw';
 import type {Object3D} from 'three';
 import type {RobotHardware} from '../types';
 import type {Clip} from './showMotion';
@@ -50,6 +51,7 @@ export function galleryMotion(m:RobotHardware){
     scrollX:0,scrollY:0,course:0,edge:0,tunnel:false,height:0,step:false,lift:0,rear:0,fire:Infinity};
   const omni=m.chassis_type==='omni',swerve=m.chassis_type==='swerve';
   const spinRate=chassisSpinRate(m.turret_yaw_rate_rad_s,balanceInfantry(m.slot));
+  const dualYaw=galleryDualYaw(m),taurus=m.slot===2775||nationalTaurus(m);
   const radius=m.slot===2711?.076903:m.slot===2771?dogRadius/1000:m.wheel_radius_m;
   const rolls=[0,0,0,0],steering=[0,0,0,0];
   let tracking=0,travelX=0,travelY=0,linger=0;
@@ -175,9 +177,8 @@ export function galleryMotion(m:RobotHardware){
       if(aim){
         if(state.guidance){
           const delta=clamp(wrap(state.guidance.aim-state.yaw),-m.turret_yaw_rate_rad_s!*dt,m.turret_yaw_rate_rad_s!*dt);
-          if(m.slot===2774||m.slot===2773){
-            const limit=m.slot===2774?.16:Math.PI/18;
-            state.fine=clamp((state.fine+delta)*Math.exp(-dt/.2),-limit,limit);
+          if(dualYaw){
+            state.fine=galleryTrim(m.slot,state.fine,delta,dt);
           }
           state.yaw+=delta;
           const step=m.turret_pitch_rate_rad_s!*dt;
@@ -185,7 +186,11 @@ export function galleryMotion(m:RobotHardware){
           state.pitch+=clamp(pitch-state.pitch,-step,step);
         }
       }else{state.guidance=null;state.hit=false;}
-      return !!moving||fading||drive||spin||linger>0||Number.isFinite(state.fire)||ground.moving;
+      if(taurus&&!state.guidance&&state.fine){
+        state.fine=galleryTrim(m.slot,state.fine,0,dt);
+        if(Math.abs(state.fine)<1e-6)state.fine=0;
+      }
+      return !!moving||fading||drive||spin||linger>0||Number.isFinite(state.fire)||ground.moving||taurus&&state.fine!==0;
     },
     wheel(channel:number){return rolls[channel];},
     steer(channel:number){return steering[channel];},

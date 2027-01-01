@@ -12,6 +12,9 @@ const rm26=JSON.parse(fs.readFileSync(path.join(__dirname,'../frontend/src/rm26A
 const current={
   ...Object.fromEntries(Object.keys(rm26).map(url=>[url,['LI01',[0,0,0]]])),
   '/assets/rm27/NJUST.glb':['LI01',[0,0,0]],
+  '/assets/rm27/NJUSTProvincial.glb':['LI01',[0,0,0]],
+  '/assets/rm27/NJUSTRegional.glb':['LI01',[0,0,0]],
+  '/assets/rm27/Taurus3National.glb':['LI01',[0,0,0]],
   '/assets/rm27/ORIGIN.glb':['LI01',[0,0,0]],
   '/assets/rm27/TDT.glb':['LI01',[0,0,0]],
   '/assets/rm27/A234.glb':['Turret',[-206.9286,116.4642,0]],
@@ -64,7 +67,8 @@ test('LI01 world dimensions, support, team power and negative controls across bo
     const template=prepareRobotScene(scene,url,!!animations.length);
     const mount=current[url]??old[url];
     if(!mount){
-      assert.equal(template.getObjectByName('LightBarHousing'),undefined,url);
+      // Avoid formatting a cyclic Three scene when an export gains a bar.
+      assert.ok(template.getObjectByName('LightBarHousing')===undefined,url);
       continue;
     }
     assert.equal(template,prepareRobotScene(scene,url,!!animations.length));

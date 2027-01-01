@@ -116,7 +116,7 @@ export function Multiplayer({mode,close,discovery}:{discovery:boolean;mode:'lega
       </div>
       </div>
       {busy&&<Transfer title="正在启动主持台" detail={ip}/>}
-      <footer>{offline?'手机可创建云房间，也可加入局域网房间':mode==='legacy'?'旧版单人服务 · 可加入房间，开房请使用新版启动器':mode==='host'?'本机单人模式 · 尚未进入房间':'本机单人模式 · 专职开房请使用主持脚本'}</footer>
+      <footer>{offline?'手机可创建云房间，也可加入局域网房间':mode==='legacy'?'旧版单人服务 · 可加入房间，开房请使用新版启动器':tab===0&&discovery?'和好友一起玩，点「云房间」创建或加入房间。':mode==='host'?'局域网专职主持不能驾驶。':'局域网专职开房请使用主持脚本。'}</footer>
     </div>
   </dialog>;
 }

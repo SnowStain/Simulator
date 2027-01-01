@@ -37,6 +37,8 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
   const {location}=playerWindow();
   const [code,setCode]=useState('');
   const [cloud,setCloud]=useState<CloudRoom>(),[cloudChecked,setCloudChecked]=useState(false);
+  const [cloudFailed,setCloudFailed]=useState(false),[retry,setRetry]=useState(0);
+  const [cloudError,setCloudError]=useState('');
   const [listing,setListing]=useState<Listing>(),[waiting,setWaiting]=useState(true);
   const [input,setInput]=useState(''),[error,setError]=useState(''),[fallback,setFallback]=useState('');
   const [checking,setChecking]=useState(''),active=useRef<AbortController|undefined>(undefined);
@@ -46,19 +48,23 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
     let timer=0;
     async function poll(){
       try{
-        const data=await request<CloudRoom>('/api/local/cloud',undefined,controller.signal);
+        const data=await request<CloudRoom>('/api/local/cloud',undefined,AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]));
         if(controller.signal.aborted)return;
+        setCloudFailed(false);
         if(data.enabled!==true){setCloud(undefined);return;}
         setCloud(data);
       }catch(e){
-        if(controller.signal.aborted||(e as {status?:number}).status===404)return;
-        setCloud(old=>old?{enabled:true,online:false}:undefined);
+        if(controller.signal.aborted)return;
+        setCloud(undefined);
+        const unsupported=(e as {status?:number}).status===404;
+        setCloudFailed(!unsupported);
+        if(unsupported)return;
       }finally{if(!controller.signal.aborted)setCloudChecked(true);}
       timer=window.setTimeout(poll,5000);
     }
     void poll();
     return ()=>{controller.abort();window.clearTimeout(timer);};
-  },[installed]);
+  },[installed,retry]);
   useEffect(()=>{
     if(!discovery)return;
     const controller=new AbortController();
@@ -85,17 +91,18 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
   },[]);
   useEffect(()=>{onConnection?.(checking?{cancel}:undefined);},[checking,onConnection,cancel]);
   const cloudPending=installed&&!cloudChecked;
-  const showCloud=offline||cloudPending||!!cloud?.enabled;
+  const showCloud=offline||cloudPending||cloudFailed||!!cloud?.enabled;
   const rooms=listing?.rooms??[];
   const matched=rooms.filter(r=>r.ip===input.trim());
   const ambiguous=matched.length>1;
   const available=installed&&cloud?.enabled;
   const label=cloud&&cloudStatus(cloud),joinable=label==='进入'||label==='加入'||label==='观战'||label==='已满';
   async function enterCloud(){
+    if(!offline&&cloudFailed){setCloudChecked(false);setCloudFailed(false);setRetry(n=>n+1);return;}
     if((!offline&&(!available||!joinable))||active.current)return;
     const controller=new AbortController();
     active.current=controller;
-    setError('');setFallback('');setChecking('cloud');
+    setCloudError('');setError('');setFallback('');setChecking('cloud');
     const timeout=window.setTimeout(()=>controller.abort(),15000);
     try{
       const url=offline?'https://111.170.46.186:62719/':await cloudAddress(controller.signal);
@@ -103,7 +110,7 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
     }catch(e){
       if(active.current!==controller)return;
       active.current=undefined;setChecking('');
-      setError(controller.signal.aborted?'连接超时，请检查网络后重试。':
+      setCloudError(controller.signal.aborted?'连接超时，请检查网络后重试。':
         e instanceof Error&&/[一-鿿]/.test(e.message)?e.message:'云房连接中断，请检查网络后重试。');
     }finally{window.clearTimeout(timeout);}
   }
@@ -165,15 +172,15 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
     </Transfer>}
     <section className="room-finder" inert={!!checking}>
     {showCloud&&<div className="room-list cloud-entry">
-      <button type="button" className="room-row" disabled={!!checking||(!offline&&!joinable)} onClick={()=>void enterCloud()}>
+      <button type="button" className="room-row" disabled={!!checking||(!offline&&!joinable&&!cloudFailed)} onClick={()=>void enterCloud()}>
         <Orbit/>
         <span className="cloud-label"><Cloud size={20}/> CLOUD</span>
         <span className="cloud-copy"><strong>{tr('云房间','雲端房間','Cloud room','クラウドルーム')}</strong>
-          <small>{cloudPending?'正在检查服务':label==='版本不符'?'请更新完整版':label==='离线'?'服务离线，正在重试':
+          <small aria-live="polite">{cloudPending?'正在检查服务':cloudFailed?'读取云房状态失败，正在自动重试':label==='版本不符'?'请更新完整版':label==='离线'?'服务离线，正在重试':cloudError||
             tr('查看房间列表或创建房间','查看房間列表或建立房間','Browse or create rooms','ルーム一覧・作成')}</small>
           {cloud?.online&&cloud.used!==undefined&&cloud.capacity!==undefined&&<small>{cloud.used} / {cloud.capacity} 人</small>}
         </span>
-        <b>{offline?'进入':cloudPending?'检查中':label==='已满'?'排队':label}{(offline||joinable)&&<ArrowRight size={19}/>}</b>
+        <b>{offline?'进入':cloudPending?'检查中':cloudFailed?'重新检查':cloudError&&joinable?'重试连接':label==='已满'?'排队':label}{(offline||joinable)&&<ArrowRight size={19}/>}</b>
       </button>
     </div>}
     <div className="lan-entry">

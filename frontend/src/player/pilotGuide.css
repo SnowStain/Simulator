@@ -83,7 +83,6 @@
 .guide-success{margin:.2em 0;color:#e9fbd0}
 .guide-success svg{vertical-align:middle;margin-right:.32em;color:var(--signal)}
 .guide-live[data-follow=false]:has(.operator-task:not(.fold),.terrain-modes) .guide-copy{top:22.6dvh}
-.guide-live:has(.terrain-modes) .operator-ground .pilot-aim-mode{top:37.5%}
 @media(prefers-reduced-motion:no-preference){
   .guide-content,.guide-crossing,.guide-success{animation:guide-arrive .23s ease-out}
   @keyframes guide-arrive{from{opacity:.32;transform:translateY(4px)}}

@@ -420,6 +420,40 @@ test('a temporary barrel lock cuts the camera, a permanent lock only disables sh
   assert.match(permanent,/永久热锁/);
 });
 
+test('infantry and sentry keep a compact, labelled armor icon beside the sight',()=>{
+  for(const role of ['infantry','sentry']){
+    const html=render({role});
+    assert.match(html,/class="pilot-aim-mode" role="status" aria-label="装甲板自瞄"><kbd>.*?<\/kbd><svg/);
+    assert.doesNotMatch(html,/>装甲板自瞄</);
+    assert.doesNotMatch(html,/M-535 220L-10 -61|M10 -61L558 206/);
+    assert.match(html,/pilot-heatring.*stroke-dasharray.*M-22 0H-8.*M0 30V162/);
+  }
+  assert.doesNotMatch(render({role:'hero'}),/pilot-aim-mode/);
+});
+
+test('dart hits mask only the struck ground team until the accumulated referee deadline',()=>{
+  const hit=(red,blue=0)=>({darts:{red:{blind_until:red},blue:{blind_until:blue}}});
+  for(const role of ['infantry','heavy','hero','engineer','sentry','scout']){
+    const html=render({role},false,{},hit(11.5));
+    assert.match(html,/pilot-video-veil.*飞镖命中.*1[.]5 s/);
+    assert.match(html,/pilot-reticle/);
+    assert.match(html,/pilot-status/);
+    assert.equal(html.replace(/<div class="pilot-video-veil".*?<[/]small><[/]div>/,''),render({role}));
+    assert.match(html,/pilot-vitals/);
+    assert.match(html,/pilot-drive/);
+  }
+  assert.doesNotMatch(render({},false,{},hit(10,20)),/pilot-video-veil/);
+  assert.match(render({team:'blue',id:'blue-3'},false,{},hit(0,25)),/飞镖命中.*15[.]0 s/);
+  const card=render({fpv_blocked_until:12,overheated:true},false,{},hit(14));
+  assert.equal(card.match(/pilot-video-veil/g).length,1);
+  assert.match(card,/黄牌/);
+  assert.match(render({overheated:true},false,{},hit(10)),/热量超限/);
+  const watch=role=>renderToStaticMarkup(React.createElement(imports['./pilot'].SpectatorCockpit,
+    {frame:{time:10,season:'2027',robots:[player],court:{name:'rmuc2027',zones:[]},teams:{red:{resources:0}},...hit(15)},robot:{...player,role},thresholds:[]}));
+  assert.match(watch('infantry'),/pilot-video-veil.*飞镖命中/);
+  assert.doesNotMatch(watch('aerial'),/pilot-video-veil/);
+});
+
 test('a yellow card blocks only video across ground roles and expires on the referee clock',()=>{
   for(const role of ['infantry','heavy','hero','engineer','sentry','scout']){
     const html=render({role,fpv_blocked_until:11.5});

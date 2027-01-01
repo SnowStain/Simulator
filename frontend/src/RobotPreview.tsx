@@ -13,7 +13,7 @@ import type {Stage} from './player/hangarView';
 import {gimbals} from './player/formation';
 import {bindDogleg,radius as dogRadius} from './dogleg';
 import {bindFoldingOmni} from './foldingOmni';
-import {sentryTrack} from './sentryYaw';
+import {galleryDualYaw,nationalTaurus,sentryTrack} from './sentryYaw';
 import {bindOmniInspection,omniTransition} from './rmCad';
 import {Component,Suspense,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {Canvas,useFrame,useThree} from '@react-three/fiber';
@@ -104,7 +104,8 @@ function VehiclePreview({matrix,model,slot,team,demo,clock,alternate,reduced,sta
     return {scale:1.8/span,center,floor};
   },[baseBounds,model,demo,asset,clock]);
   const initialScale=useRef(sizing.scale);
-  const foldOmni=useMemo(()=>bindFoldingOmni(asset),[asset]);
+  const national=nationalTaurus(model);
+  const foldOmni=useMemo(()=>bindFoldingOmni(asset,national),[asset,national]);
   const yawCover=useMemo(()=>{
     const cover=asset.getObjectByName('OmniYawCover');
     if(!cover)return;
@@ -205,7 +206,7 @@ function VehiclePreview({matrix,model,slot,team,demo,clock,alternate,reduced,sta
     const feed=held?.['弹链传动'];
     inspectOmni?.(action==='弹链传动'||feed!==undefined,action==='发射'||firing,feed??(firing?fireTime%1:p));
     const trim=action==='小轴微调',aim=action==='云台瞄准';
-    const tracking=(model.slot===2773||model.slot===2774)&&(aim||model.slot===2774&&action==='云台偏航'||(!clock&&demo))
+    const tracking=galleryDualYaw(model)&&(aim||model.slot===2774&&action==='云台偏航'||(!clock&&demo))
       ?sentryTrack(model.slot,clock?p:(t%5)/5):undefined;
     const pan=held?.['云台偏航']??(aim||action==='云台偏航'?wave:0);
     const tilt=held?.['云台俯仰']??(action==='云台俯仰'?wave:0);

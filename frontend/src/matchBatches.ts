@@ -291,8 +291,20 @@ export function batchDroneRotors(root:THREE.Object3D,rotors:THREE.Object3D[]){
     blades.push(blade);
   }
   const batch=new MountedInstances(blades,'RotorBatch');
+  // A complete 2027 drone is narrower than the normal 220 mm caster
+  // threshold. Use the merged shell and airframe plus the moving instances.
+  const casters:THREE.Mesh[]=[];
+  root.traverse(o=>{
+    if(o instanceof THREE.Mesh&&o.layers.mask===root.layers.mask&&!o.castShadow&&
+       o.material instanceof THREE.MeshStandardMaterial&&!o.material.transparent&&
+       !o.material.name.startsWith('TeamGlow')){
+      casters.push(o);
+      o.castShadow=true;
+    }
+  });
+  batch.castShadow=true;
   root.add(batch);
-  return ()=>batch.restore();
+  return ()=>{batch.restore();for(const mesh of casters)mesh.castShadow=false;};
 }
 
 export function batchStationUnits(root:THREE.Object3D){
@@ -371,6 +383,7 @@ export function batchMeasuredFloor(root:THREE.Object3D){
   root.updateWorldMatrix(true,true);
   root.traverseVisible(o=>{
     if(!(o instanceof THREE.Mesh)||o.parent?.name!=='CourtChapter4'||o.children.length||
+      o.onBeforeShadow!==THREE.Object3D.prototype.onBeforeShadow||
       !(o.material instanceof THREE.MeshStandardMaterial))return;
     if(o.material.name==='MeasuredField'){
       if(!floorNames.has(o.name)||!o.geometry.attributes.uv)return;

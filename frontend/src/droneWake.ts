@@ -58,7 +58,7 @@ export class DroneWake {
           float fade = pow(max(0.,1.-coords.y),1.6);
           float wave = pow(.5+.5*cos(15.*coords.y - 12.*time),4.);
           float line = exp(-x*x*90.);
-          float halo = exp(-x*x*4.);
+          float halo = (.78*exp(-x*x*5.)+.22*exp(-x*x*2.))*(1.-smoothstep(.8,1.,x));
           vec3 light = tint * (.55 + .32*wave) + vec3(.56)*line*(.5+.5*wave);
           gl_FragColor = vec4(light,fade*(.32*halo+.24*line));
           #include <colorspace_fragment>

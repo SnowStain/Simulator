@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import subprocess
+import time
+import uuid
 import zipfile
 
 import pymupdf
@@ -60,6 +62,28 @@ def build(dest, dist, engine, assemble):
     shutil.copyfile(ROOT / "Play-ARTINX-Soul.cmd", dest / "Play-ARTINX-Soul.cmd")
 
 
+def _play_directory(dest, dist, engine, assemble):
+    if (dest / "ready").is_file():
+        return dest
+    temp = dest.with_name(dest.name + "-" + uuid.uuid4().hex)
+    build(temp, dist, engine, assemble)
+    (temp / "ready").touch()
+    # A scanner can briefly hold files open without sharing deletion on Windows.
+    # The completed app is relocatable, so even a lasting lock needn't block play.
+    for delay in (0, 0.05, 0.1, 0.2, 0.4, 0.8):
+        if delay:
+            time.sleep(delay)
+        try:
+            temp.rename(dest)
+            return dest
+        except (PermissionError, FileExistsError):
+            if (dest / "ready").is_file():
+                # Another launcher finished first. Only discard our own copy.
+                shutil.rmtree(temp, ignore_errors=True)
+                return dest
+    return temp
+
+
 def play(dist, engine, assemble):
     # Cache only local development builds. Public packages always start from scratch.
     fingerprint = hashlib.sha256()
@@ -70,12 +94,7 @@ def play(dist, engine, assemble):
     for file in ("panel.cjs", "delta.cjs", "public.pem", "update.cjs", "Apply.cs"):
         fingerprint.update((ROOT / "scripts/online" / file).read_bytes())
     stamp = fingerprint.hexdigest()[:20]
-    dest = ROOT / "build/electron-play" / stamp
-    if not (dest / "ready").is_file():
-        temp = dest.with_name(stamp + "-" + str(os.getpid()))
-        build(temp, dist, engine, assemble)
-        (temp / "ready").touch()
-        temp.rename(dest)
+    dest = _play_directory(ROOT / "build/electron-play" / stamp, dist, engine, assemble)
     env = os.environ.copy()
     env.pop("ELECTRON_RUN_AS_NODE", None)
     subprocess.Popen([dest / "ARTINX-Soul.exe"], cwd=dest, env=env,

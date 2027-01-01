@@ -1,6 +1,6 @@
 import {stripBatch} from './lightStrips';
 import * as THREE from 'three';
-import {coreGeometry} from './techCoreGeometry';
+import {coreGeometry,pinWindows} from './techCoreGeometry';
 import {terrainHeight} from './terrain';
 import {LED_COLORS} from './teamMaterials';
 import type {Court,Frame,TeamId} from './types';
@@ -26,6 +26,33 @@ const v=()=>new THREE.Vector3();
 // Draw all of a head's local light spill in one pass. The opaque diffusers
 // still occlude correctly when the gripper or another head crosses the dial.
 type LampRig=Pick<ReturnType<typeof coreGeometry>,'head'|'lamps'|'mark'>;
+function pinHalo(mark:LampRig['mark']){
+  const lenses:{a:THREE.Vector3;b:THREE.Vector3;half:THREE.Vector3}[]=[];
+  pinWindows((x,y,z,dx,dy,dz,roll)=>{
+    const centre=new THREE.Vector3(x,y,z);
+    const along=v(),half=v();
+    if(dx>dy){
+      // Pin stripe. X cross -Z faces the radially outward +Y side.
+      const c=Math.cos(roll),s=Math.sin(roll);
+      centre.addScaledVector(new THREE.Vector3(0,c,s),dy/2);
+      along.x=dx/2;
+      half.set(0,s,-c).multiplyScalar(dz/2);
+    }else{
+      centre.x+=dx/2;
+      if(dy>=dz){along.y=dy/2;half.z=dz/2;}
+      else{along.z=-dz/2;half.y=dy/2;}
+    }
+    lenses.push({a:centre.clone().sub(along).multiplyScalar(.001),
+      b:centre.add(along).multiplyScalar(.001),half:half.multiplyScalar(.001)});
+  });
+  const batch=stripBatch(lenses.length),identity=new THREE.Matrix4();
+  batch.mesh.name='CorePinHalos';
+  mark.add(batch.mesh);
+  return {paint(color:THREE.Color){
+    if(color!==dark)for(const {a,b,half} of lenses)batch.add(identity,a,b,half,color,.52);
+    batch.commit();
+  },dispose:batch.dispose};
+}
 function halo(rig:LampRig){
   const {strip,ends}=rig.lamps;
   const p=strip.geometry.getAttribute('position');
@@ -65,7 +92,7 @@ function halo(rig:LampRig){
     },dispose:batch.dispose};
 }
 export function lightControl(rig:LampRig) {
-  const spill=halo(rig);
+  const spill=halo(rig),pinSpill=pinHalo(rig.mark);
   const {strip,windows,ends}=rig.lamps;
   const dial=strip.geometry.getAttribute('color'),sides=windows.geometry.getAttribute('color');
   const mark=rig.mark.geometry.getAttribute('color');
@@ -91,7 +118,7 @@ export function lightControl(rig:LampRig) {
       paint(sides,side);sideColor=side;
       spill.paint(ends.length,side);spill.paint(ends.length+1,side);
     }
-    if(pin!==markColor){paint(mark,pin);markColor=pin;}
+    if(pin!==markColor){paint(mark,pin);pinSpill.paint(pin);markColor=pin;}
     const sweep=Math.floor(time*26)%37, target=tick(c.target_rotation), current=tick(rotation);
     for(let i=0;i<37;i++) {
       let light=dark;
@@ -109,7 +136,7 @@ export function lightControl(rig:LampRig) {
     }
     spill.commit();
   }
-  return {update,dispose:spill.dispose};
+  return {update,dispose(){pinSpill.dispose();spill.dispose();}};
 }
 
 // Two-link inverse kinematics with the shoulder on the pedestal, and a wrist

@@ -32,7 +32,6 @@
 .viewport.pilot-active .bc-card-agent:not(.pilot){display:none}
 .viewport.pilot-active .bc-team-name>span{max-width:100%;font-size:21px;line-height:28px}
 .viewport.pilot-active .bc-stage:not(.compact) .bc-top{scale:.92;transform-origin:50% 0}
-.viewport.pilot-active .bc-stage:not(.compact) .bc-cards{top:116px;scale:.88}
 .viewport.pilot-active .bc-cards.red{transform-origin:100% 0}
 .viewport.pilot-active .bc-cards.blue{transform-origin:0 0}
 /* Robot icons and buff counters update together. Keep their fills on one
@@ -78,6 +77,13 @@
 /* Only the camera goes dark. The broadcast HUD starts at z-index 4. */
 .pilot-video-veil,.pilot-penalty{position:absolute;inset:0;z-index:3;background:#000;pointer-events:none}
 .pilot-video-note{position:absolute;left:50%;bottom:calc(50% + 64px);z-index:3;transform:translateX(-50%);display:grid;text-align:center;gap:5px;pointer-events:none;white-space:nowrap}
+.pilot-video-note.dart{
+  left:50%;top:27.5%;bottom:auto;display:flex;align-items:center;gap:10px;
+  zoom:1;font-size:clamp(11px,2vh,22px);line-height:1.15
+}
+.pilot-video-note.dart b{font-size:inherit;letter-spacing:.08em}
+.pilot-video-note.dart small{font-size:1em;font-variant-numeric:tabular-nums}
+.viewport:has(.pilot-video-note.dart) .bc-stage .bc-notices{top:31.5%;--notice-top:0px}
 .pilot-video-note b{color:#ff7867;font-size:18px;letter-spacing:4px}
 .pilot-video-note small{color:#ebccc6;font-size:12px}
 .pilot-penalty{z-index:19;display:grid;place-items:center;background:#04070a;pointer-events:auto;color:#d5e4ec}

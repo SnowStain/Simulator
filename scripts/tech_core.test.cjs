@@ -132,13 +132,26 @@ test('The green target requires the step 5 timestamp. Steady and flashing lamps 
   const rig=createTechCore('red'),led=rig.lamps.strip.geometry.getAttribute('color');
   const index=rig.lamps.ends[3]; // -70° is the fifth segment from the right.
   const pin=rig.mark.geometry.getAttribute('color'),side=rig.lamps.windows.geometry.getAttribute('color');
+  const halo=rig.mark.getObjectByName('CorePinHalos');
+  assert.ok(halo.material.depthTest&&!halo.material.depthWrite);
   rig.update(state({...ready,inserted:.1,core_units:1},30.2),null,1);
   assert.ok(pin.getX(0)<.1&&side.getX(0)>.9&&led.getX(0)>.9);
+  assert.equal(halo.geometry.instanceCount,0);
   rig.update(state({...full,rotation:-35}),null,1);
+  assert.equal(halo.geometry.instanceCount,14);
+  const {startPoint,endPoint,across,tint}=halo.geometry.attributes;
+  for(let i=0;i<14;i++){
+    checkTeam(tint,i,'red');
+    const a=v().fromBufferAttribute(startPoint,i),b=v().fromBufferAttribute(endPoint,i);
+    const normal=b.sub(a).cross(v().fromBufferAttribute(across,i)).normalize();
+    if(i<4)near(normal.dot(a),.01815);
+    else{near(normal.x,1);near(a.x,.0698);}
+  }
   assert.ok(led.getX(index)>.9&&led.getY(index)<.2);
   rig.update(state({...full,rotation:-66,step_times:[1,2,null,3,null]}),null,1);
   assert.ok(led.getY(index)>.9&&led.getX(index)<.2);
   rig.dispose();
+  assert.equal(halo.parent,null);
 });
 test('Step 5 shows each target and white Q=0 immediately after the flip, including a zero target',()=>{
   const rigs=['red','blue'].map(team=>createTechCore(team));

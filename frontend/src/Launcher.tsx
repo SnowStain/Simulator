@@ -229,9 +229,15 @@ export function Launcher(){
         return;
       }
       if(inHistory||health.lan)return;
-      const preview=await request<{frame:Frame}>('/api/court-preview?map='+SEASON_MAPS[hardware.default_season],undefined,signal);
+      // The preview only feeds diagnostics. A cold start must still reach the guide and rooms.
+      const preview=await request<{frame:Frame}>('/api/court-preview?map='+SEASON_MAPS[hardware.default_season],undefined,
+        AbortSignal.any([signal,AbortSignal.timeout(8000)])).catch(e=>{
+          if(!signal.aborted)console.warn('Court preview unavailable',e);
+          return undefined;
+        });
       if(signal.aborted)return;
       setConnected(true);
+      if(!preview?.frame)return;
       host.soulDiagnostics=()=>({page:entry(),mode:'launcher',connected:true,engine:preview.frame.engine,
         robots:preview.frame.robots.length,tick:preview.frame.tick,audioEnabled:audio.enabled,audio:audio.diagnostics});
     }).catch(e=>{if(!signal.aborted)setError(e.message);});
@@ -395,7 +401,7 @@ export function Launcher(){
       <button data-sound-model={adjacent(1)} aria-label={tr('下一台机体','下一台機體','Next robot','次の機体')} onClick={()=>setShowIndex(i=>i+1)}><ChevronRight/></button>
       <div className="bay-pages">{showcase.map((slot,i)=><button key={slot} data-sound-model={squad.lineup[slot]} aria-label={'展示 '+slot+' 号机体'} aria-pressed={i===index} onClick={()=>setShowIndex(i)}/>)}</div>
     </div>
-    <div className="bay-bottom"><span><i/>{webBuild?tr('网页版 · 单人训练与联机','網頁版 · 單人訓練與連線','Web play','ブラウザ版'):offline?tr('离线训练 · 简易 AI','離線訓練 · 簡易 AI','Offline practice','オフライン練習'):localMode==='legacy'?tr('旧版单人服务','舊版單人服務','Legacy server','旧サーバー'):tr('本机单人模式','本機單人模式','Local game','ローカル対戦')}</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
+    <div className="bay-bottom"><span><i/>{webBuild?tr('网页版 · 单人训练与联机','網頁版 · 單人訓練與連線','Web play','ブラウザ版'):offline?tr('离线训练 · 简易 AI','離線訓練 · 簡易 AI','Offline practice','オフライン練習'):localMode==='legacy'?tr('旧版单人服务','舊版單人服務','Legacy server','旧サーバー'):wide?tr('单人训练与多人联机','單人訓練與多人連線','Solo & multiplayer','ソロ・マルチプレイ'):tr('单人备战','單人備戰','Solo setup','ソロ準備')}</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
       <span><RotateCw size={15}/>{stageHint(!touch)}</span>{!touch&&<span><kbd>←</kbd><kbd>→</kbd>{tr('切换机体','切換機體','Switch robot','機体切替')}</span>}</div></>:
       <Assembly matrix={matrix} catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} focus={focus}
         preview={preview} setPreview={setPreview} sound={id=>audio.ui(modelSound(id))}

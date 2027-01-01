@@ -105,11 +105,13 @@ assert.ok(Number.isInteger(model));
     await page.mouse.click(683,384);
     await page.waitForFunction(()=>!!document.pointerLockElement);
     const hud=page.locator('.pilot-aim-mode');
-    assert.match(await hud.innerText(),/装甲板自瞄/);
+    assert.equal(await hud.getAttribute('aria-label'),'装甲板自瞄');
+    assert.ok(await hud.locator('svg').isVisible());
     await page.keyboard.down('q');
     await page.keyboard.down('q'); // OS repeat must not toggle the mode twice.
     await page.keyboard.up('q');
     await page.locator('.pilot-aim-mode.rune').waitFor({timeout:3000});
+    assert.equal(await hud.getAttribute('aria-label'),'能量机关自瞄');
     await page.keyboard.down('f');
     await wait(()=>frame.runes.red.status==='activating',6000,'F');
     await page.keyboard.up('f');
@@ -126,7 +128,8 @@ assert.ok(Number.isInteger(model));
     await wait(()=>!input.rune_target,2000,'release target');
     await page.mouse.up({button:'right'});
     await page.waitForTimeout(400);
-    assert.match(await hud.innerText(),/装甲板自瞄/);
+    assert.equal(await hud.getAttribute('aria-label'),'装甲板自瞄');
+    assert.ok(await hud.locator('svg').isVisible());
     assert.equal(me.ammo,ammo-1);
     assert.equal(received('shot').length,1);
     if(model===2771){

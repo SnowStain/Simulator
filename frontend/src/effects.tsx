@@ -207,7 +207,7 @@ void main(){
   vec2 c=gl_PointCoord*2.-1.;
   float r=dot(c,c),falloff=max(0.,1.-r);
   float core=exp2(-24.*r),halo=falloff*falloff;
-  float g=.8*core+.48*halo*halo+.12*halo;
+  float g=.8*core+.42*halo*halo+.18*halo;
   gl_FragColor=vec4(mix(vColor,vec3(1.),core*.55)*g*vAlpha,1.);
 }`;
 // Rotate the soft lobes once per puff. No per-fragment angle or sine

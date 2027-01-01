@@ -18,12 +18,13 @@ struct PlateTrack {
     time:f64,
     motion:[f64;4],
     last_yaw:Option<f64>,
+    planned:Option<usize>,
 }
 impl PlateTrack {
     fn update(&mut self,id:&str,time:f64,motion:[f64;4]){
         let dt=time-self.time;
         if self.id!=id || !(0.0..=0.100001).contains(&dt) {
-            *self=Self{id:id.into(),time,motion,last_yaw:None};
+            *self=Self{id:id.into(),time,motion,..Self::default()};
         } else if dt>0. {
             let gain=1.-(-dt/rmuc_sim::DT).exp();
             for (v,m) in self.motion.iter_mut().zip(motion){*v+=gain*(m-*v);}
@@ -36,6 +37,25 @@ impl PlateTrack {
         let (s,c)=(omega*t).sin_cos();
         let dx=p[0]-center[0];let dy=p[1]-center[1];
         [center[0]+vx*t+c*dx-s*dy,center[1]+vy*t+s*dx+c*dy,p[2]+vz*t]
+    }
+    // Signed incidence at impact. Negative is the incoming side for either spin direction.
+    fn phase(&self,normal:f64,center:[f64;3],eye:[f64;2],flight:f64)->f64 {
+        let [vx,vy,_,w]=self.motion;
+        let t=flight+0.050;
+        let bearing=(eye[1]-center[1]-vy*t).atan2(eye[0]-center[0]-vx*t);
+        wrap(normal+w*t-bearing).to_degrees()*w.signum()
+    }
+    fn incoming(&mut self,layout:&[([f64;3],f64);4],center:[f64;3],eye:[f64;2],flight:f64)->usize {
+        // SP25 sim window [-55,20). Pre-position during the gap without firing.
+        // A five-degree overlap prevents reversing the handoff on noisy frames.
+        let phase=|i:usize|self.phase(layout[i].1,center,eye,flight);
+        let bias=if self.planned.is_some(){27.5}else{25.};
+        let face=(0..4).min_by(|&i,&j|{
+            let cost=|k| (phase(k)+bias).abs()-if self.planned==Some(k){5.}else{0.};
+            cost(i).total_cmp(&cost(j))
+        }).unwrap();
+        self.planned=Some(face);
+        face
     }
     fn ready(&mut self,d:f64,aim:f64,yaw:f64)->bool{
         let tolerance=if d>2. {2_f64}else{3_f64}.to_radians();
@@ -135,18 +155,35 @@ impl Pilot {
                     // Iterate with the game's drag, barrel offset and inherited velocity.
                     let mut flight=d/speed;
                     let mut result=None;
+                    let mut observed=p;
+                    let mut planned_normal=None;
+                    if let Some(t)=target.filter(|_|self.track.motion[3].abs()>2.) {
+                        let layout=Engine::assist_layout(t);
+                        // Seed from the common centre so plate offsets cannot alternate the choice.
+                        let seed=self.track.predict(center,center,flight);
+                        let (_,_,ok,dt)=super::weapon::timed_solution(r,[seed[0],seed[1],seed[2]+p[2]-center[2]],speed);
+                        if ok {flight=dt;}
+                        let index=self.track.incoming(&layout,center,[x,y],flight);
+                        observed=layout[index].0;
+                        planned_normal=Some(layout[index].1);
+                    } else {self.track.planned=None;}
                     for _ in 0..4 {
-                        let point=self.track.predict(p,center,flight);
+                        let point=self.track.predict(observed,center,flight);
                         let (yaw,pitch,ok,next)=super::weapon::timed_solution(r,point,speed);
                         if !ok {result=None;break;}
-                        result=Some((yaw,pitch));
+                        result=Some((yaw,pitch,point,next));
                         if (next-flight).abs()<0.001 {break;}
                         flight=next;
                     }
-                    if let Some((yaw,pitch))=result {
+                    if let Some((yaw,pitch,point,dt))=result {
+                        let window=planned_normal.is_none_or(|normal|{
+                            let phase=self.track.phase(normal,center,[x,y],dt);
+                            (-55.0..20.0).contains(&phase)
+                                && engine.assist_path_clear(r["id"].as_str().unwrap(),id,point)
+                        });
                         a["aim"]=json!(yaw);
                         a["pitch"]=json!(pitch);
-                        if !self.track.ready(d,n(&r["aim"]),yaw){a["fire"]=json!(false);}
+                        if !self.track.ready(d,n(&r["aim"]),yaw)||!window{a["fire"]=json!(false);}
                     }else{
                         self.track.last_yaw=None;
                         a["fire"]=json!(false);
@@ -310,4 +347,21 @@ fn plate_track_leads_and_requires_a_stable_trigger_window(){
     t.update("b",0.05,[0.;4]);
     assert!(!t.ready(5.,0.,0.));
     assert_eq!(t.predict(p,p,0.2),p);
+}
+
+#[test]
+fn spin_forecast_hands_off_before_visibility_without_reversing_on_jitter(){
+    for sign in [-1.,1.] {
+        let mut track=PlateTrack::default();
+        track.update("blue-3",0.,[0.,0.,0.,sign*6.]);
+        let center=[5.,0.,0.];
+        let layout=std::array::from_fn(|i|(center,(90.*i as f64-sign*10.).to_radians()));
+        let next=if sign>0. {1}else{3};
+        for (deg,expected) in [(18.,2),(21.,next),(18.,next),(22.,next),(76.,next)] {
+            let flight=((deg+10.) as f64).to_radians()/6.-0.05;
+            assert_eq!(track.incoming(&layout,center,[0.,0.],flight),expected);
+        }
+        track.update("blue-4",0.05,[0.;4]);
+        assert_eq!(track.planned,None);
+    }
 }

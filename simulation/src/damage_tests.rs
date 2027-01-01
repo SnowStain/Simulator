@@ -316,3 +316,58 @@ fn runtime_settings_change_actual_shot_spread_and_preserve_other_defaults() {
             Some(json!({"projectile_spread_half_angle_deg.17mm":value}))).is_err());
     }
 }
+
+#[test]
+fn matrix_vehicle_windows_receive_small_rounds() {
+    // Window centres in the neutral chassis frame, sampled from mountMatrixArmor.
+    let mut failures=Vec::new();
+    for (model,plates) in [
+        (305, [[0.251342, 0., 0.270263], [0., 0.283842, 0.291083], [-0.251842, 0., 0.270083], [0., -0.283842, 0.291083]]),
+        (2711, [[0.308241, 0., 0.268366], [0.049775, 0.269966, 0.228366], [-0.231691, 0., 0.173366], [0.049775, -0.269966, 0.228366]]),
+        (2712, [[0.298654, 0., 0.205391], [0., 0.298654, 0.205391], [-0.298654, 0., 0.205391], [0., -0.298654, 0.205391]]),
+        (2733, [[0.251666, -0.000201, 0.130011], [0., 0.26732, 0.130011], [-0.273812, -0.000133, 0.130011], [0., -0.26752, 0.130011]]),
+        (2734, [[0.202688, 0., 0.154132], [0., 0.192688, 0.154132], [-0.202688, 0., 0.154132], [0., -0.192688, 0.154132]]),
+        (2735, [[0.227688, 0., 0.168132], [-0.014, 0.250097, 0.169132], [-0.227688, 0., 0.168132], [-0.014, -0.251157, 0.169132]]),
+        (2736, [[0.246588, 0., 0.090032], [0., 0.284088, 0.099032], [-0.265088, 0., 0.090032], [0., -0.284088, 0.101032]]),
+        (2737, [[0.266688, 0., 0.099132], [0., 0.266688, 0.099132], [-0.266688, 0., 0.099132], [0., -0.266688, 0.099132]]),
+        (2738, [[0.289068, 0., 0.172697], [0., 0.278778, 0.172697], [-0.289068, 0., 0.172697], [0., -0.278778, 0.172697]]),
+        (2771, [[0.225797, -0.0002, 0.180281], [0.01, 0.242342, 0.18537], [-0.250797, 0., 0.137281], [0.01, -0.242342, 0.18537]]),
+        (2773, [[0.267414, 0., 0.102984], [-3.4e-05, 0.273806, 0.102984], [-0.267414, 0., 0.102984], [-0.000101, -0.251659, 0.102984]]),
+        (2774, [[0.288688, 0., 0.108132], [0., 0.262688, 0.111132], [-0.288688, 0., 0.109132], [0., -0.262688, 0.111132]]),
+        (2775, [[0.278688, 0., 0.114132], [0., 0.274688, 0.114132], [-0.278688, 0., 0.114132], [0., -0.274688, 0.114132]]),
+        (2776, [[0.281688, 0., 0.087132], [0., 0.271688, 0.121132], [-0.281688, 0., 0.109132], [0., -0.271688, 0.121132]]),
+    ] {
+        let slot=match model {2711|2712=>1,2771..=2776=>7,_=>3};
+        let squad=vec![Deployment{slot,model},Deployment{slot:4,model:305}];
+        let lineups=[("red".into(),squad.clone()),("blue".into(),squad)].into();
+        let mut m=Engine::new_with_terrain(42,420.,"rmuc2027",Some(lineups),None,true).unwrap();
+        let i=m.robots.iter().position(|r|r.team=="red"&&r.slot==slot).unwrap();
+        let r=&mut m.robots[i];
+        r.x=6.8; r.y=9.8; r.z=height_at(&m.court,r.x,r.y);
+        r.heading=0.; r.quaternion=[0.,0.,0.,1.]; r.zone_contacts.clear();
+        let mut world=physics::PhysicsWorld::new(&m.court,&m.robots,&config().robot_designs);
+        world.enable_player_drive(&mut m.robots);
+        m.physics=Some(world);
+        m.micro_dt=physics::PHYSICS_DT;
+        m.tick=4000;
+        assert!(!m.robot_invulnerable_2027(i));
+        for (face,center) in plates.into_iter().enumerate(){
+            let (c,n,right,up)=physics::armor_axes(&m.robots[i],face);
+            let error=(c-Vector3::from(center)).norm()*1000.;
+            // Matrix skin sits 3.1 mm above the original detector.
+            assert!(error<3.2,"{model} face {face} gap {error} mm");
+            for (u,v) in [(0.,0.),(0.045,0.04),(-0.045,-0.04),(0.045,-0.04),(-0.045,0.04)] {
+                let r=&mut m.robots[i];
+                r.hp=r.max_hp;
+                r.armor_hit_times.fill(-1000.);
+                let hp=r.hp;
+                let p=Vector3::new(r.x,r.y,r.z)+Vector3::from(center)+right*u+up*v;
+                queue_shot(&mut m,i,p,n,false);
+                for _ in 0..3 {m.fly_projectiles(0.,0.);}
+                if m.robots[i].hp>=hp {failures.push(format!("{model} face {face} ({u},{v}) gap {error:.1} mm"));}
+                m.projectiles.clear();
+            }
+        }
+    }
+    assert!(failures.is_empty(),"{failures:?}");
+}

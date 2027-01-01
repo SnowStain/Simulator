@@ -5,7 +5,6 @@ import {useFrame,useThree} from '@react-three/fiber';
 import * as THREE from 'three';
 import type {RenderFeed,Season} from './types';
 import {liveAlpha,robotWorld} from './world';
-import {terrainHeight} from './terrain';
 import {fieldOcclusion,type FieldRelief} from './fieldOcclusion';
 import type {FieldSurface} from './fieldSurfaces';
 import {stripBatch} from './lightStrips';
@@ -53,6 +52,7 @@ function hallReflections(gl:THREE.WebGLRenderer){
 }
 
 function livePlate(plate:THREE.Mesh){
+  plate.userData.syncMatrixLamp?.();
   const m=plate.material;
   if(!(m instanceof THREE.MeshStandardMaterial)||!m.visible||!m.emissiveIntensity)return;
   for(let node:THREE.Object3D|null=plate;node;node=node.parent)if(!node.visible)return;
@@ -68,8 +68,12 @@ function fieldLights(){
   const direct=chunk.indexOf('RE_Direct(',start);
   const end=chunk.indexOf(';',direct);
   if(start<0||direct<start||end<direct||end>chunk.indexOf('#pragma unroll_loop_end',start))return chunk;
-  return chunk.slice(0,start)+'if ( pointLight.color != vec3( 0.0 ) ) {\n'+
-    chunk.slice(start,direct)+'if ( directLight.visible ) '+chunk.slice(direct,end+1)+'\n}\n'+chunk.slice(end+1);
+  // Outside a finite lamp's cutoff the attenuation is exactly zero.
+  // Reject it before Three normalises a direction or evaluates the BRDF.
+  return chunk.slice(0,start)+`if ( pointLight.color != vec3( 0.0 ) ) {
+    vec3 deltaToLight=pointLight.position-geometryPosition;
+    if(pointLight.distance==0. || dot(deltaToLight,deltaToLight)<pointLight.distance*pointLight.distance){
+  `+chunk.slice(start,direct)+'if ( directLight.visible ) '+chunk.slice(direct,end+1)+'\n}}\n'+chunk.slice(end+1);
 }
 export const activeLights=fieldLights();
 
@@ -91,15 +95,21 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
   const offsets=Array.from({length:span},()=>new THREE.Vector2());
   const readers=Array.from({length:span},()=>new THREE.Vector4());
   const power=new Float32Array(span);
-  // One bit per square metre. The shader tests a 1.1 m radius, so include
+  // Separate the actual LED spectra from tyre contact. A chassis can
+  // straddle two treads or be in flight while the diffusers remain lit.
+  const lightState=Array.from({length:span},()=>new THREE.Vector4());
+  const healthSource=Array.from({length:span},()=>new THREE.Vector4());
+  const healthTint=new THREE.Color();
+  const plateRGB=Array.from({length:span},()=>new THREE.Vector4());
+  // One bit per square metre. The shader tests a 1.5 m radius, so include
   // every tile touched by its bounding square, with a margin for float rounding.
   // Clamp both sides to the same edge cells for surfaces outside the grid.
   const rows=new Int32Array(16);
   // A bit per active chassis on each axis. Their intersection is the exact
-  // set of squares of half-width 1.11 m covering a tile. Reserve the sign bit and keep
+  // set of squares of half-width 1.51 m covering a tile. Reserve the sign bit and keep
   // the occupancy-only path for single robots, large rosters and handsets.
   const axes=!touch&&!simple&&span>1&&span<=31?new Int32Array(32+16):null;
-  // Each field material reads the same nine vec4s per grounded chassis.
+  // Each active chassis has nine geometry vectors plus its current lamp colours.
   // Pack once per scene, instead of flattening five arrays per draw.
   const packed=axes?new Float32Array(36*span):null;
   const ranges=packed?Array.from({length:span+1},(_,n)=>packed.subarray(0,Math.max(1,n)*36)):null;
@@ -112,14 +122,30 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
     if(ranges)groundData.value=ranges[0];
     const f=feed.frame;
     if(!f)return;
-    const alpha=liveAlpha(feed),a=f.court;
+    const alpha=liveAlpha(feed);
     for(const r of f.robots){
-      if(r.role==='aerial'||r.grounded===false||active.value===span)continue;
+      if(r.role==='aerial'||active.value===span)continue;
+      const rig=strips.get(r.id),mounts=plates.get(r.id),off=rig?.mask.value??0;
+      const bar=rig?.health,level=bar?.level?.value??0;
+      const lens=windows.get(r.id)?.reader;
+      const readerLight=lens&&livePlate(lens)?readerPower(r,f.time):0;
+      const grounded=r.grounded!==false;
+      if(!grounded&&(!r.alive||(!readerLight&&!mounts?.length&&!level)))continue;
       robotWorld(feed,r,alpha,point);
-      const h=terrainHeight(a,point.x+a.width/2,point.z+a.height/2);
-      if(Math.abs(h-point.y)>.16)continue;
-      const left=column(point.x-1.11),right=column(point.x+1.11);
-      const first=row(point.z-1.11),last=row(point.z+1.11);
+      const h=point.y;
+      const health=healthSource[active.value].set(0,0,0,0);
+      if(bar&&level>0&&r.alive){
+        const m=livePlate(bar.mesh);
+        if(m){
+          centre.lerpVectors(bar.from,bar.to,.5*level).applyMatrix4(bar.mesh.matrixWorld);
+          healthTint.copy(m.emissive).multiplyScalar(level*Math.min(1,m.emissiveIntensity*.5));
+          health.set(centre.x-point.x,centre.y-h,centre.z-point.z,healthTint.getHex(THREE.LinearSRGBColorSpace));
+        }
+      }
+      const state=lightState[active.value].set(0,0,0,grounded?1:0);
+      const rgb=plateRGB[active.value].set(0,0,0,0);
+      const left=column(point.x-1.51),right=column(point.x+1.51);
+      const first=row(point.z-1.51),last=row(point.z+1.51);
       if(axes){
         const bit=1<<active.value;
         for(let x=left;x<=right;x++)axes[x]|=bit;
@@ -128,19 +154,33 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
         const mask=(-1<<left)&(-1>>>(31-right));
         for(let z=first;z<=last;z++)rows[z]|=mask;
       }
-      const lens=windows.get(r.id)?.reader;
-      const readerLight=lens&&livePlate(lens)?readerPower(r,f.time):0;
-      const mounts=plates.get(r.id),off=strips.get(r.id)?.mask.value??0;
+      if(lens&&readerLight){
+        const c=(lens.material as THREE.MeshStandardMaterial).emissive;
+        state.set(c.r,c.g,c.b,state.w);
+      }
       if(simple){
-        // One footprint per grounded chassis. Keep the actual FI02 pulse
+        // One footprint per active chassis. Keep the actual FI02 pulse
         // and lit plate states, without uploading a matrix for each lamp.
         const i=active.value++;
+        state.x*=.62*readerLight;state.y*=.62*readerLight;state.z*=.62*readerLight;
         let lit=0;
         if(r.alive&&mounts?.length){
-          for(let k=0;k<mounts.length;k++)if(!(off&(1<<k))&&mounts[k]&&livePlate(mounts[k]))lit++;
+          for(let k=0;k<mounts.length;k++){
+            if((off&(1<<k))||!mounts[k])continue;
+            const m=livePlate(mounts[k]);
+            if(!m)continue;
+            const c=m.emissive,w=.38/mounts.length;
+            state.x+=c.r*w;state.y+=c.g*w;state.z+=c.b*w;
+            lit++;
+          }
           lit/=mounts.length;
         }
         power[i]=.62*readerLight+.38*lit;
+        if(health.w){
+          state.x+=.12*healthTint.r;state.y+=.12*healthTint.g;state.z+=.12*healthTint.b;
+          power[i]+=.12;
+        }
+        if(power[i]>0){state.x/=power[i];state.y/=power[i];state.z/=power[i];}
         centres[i].set(point.x,h,point.z,r.radius*(r.team==='red'?1:-1));
         continue;
       }
@@ -172,7 +212,11 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
         if(!r.alive||!plate||(off&(1<<k)))continue;
         const m=livePlate(plate);
         if(!m)continue;
-        centre.setFromMatrixPosition(plate.matrixWorld);
+        // Each linear RGB8 triplet is exactly representable in a highp float.
+        rgb.setComponent(k,m.emissive.getHex(THREE.LinearSRGBColorSpace));
+        const pair=rig?.centres?.[k];
+        if(pair?.mesh===plate)centre.copy(pair.point).applyMatrix4(plate.matrixWorld);
+        else centre.setFromMatrixPosition(plate.matrixWorld);
         lamp.set(centre.x-point.x,centre.y-h,centre.z-point.z,Math.min(1.35,m.emissiveIntensity*.56));
       }
       // Signed radius encodes the team. Zero keeps contact for unpowered robots.
@@ -190,14 +234,14 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
       groundData.value=ranges[active.value];
     }
   }
-  function bind(m:THREE.MeshStandardMaterial,finish:{relief:FieldRelief;grain:THREE.Texture;normal?:THREE.Texture;stepFloor?:boolean;league?:boolean},kind:FieldSurface){
+  function bind(m:THREE.MeshStandardMaterial,finish:{relief:FieldRelief;grain:THREE.Texture;normal?:THREE.Texture;stepFloor?:boolean;league?:boolean},kind:FieldSurface,net=false){
     const measured=kind==='rubber'&&finish.stepFloor;
     const leagueBake=!!m.aoMap&&!!finish.league;
     const reflections=!!finish.league&&!simple;
     const reliefDetail=!simple&&finish.normal&&kind!=='solid';
     grain.value=finish.grain;
     const finals=!!axes&&!finish.league;
-    m.customProgramCacheKey=()=>'field-light-'+span+'-'+kind+(leagueBake?'-league-ao':'')+(reflections?'-league-light':'')+(simple?'-contact':'')+(measured?'-step-print':'')+(reliefDetail?'-normal':'')+(finals?'-active-lights':'');
+    m.customProgramCacheKey=()=>'field-light-'+span+'-'+kind+(leagueBake?'-league-ao':'')+(reflections?'-league-light':'')+(simple?'-contact':'')+(measured?'-step-print':'')+(reliefDetail?'-normal':'')+(finals?'-active-lights':'')+(net?'-net':'');
     m.onBeforeCompile=shader=>{
       Object.assign(shader.uniforms,cues);
       shader.uniforms.uGrain={value:finish.grain};
@@ -221,7 +265,13 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
       const varying='varying vec3 vFieldPoint;\n';
       shader.vertexShader=varying+shader.vertexShader.replace('#include <project_vertex>',
         '#include <project_vertex>\nvFieldPoint=(modelMatrix*vec4(transformed,1.0)).xyz;');
-      const common=varying+(axes?
+      shader.uniforms.uLightState={value:lightState};
+      if(!simple){
+        shader.uniforms.uPlateRGB={value:plateRGB};
+        shader.uniforms.uHealthSource={value:healthSource};
+      }
+      const common=varying+'uniform highp vec4 uLightState['+span+'];\n'+
+        (simple?'':'uniform highp vec4 uPlateRGB['+span+'],uHealthSource['+span+'];\n')+(axes?
         'uniform highp ivec4 uGroundAxes[12];\nuniform vec4 uGroundData['+(span*9)+'];\n':
         'uniform int uGroundTiles[16];\nuniform int uGroundCount;\nuniform vec4 uGroundCentre['+span+'];\n');
       if(simple){
@@ -251,7 +301,7 @@ export function fieldLighting(capacity:number,simple=options.effects==='low'){
           .replace('#include <normal_fragment_maps>','#include <normal_fragment_maps>\n'+surfaceDetail(kind));
       }
       shader.fragmentShader=shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',
-        '#include <shadowmap_pars_fragment>\n'+penumbra);
+        '#include <shadowmap_pars_fragment>\n'+penumbra(net));
       if(axes)shader.fragmentShader=shader.fragmentShader.replace('#include <lights_physical_pars_fragment>',fieldDirect);
       // The upper decks screen reflected light from the stands. Leave the
       // shadow-mapped key, paint and the local lamps at their own intensities.
@@ -297,11 +347,39 @@ const fieldDirect=/* glsl */`
 // Compare each texel against the receiver plane at its centre. Reusing the
 // centre depth across a steep wall makes the wall stripe its own shadow.
 const keyNear=12,keyFar=39;
-const penumbra=/* glsl */`
+// Intersect the key ray with the two up-light net planes. Their 300 mm
+// pitch, 12 mm wire and 15 mm depth come from PerimeterAndApron. Integrate
+// subpixel strands and widen the penumbra with distance from the wire.
+const netShadow=/* glsl */`
+  float wireTransmission(vec2 at,vec2 pixel,vec2 slope,float rise){
+    vec2 halfWire=.006+.0075*slope;
+    vec2 filterWidth=max(.5*pixel,(.002+.007*rise)*sqrt(1.+slope*slope));
+    vec2 extent=max(halfWire,filterWidth);
+    vec2 edge=min(halfWire,filterWidth);
+    vec2 d=abs(mod(at+.15,.3)-.15);
+    vec2 opaque=(halfWire/extent)*(1.-smoothstep(extent-edge,extent+edge,d));
+    opaque=mix(opaque,halfWire/.15,smoothstep(vec2(.10),vec2(.26),pixel));
+    return (1.-opaque.x)*(1.-opaque.y);
+  }
+  float netTransmission(vec3 q){
+    vec2 sideSlope=vec2(4.5,23.)/12.,endSlope=vec2(12.,23.)/4.5;
+    vec2 side=q.xy+sideSlope*(q.z+7.56);
+    vec2 end=q.zy+vec2(-1.,1.)*endSlope*(14.06-q.x);
+    vec2 sidePixel=fwidth(side),endPixel=fwidth(end);
+    if(q.z>=-7.56&&abs(side.x)<=14.&&side.y>=0.&&side.y<=2.4)
+      return wireTransmission(side+vec2(14.,0.),sidePixel,sideSlope,side.y-q.y);
+    if(q.x<=14.06&&abs(end.x)>=1.305&&abs(end.x)<=7.5&&end.y>=0.&&end.y<=2.4)
+      return wireTransmission(end,endPixel,endSlope,end.y-q.y);
+    return 1.;
+  }
+`;
+const penumbra=(net:boolean)=>/* glsl */`
 #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0 && (defined(SHADOWMAP_TYPE_PCF_SOFT) || defined(SHADOWMAP_TYPE_PCF))
+  ${net?netShadow:''}
   float courtShadow(sampler2D depths,vec2 size,float intensity,float bias,float radius,vec4 coord){
     vec3 p=coord.xyz/coord.w;
     vec3 plane=cross(dFdx(p),dFdy(p));
+    ${net?'float transmission=netTransmission(vFieldPoint);':''}
     if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.;
     // Back-facing receivers get no direct key light. Their projection
     // reverses at grazing incidence, where the slope would be singular.
@@ -325,7 +403,7 @@ const penumbra=/* glsl */`
       occlusion+=weight*smoothstep(-.003,.003,gap);
       total+=weight;
     }
-    return 1.-intensity*occlusion/total;
+    return 1.-intensity*(1.-${net?'transmission*':''}(1.-occlusion/total));
   }
   #define getShadow courtShadow
 #endif
@@ -369,12 +447,13 @@ const contact=/* glsl */`
       vec4 source=uGroundCentre[i];
       vec3 d=vFieldPoint-source.xyz;
       float rr=dot(d.xz,d.xz);
-      if(rr>1.21 || abs(d.y)>.16)continue;
-      float level=1.-smoothstep(.035,.16,abs(d.y));
+      if(rr>2.25 || abs(d.y)>.95)continue;
+      float level=uLightState[i].w*(1.-smoothstep(.035,.16,abs(d.y)));
       float r2=rr/max(.025,source.w*source.w);
       shadow=max(shadow,(1.-smoothstep(.16,1.55,r2))*level);
-      float pool=level*(1.-smoothstep(.4,2.4,r2))*smoothstep(.05,.75,r2);
-      spill+=uGroundPower[i]*pool*(source.w>0.?vec3(.13,.001,.0004):vec3(.001,.007,.17));
+      float pool=(1.-smoothstep(.4,4.8,r2))*smoothstep(.05,.75,r2)*exp2(-9.*d.y*d.y)
+        *(1.-smoothstep(1.44,2.25,rr));
+      spill+=uGroundPower[i]*pool*uLightState[i].rgb*.16;
     }
     outgoingLight=outgoingLight*(1.-.84*shadow)+spill;
   }
@@ -576,11 +655,11 @@ const bounce=(axes:boolean,baked:boolean,reflections:boolean)=>/* glsl */`
     vec4 lamp=${axes?'uGroundData[9*i]':'uGroundCentre[i]'};
     vec3 d=vFieldPoint-lamp.xyz;
     float rr=dot(d.xz,d.xz);
-    if(rr>1.21 || abs(d.y)>.8)continue;
+    if(rr>2.25 || abs(d.y)>1.5)continue;
     float radius=lamp.w==0.0?.32:abs(lamp.w);
     float r2=rr/(radius*radius);
-    contact=max(contact,(1.0-smoothstep(.16,1.4,r2))*(1.0-smoothstep(.04,.17,abs(d.y))));
-    if(r2<1.9 && abs(d.y)<.12){
+    contact=max(contact,uLightState[i].w*(1.0-smoothstep(.16,1.4,r2))*(1.0-smoothstep(.04,.17,abs(d.y))));
+    if(uLightState[i].w>0. && r2<1.9 && abs(d.y)<.12){
       for(int j=0;j<2;j++){
         vec4 offset=d.xzxz-${axes?'uGroundData[9*i+3+j]':'uWheelPair[2*i+j]'};
         float gap=min(dot(offset.xy,offset.xy),dot(offset.zw,offset.zw));
@@ -592,7 +671,7 @@ const bounce=(axes:boolean,baked:boolean,reflections:boolean)=>/* glsl */`
     vec4 fi=${axes?'uGroundData[9*i+1]':'uReader[i]'};
     // Fold the receiver into FI02's local quadrant. Two finite line
     // segments are the nearest pair of the four recessed side diffusers.
-    if(fi.w>0.0 && rr<.36 && fi.z>.0 && fi.z<.18){
+    if(fi.w>0.0 && rr<1.44){
       vec2 readerOffset=${axes?'uGroundData[9*i+2].xy':'uReaderOffset[i]'};
       vec2 local=d.xz-readerOffset;
       vec2 q=abs(vec2(dot(local,fi.xy),dot(local,vec2(-fi.y,fi.x))));
@@ -602,28 +681,49 @@ const bounce=(axes:boolean,baked:boolean,reflections:boolean)=>/* glsl */`
       vec2 beam=.16+.84*smoothstep(vec2(-.055),vec2(.04),gap);
       vec3 ray=vec3(-local.x,fi.z-d.y,-local.y);
       float incidence=max(0.,dot(surfaceNormal,ray)/max(length(ray),.0001));
-      float height=fi.z-.062;
-      float falloff=exp2(-82.*height*height)*smoothstep(.0,.034,ray.y);
-      float power=dot(beam,exp2(-dist2*39.))*fi.w*falloff*(.32+incidence);
+      float height=ray.y-.062;
+      float falloff=exp2(-19.*height*height)*smoothstep(.0,.034,ray.y);
+      float power=dot(beam,exp2(-dist2*25.))*fi.w*falloff*(.32+incidence);
       if(power>.002)energy=power*2.25*lightPath(lamp.xyz+vec3(readerOffset.x,fi.z,readerOffset.y),vFieldPoint);
     }
-    float plateEnergy=0.;
+    vec3 plateEnergy=vec3(0.);
     {
-      for(int k=0;k<4;k++){
-        vec4 source=${axes?'uGroundData[9*i+5+k]':'uPlate[4*i+k]'};
+      vec3 reflected=reflect(normalize(vFieldPoint-cameraPosition),surfaceNormal);
+      for(int k=0;k<5;k++){
+        vec4 source;
+        highp int rgb;
+        if(k==4){
+          source=uHealthSource[i];
+          rgb=int(source.w);
+          source.w=rgb==0?0.:.54;
+        }else{
+          source=${axes?'uGroundData[9*i+5+k]':'uPlate[4*i+k]'};
+          rgb=int(uPlateRGB[i][k]);
+        }
         if(source.w==0.)continue;
         vec3 ray=source.xyz-d;
         float incidence=max(0.0,dot(surfaceNormal,ray));
         float dist2=dot(ray,ray);
+        if(incidence<=0. || dist2>2.25)continue;
         // Diffuse light also reaches the rubber between the wheels.
         float beam=.72+.28*smoothstep(-.07,.033,-dot(ray.xz,source.xz));
-        float contribution=source.w*beam*incidence*exp2(-12.0*dist2)/(.04+dist2);
-        if(contribution>.002)contribution*=lightPath(lamp.xyz+source.xyz,vFieldPoint);
-        plateEnergy+=contribution;
+        float contribution=source.w*beam*incidence*exp2(-5.2*dist2)/(.04+dist2);
+        if(contribution<.0001)continue;
+        contribution*=lightPath(lamp.xyz+source.xyz,vFieldPoint);
+        // Broad brushed reflection along the view ray, bounded at the lens.
+        float spec=max(0.,dot(reflected,ray))*inversesqrt(max(.0001,dist2));
+        float spec2=spec*spec;
+        float spec4=spec2*spec2;
+        // The photographed blue reflection has a longer, coloured shoulder
+        // outside the tyre shadow. Keep that energy directional.
+        contribution*=1.+spec4*(1.45+1.95*spec4);
+        vec3 tint=vec3((rgb>>16)&255,(rgb>>8)&255,rgb&255)/255.;
+        plateEnergy+=contribution*tint;
       }
-      energy+=.34*plateEnergy*(1.0-smoothstep(.09,.32,abs(d.y)*abs(surfaceNormal.y)));
     }
-    spill+=energy*(lamp.w>0.0?vec3(.48,.004,.001):vec3(.005,.024,.66));
+    // Sum the incident radiance in linear space before contact and tone mapping.
+    float reach=1.-smoothstep(1.44,2.25,rr);
+    spill+=reach*(energy*uLightState[i].rgb+.32*plateEnergy)*vec3(.51,.44,.68);
   }
   outgoingLight*=(1.0-.78*contact)*(1.0-.94*tread);
   // Wheels and the chassis interrupt the spill directly under the machine.
@@ -706,10 +806,10 @@ export function CourtLighting({league=false,season,feed,cues,segment,finishStart
   // The slight diagonal needs extra vertical coverage at the far corners.
   // Keep the same shadow texture on camera changes.
   // Cover the 12.6 x 8.6 m field projected along the key, including
-  // raised robots. The texture budget and shadow update cadence stay fixed.
+  // raised robots. Keep the mobile texture budget and update cadence.
   const halfWidth=league?8:16,halfHeight=league?6.5:11;
   const high=season==='2027'&&options.quality==='high';
-  const width=options.quality==='performance'?1024:touch?(high?2048:1536):(high?3072:2048);
+  const width=options.quality==='performance'?1024:touch?(high?2048:1536):league?(high?3072:2048):(high?4096:2560);
   return <>
     <hemisphereLight ref={ambient} args={['#e8edff','#af9e97',simple?1.35:.35]}/>
     <directionalLight ref={key} key={width+'-'+league} color="#e8edff" position={[4.5,23,-12]} intensity={3.55}

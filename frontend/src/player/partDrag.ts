@@ -23,7 +23,7 @@ export function partHandles(root:Object3D,clips:Clip[]){
   bind(['Turret','OmniYawInput','OmniYawOutput','YawMotorPulley'],'云台偏航');
   bind(['GunPitch','TaurusPitchRod','TaurusPitchCrank','TdtPitchLink','TdtPitchDrive'],'云台偏航','云台俯仰');
   if(root.getObjectByName('Gooseneck'))bind(['PitchCrank','PitchCoupler','PitchOutput','Pitch4310','PitchMG4010E'],'云台偏航','云台俯仰');
-  bind(['SmallYaw','TrimYaw'],'小轴微调');
+  bind(['SmallYaw','TrimYaw','PitchMount'],'小轴微调');
   bind(['Roll','TdtRollInput','TdtRollBelt'],'云台横滚');
   bind(['OmniFeedRotor','OmniFeedStand','OmniFeedHousing','OmniInspectionRounds'],'弹链传动','弹链传动');
   bind(['LeftRoller','RightRoller','DriveLeft','DriveRight','OriginLeftRoller','OriginRightRoller',

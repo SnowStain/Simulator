@@ -31,9 +31,8 @@ export const KEEP_SLACK=.07,KEEP_SWITCH=.85;
 // About 4°, which is a couple of plate widths at 10 m — exactly the case where a plate is peeking out
 // of cover beside a clean one.
 export const LOCK_EXPOSURE_BAND=.07;
-// Ground combat robots (heavy, the two infantry and the sentry) order plates that sit at the same
-// angle from the crosshair, then structures. The crosshair itself always comes first.
-export const GROUND_PRIORITY_SLOTS=new Set([1,3,4,7]);
+const robotPriority=(slot:number)=>slot===1?0:slot===3||slot===4?1:slot===7?2:3;
+const FACE_MARGIN=5*Math.PI/180;
 
 export const shortest=(from:number,to:number)=>{const d=(to-from)%(Math.PI*2);return (d>Math.PI?d-Math.PI*2:d<-Math.PI?d+Math.PI*2:d);};
 
@@ -123,7 +122,7 @@ export function sightBlocked(court:Court,from:Point,to:Point,terrainClearance=.1
 // crosshair — and the assist could lock onto the sliver peeking out of cover while the fully exposed
 // one beside it stayed unhittable. The face is sampled on a grid instead, so "least occluded" is a
 // measurement rather than a guess.
-export function plateExposure(court:Court,eye:[number,number,number],center:[number,number,number],normal:number[],width=.27,height=.25,inside?:(point:Point)=>boolean){
+export function plateExposure(court:Court,eye:[number,number,number],center:[number,number,number],normal:number[],width=.27,height=.25,inside?:(point:Point,u:number,v:number)=>boolean){
   const region=sightCorridor(court,eye,center,Math.hypot(width,height)/2);
   const len=Math.hypot(...normal)||1,h=Math.hypot(normal[0],normal[1]);
   const rx=h?normal[1]/h:1,ry=h?-normal[0]/h:0;
@@ -136,7 +135,7 @@ export function plateExposure(court:Court,eye:[number,number,number],center:[num
       const a=n===4?.5:((i*3+j)%n+.5)/n,b=n===4?.5:((j*7+i)%n+.5)/n;
       const u=((i+a)/n-.5)*width,v=((j+b)/n-.5)*height;
       const p:Point=[center[0]+rx*u+ux*v,center[1]+ry*u+uy*v,center[2]+uz*v];
-      if(!sightBlocked(court,eye,p,0,region)&&(!inside||inside(p)))count++;
+      if(!sightBlocked(court,eye,p,0,region)&&(!inside||inside(p,u,v)))count++;
     }
     return count/(n*n);
   };
@@ -153,7 +152,7 @@ export const rotateVector=(q:number[],v:[number,number,number]):[number,number,n
 
 // Face order, mounting offsets and moving centres match physics::armor_axes.
 type Face={point:Point;normal:Point;score:number;face:number};
-function robotFaces(robot:Robot,eye:Point){
+export function robotFaces(robot:Robot,eye:Point){
   const size=robot.chassis_size_m,q=robot.quaternion;
   const faces:Face[]=[];
   if(!size||!q||q.length!==4||robot.role==='aerial')return faces;
@@ -227,38 +226,49 @@ export function plateSight(court:Court,vision:VisionPose){
     hits.push({id,angle,distance,priority,exposure:0,side,plate:{point,normal,face,width,height}});
     return true;
   };
-  function resolve(keep?:string|null){
+  function resolve(keep?:string|null,heldFace?:number){
     const eligible:PlateCandidate[]=[];
-    let best=Infinity;
-    const nearest=new Map<string,number>();
-    for(const h of hits)nearest.set(h.id,Math.min(nearest.get(h.id)??Infinity,h.angle));
-    // Preserve the face-on order within each target, including fallback faces.
-    for(const c of hits.sort((a,b)=>nearest.get(a.id)!-nearest.get(b.id)!)){
-      if(c.angle>best+LOCK_EXPOSURE_BAND&&c.id!==keep)continue;
-      if(eligible.some(e=>e.id===c.id))continue;
-      const {point,normal,width,height}=c.plate!;
-      if(sightBlocked(court,muzzle,point,0,sightCorridor(court,muzzle,point,0)))continue;
-      // The rendered number can be offset from the physics face. Its
-      // first sample plus one full diagonal covers the translated grid.
-      // Keep this corridor local to one face and one observation.
-      let rendered:ReturnType<typeof sightCorridor>|undefined;
-      const drawn=(p:Point)=>{
-        if(project(p)===null)return false;
-        rendered??=sightCorridor(court,eye,p,Math.hypot(width,height));
-        return !sightBlocked(court,eye,p,0,rendered);
-      };
-      c.exposure=plateExposure(court,eye,point,normal,width,height,
-        p=>project(p)!==null&&!vision.blocked?.(p,c.id,drawn,point));
-      if(c.exposure<.5)continue;
-      eligible.push(c);
-      best=Math.min(best,c.angle);
+    const incidence=(h:PlateCandidate)=>{
+      const {point,normal}=h.plate!;
+      const d=eye.map((x,i)=>x-point[i]);
+      return Math.acos(Math.min(1,Math.max(-1,dot(normal,d)/Math.hypot(...d))))-
+        (h.id===keep&&h.plate!.face===heldFace?FACE_MARGIN:0);
+    };
+    const groups=new Map<string,PlateCandidate[]>();
+    for(const h of hits){
+      if(!groups.has(h.id))groups.set(h.id,[]);
+      groups.get(h.id)!.push(h);
+    }
+    const nearest=(group:PlateCandidate[])=>Math.min(...group.map(c=>c.angle));
+    let closest=Infinity;
+    for(const group of [...groups.values()].sort((a,b)=>nearest(a)-nearest(b))){
+      if(nearest(group)>closest+LOCK_EXPOSURE_BAND)break;
+      for(const c of group.sort((a,b)=>incidence(a)-incidence(b))){
+        const {point,normal,width,height}=c.plate!;
+        if(sightBlocked(court,muzzle,point,0,sightCorridor(court,muzzle,point,0)))continue;
+        // The rendered number can be offset from the physics face. Its
+        // first sample plus one full diagonal covers the translated grid.
+        // Keep this corridor local to one face and one observation.
+        let rendered:ReturnType<typeof sightCorridor>|undefined;
+        const drawn=(p:Point)=>{
+          if(project(p)===null)return false;
+          rendered??=sightCorridor(court,eye,p,Math.hypot(width,height));
+          return !sightBlocked(court,eye,p,0,rendered);
+        };
+        c.exposure=plateExposure(court,eye,point,normal,width,height,
+          (p,u,v)=>project(p)!==null&&!vision.blocked?.(p,c.id,drawn,point,c.plate!.face,u,v));
+        if(c.exposure<.5)continue;
+        closest=Math.min(closest,c.angle);
+        eligible.push(c);
+        break;
+      }
     }
     return pickPlate(eligible,keep);
   }
   return {consider,resolve};
 }
 
-export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionPose,frame:Frame,keep?:string|null){
+export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionPose,frame:Frame,keep?:string|null,heldFace?:number){
   if(!robot.alive||robot.red_card)return null;
   const {eye}=vision;
   const {consider,resolve}=plateSight(court,vision);
@@ -266,10 +276,10 @@ export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionP
     if(other.team===robot.team||!other.alive||other.red_card||other.role==='aerial'||vision.hasRig?.(other.id)===false)continue;
     for(const p of robotFaces(other,eye)){
       if(p.score<=0)break;
-      consider(other.id,p.point,p.normal,p.face,GROUND_PRIORITY_SLOTS.has(other.slot)?0:1,.135,.125);
+      consider(other.id,p.point,p.normal,p.face,robotPriority(other.slot),.135,.125);
     }
   }
-  const structure=(id:string,b:Structure|undefined,side:TeamId)=>{
+  const structure=(id:string,b:Structure|undefined,side:TeamId,priority:number)=>{
     if(!b||b.hp<=0||side===robot.team)return;
     const plates=(b.armor_plates??[]).filter(p=>!p.heavy_only||robot.role==='heavy');
     const weak=b.armor_open&&plates.some(p=>p.weakspot);
@@ -277,32 +287,27 @@ export function lockTarget(robot:Robot,robots:Robot[],court:Court,vision:VisionP
     for(const p of plates.sort((a,b)=>facing(b)-facing(a))){
       if(facing(p)<=0)break;
       if(weak&&!p.weakspot)continue;
-      consider(id,p.center as Point,p.normal,p.face,2,p.width,p.height,side);
+      consider(id,p.center as Point,p.normal,p.face,priority,p.width,p.height,side);
     }
   };
   const enemy=robot.team==='red'?'blue':'red';
-  structure(enemy+'_base',frame.bases?.[enemy],enemy);
+  structure(enemy+'_base',frame.bases?.[enemy],enemy,4);
   for(const team of ['red','blue'] as const){
     const post=frame.outposts?.[team];
-    structure(team+'_outpost',post,post?.owner??team);
+    structure(team+'_outpost',post,post?.owner??team,5);
   }
-  return resolve(keep);
+  return resolve(keep,heldFace);
 }
 
-// Which candidate takes the lock. Angle still decides first, but only within `band`: when two plates
-// sit at almost the same angular distance from the reticle — which is what "several targets near the
-// crosshair" means in practice — the most exposed face wins. Beyond the band a plate dead under the
-// reticle can never lose to one further out, however clean its line. `keep` is the plate held on the
-// previous tick; it stays held while it is still a candidate and is not clearly worse, which is what
-// stops the lock flickering between two neighbours.
+// Restrict priority and retention to the operator’s current line of aim.
 export function pickPlate<T extends PlateCandidate>(candidates:T[],keep?:string|null,band=LOCK_EXPOSURE_BAND):T|null{
   if(!candidates.length)return null;
   const bestAngle=Math.min(...candidates.map(c=>c.angle));
   const near=candidates.filter(c=>c.angle<=bestAngle+band);
-  near.sort((a,b)=>b.exposure-a.exposure||a.angle-b.angle||a.priority-b.priority||a.distance-b.distance);
+  near.sort((a,b)=>a.priority-b.priority||b.exposure-a.exposure||a.angle-b.angle||a.distance-b.distance);
   const best=near[0];
   if(!keep)return best;
-  const held=candidates.find(c=>c.id===keep);
+  const held=near.find(c=>c.id===keep&&c.priority===best.priority);
   if(!held)return best;
   if(best.id===held.id)return held;
   // A newly exposed plate still takes over, which is why the exposure gap is checked before the

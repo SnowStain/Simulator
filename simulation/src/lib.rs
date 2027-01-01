@@ -1448,11 +1448,7 @@ impl Engine {
                     private_mounts: None,
                     armor_hit_centers_m: if physics::folding_infantry::sampled(deployment.model) {
                         Some(physics::folding_infantry::plates(deployment.model,0.))
-                    } else if deployment.model == 2773 && league {
-                        // A234.glb: +field Y is +Three Z (ArmorMount_3).
-                        Some([[0.264426,0.,0.102158],[-0.000033,0.270818,0.102158],
-                              [-0.264426,0.,0.102158],[-0.000101,-0.248671,0.102158]])
-                    } else if deployment.model == 2773 {
+                    } else if deployment.model == 2773 && !league {
                         Some([[0.264426,0.,0.102158],[-0.000101,0.248671,0.102158],
                               [-0.264426,0.,0.102158],[-0.000033,-0.270818,0.102158]])
                     } else if deployment.model == 2774 {

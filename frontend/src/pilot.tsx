@@ -205,8 +205,8 @@ function assemblyDrive(action:PilotAction,keys:Set<string>,heading:number,parked
 const pilotLens=(robot:Robot)=>groundSight.id===robot.id?groundSight:undefined;
 const armDriveYaw=(robot:Robot)=>robot.role==='heavy'&&(robot.launcher==='locked'||robot.launcher==='unlocked')
   ?pilotLens(robot)?.yaw??robot.aim:undefined;
-const lockTarget=(robot:Robot,frame:Frame,keep?:string|null)=>
-  visionSight.id===robot.id?lockTargetAt(robot,frame.robots,frame.court,visionSight,frame,keep):null;
+const lockTarget=(robot:Robot,frame:Frame,keep?:{id:string;face:number}|null)=>
+  visionSight.id===robot.id?lockTargetAt(robot,frame.robots,frame.court,visionSight,frame,keep?.id,keep?.face):null;
 
 // Lock readout: a structure has no slot number, and its colour follows the actual owner (an
 // outpost rebuilt by the other team is labelled with the team that holds it).
@@ -316,14 +316,39 @@ function supercapNominalFor(frame:Frame,robot:Robot|null){
 }
 
 // Keep this layer below the broadcast and seat HUDs, outside their stacking contexts.
-export function VideoInterruption({title,seconds}:{title:string;seconds?:number}){
+export function VideoInterruption({title,seconds,dart=false}:{title:string;seconds?:number;dart?:boolean}){
   return <>
     <div className="pilot-video-veil" aria-hidden="true"/>
-    <div className="pilot-video-note" role="status">
+    <div className={dart?"pilot-video-note dart":"pilot-video-note"} role="status">
       <b>{title}</b>
       <small>{seconds===undefined?'图传中断 · 枪管冷却至零后恢复':(Math.ceil(seconds*10)/10).toFixed(1)+' s'}</small>
     </div>
   </>;
+}
+
+// A dart interrupts only the ground camera. Keep HUD and controls live.
+function DartInterruption({frame,robot}:{frame:Frame;robot:Robot}){
+  if(robot.role==='aerial')return null;
+  const left=(frame.darts?.[robot.team]?.blind_until??0)-frame.time;
+  return left>0?<VideoInterruption dart title="飞镖命中 · 图传中断" seconds={left}/>:null;
+}
+
+function AimModeIcon({rune,tracking}:{rune:boolean;tracking:string}){
+  const label=rune?tr('能量机关自瞄','能量機關自瞄','Rune aim','ルーン照準'):tr('装甲板自瞄','裝甲板自瞄','Armor aim','装甲照準');
+  return <div className={'pilot-aim-mode'+(rune?' rune':'')} role="status" aria-label={label}>
+    {tracking&&<em>{tracking}</em>}
+    {!touch&&<kbd>{keyLabel('KeyQ')}</kbd>}
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+      {rune?<g>
+        {[0,72,144,216,288].map(angle=><path key={angle} transform={'rotate('+angle+' 16 16)'} d="M16 12V8 M13 3H19L18 8H14Z" fill="currentColor"/>)}
+        <circle cx="16" cy="16" r="3"/>
+      </g>:<g>
+        <path d="M7 8H25L27 24H5Z" fill="currentColor" fillOpacity=".16"/>
+        <path d="M3 8L1 24M29 8L31 24" strokeWidth="2.5"/>
+        <path d="M12 16H20M16 12V20"/>
+      </g>}
+    </svg>
+  </div>;
 }
 
 function bindTdtMarker(node:HTMLDivElement|null){tdtSight.marker=node;}
@@ -342,7 +367,7 @@ function AimRing({league,robot,heatBlocked,lob,launcherUnlocked,time,reserve,chi
     :robot.ammo<=0&&!reserve?'弹量耗尽':'';
   const tone=robot.overheated||robot.heat_permanent_lock?'#ff7161':heatBlocked?'#ffbc52':'#f9e195';
   return <>
-    {!lob&&<GroundSight heat={heat} armed={!!kind&&(robot.role!=='heavy'||robot.launcher==='installed'||!!league&&robot.launcher==='fitted'&&launcherUnlocked)} guides={robot.role==='infantry'}/>}
+    {!lob&&<GroundSight heat={heat} armed={!!kind&&(robot.role!=='heavy'||robot.launcher==='installed'||!!league&&robot.launcher==='fitted'&&launcherUnlocked)}/>}
     {!lob&&robot.model_slot===2774&&<div ref={bindTdtMarker} aria-label="枪口轴线 10 米参考点"
       style={{position:'absolute',zIndex:9,visibility:'hidden',pointerEvents:'none',transform:'translate(-50%,-50%)',
         color:'#65fff5',fontSize:13,fontWeight:700,textShadow:'0 1px 2px #000'}}>
@@ -518,6 +543,7 @@ export function SpectatorCockpit({frame,robot,portrait,thresholds}:{frame:Frame;
       launcherUnlocked={launcherUnlocked} reserve={reserve} speed={frame.robot_models?.[robot.model_slot??robot.slot]?.muzzle_speed_mps}/>}
     {(robot.alive||clearing)&&<DriveStrip league={isLeague(frame)} robot={robot} capNominal={supercapNominalFor(frame,robot)} boost={false} disengage={disengage}/>}
     {mask==='yellow'&&<VideoInterruption title="黄牌 · 图传中断" seconds={(robot.fpv_blocked_until??0)-frame.time}/>}
+    {!mask&&<DartInterruption frame={frame} robot={robot}/>}
     {mask==='heat'&&<VideoInterruption title="热量超限"/>}
     {!robot.alive&&!mask&&<div className="watch-respawn" role="status">{clearing?'装配中战亡 · 脱离科技核心':'阵亡 · 复活倒计时 '+respawnClock(frame,robot).seconds+' s'}</div>}
     <Vitals league={isLeague(frame)} robot={robot} time={frame.time} thresholds={thresholds} portrait={portrait} reserve={reserve>0} clearing={clearing}
@@ -657,7 +683,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
   const buy=useRef<{remote:boolean;amount:number}|null>(null),buyPending=useRef(0),noticeTimer=useRef(0),openRef=useRef(false);
   const lastCoreStage=useRef('');
   // The plate the aim assist currently holds, so an established lock is not traded away every tick.
-  const lockId=useRef<string|null>(null);
+  const lockId=useRef<{id:string;face:number}|null>(null);
   const localTrack=useRef<LocalPlateTrack|null>(null);
   // How many warm-up passes the assist has had this match (see the send loop).
   const assistWarm=useRef(0);
@@ -1121,7 +1147,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
         try{lockTarget(pose,live,lockId.current);}catch{/* prewarm only */}
       }
       const next=assisted?{id:assisted.id,distance:assisted.distance,side:assisted.side}:null;
-      lockId.current=next?.id??null;
+      lockId.current=assisted?.plate?{id:assisted.id,face:assisted.plate.face}:null;
       // Only the HUD rounds range. Tracking and fire control still use
       // the current observation on every send tick.
       setLockInfo(prev=>prev?.id===next?.id&&prev?.side===next?.side&&
@@ -1158,11 +1184,12 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
           if(Number.isNaN(phase.at))phase.at=tick;
           const elapsed=(tick-phase.at)*SEND_MS;
           legHeight=legs.nominal;
-          if(!pose.grounded)phase.seen=true;
-          if(!phase.accepted&&!phase.seen&&elapsed<2*SEND_MS)leap=profile.strength;
+          // A drop can start before the key press. Only a receipt confirms delivery.
+          if(!phase.accepted&&elapsed<2*SEND_MS)leap=profile.strength;
+          if(phase.accepted&&!pose.grounded)phase.seen=true;
           if(phase.seen&&pose.grounded)phase.stage='land';
           else if(phase.mode==='quick'||elapsed>=SEND_MS)phase.stage='air';
-          if((elapsed>=profile.cycle&&pose.grounded)||elapsed>JUMP_TIMEOUT_MS){
+          if(elapsed>=profile.cycle){
             jump.current={stage:'idle',at:0,seen:false};
           }
         }else if(phase.stage==='crouch'){
@@ -1332,7 +1359,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(keepRaised)action.track_launcher=true;
       if(localPhysics){
         if(assisted?.plate&&!action.aim_point){
-          const shot=(localTrack.current??=new LocalPlateTrack()).sample(live,robot,assisted.id,assisted.plate.point);
+          const shot=(localTrack.current??=new LocalPlateTrack()).sample(live,robot,assisted.id,assisted.plate.point,visionSight.muzzle);
           action.aim=shot.aim;action.pitch=shot.pitch;
           if(!shot.ready)action.fire=false;
         }else{
@@ -2227,15 +2254,14 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
           spinning={spinning} climbing={climbing} boost={boostActive} jumping={jumping} landing={jump.current.stage==='land'}
           high={jump.current.mode==='high'} marks={!!jumpMarks?.current} units={unitsOnBoard(piloted)} canBuy={canBuy} assembly={!!assembling}/>}
         {!preparing&&!posturePanel&&<AimRing league={league} robot={piloted} reserve={reserve} time={frame.time} heatBlocked={heatBlocked} speed={muzzle} lob={lob} launcherUnlocked={teamLauncherUnlocked}>
-          {!mask&&!league&&runeOperator(piloted)&&!modal&&<div className={'pilot-aim-mode'+(runeMode?' rune':'')} role="status">
-            {!touch&&<kbd>{keyLabel('KeyQ')}</kbd>}{runeMode?tr('能量机关自瞄','能量機關自瞄','Rune aim','ルーン照準'):tr('装甲板自瞄','裝甲板自瞄','Armor aim','装甲照準')}
-            {runeMode&&<em>{!spinKeys.has('MouseRight')?(touch?'开启自瞄 · 点按开火':'右键追踪 · 左键单发'):touch&&!triggerHeld?'自瞄待命 · 点按开火':runeLock.current?'预测追踪中':'等待亮靶'}</em>}
-          </div>}
+          {!mask&&!league&&runeOperator(piloted)&&!modal&&<AimModeIcon rune={runeMode}
+            tracking={!runeMode||!spinKeys.has('MouseRight')?'':touch&&!triggerHeld?'自瞄待命':runeLock.current?'预测追踪中':'等待亮靶'}/>}
         </AimRing>}
         <DriveStrip league={isLeague(frame)} robot={piloted} capNominal={supercapNominal} boost={boostActive} headingRef={headingRef} disengage={disengage}/>
       </>}
       {mask==='heat'&&<VideoInterruption title="热量超限"/>}
       {mask==='yellow'&&<VideoInterruption title="黄牌 · 图传中断" seconds={(piloted.fpv_blocked_until??0)-frame.time}/>}
+      {!mask&&<DartInterruption frame={frame} robot={piloted}/>}
       <Vitals league={isLeague(frame)} robot={piloted} reserve={reserve>0} time={frame.time} clearing={clearing} thresholds={thresholds} portrait={portrait} launcherUnlocked={teamLauncherUnlocked} disengage={disengage} chips={robotBuffs(piloted,frame)}/>
       {!dead&&<ImpactFlash key={piloted.id} pulse={impactPulse}/>}
       <div className="pilot-status">

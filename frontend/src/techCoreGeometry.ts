@@ -183,6 +183,21 @@ function housing(head:THREE.Group,metal:THREE.Material,glass:THREE.Material) {
   return {strip,ends,windows};
 }
 
+// Shared by the solid windows and their optical diffusion. Millimetres,
+// in the moving pin frame. Keep the intentional gap at the upper right.
+export function pinWindows(box:(x:number,y:number,z:number,dx:number,dy:number,dz:number,roll:number)=>void){
+  for(let k=0;k<4;k++){
+    const a=k*pi/2;
+    box(119,17.6*Math.cos(a),17.6*Math.sin(a),66,1.1,8,a);
+  }
+  const mark=(u:number,v:number,width:number,height:number)=>box(69.4,v,-u,.8,height,width,0);
+  for(const [u,v] of [[-1,1],[-1,-1],[1,-1]]) {
+    mark(25*u,36*v,30,8);
+    mark(36*u,21*v,8,22);
+  }
+  mark(14,36,8,8); mark(33,36,14,8); mark(36,29,8,6); mark(36,14,8,8);
+}
+
 function assemblyPin(q:THREE.Group,p:THREE.Group,slide:THREE.Group,metal:THREE.Material,glass:THREE.Material) {
   const hub = new Part(), hinge = new Part(), mount = new Part(), led = new Part();
   hub.axial(edge,21,30,35);
@@ -230,16 +245,10 @@ function assemblyPin(q:THREE.Group,p:THREE.Group,slide:THREE.Group,metal:THREE.M
   mount.axial(silver,3,169.2,169.3);
   for (let k=0;k<4;k++) {
     const a=k*pi/2, y=Math.cos(a), z=Math.sin(a);
-    led.box(white,119,17.6*y,17.6*z,66,1.1,8,a);
     mount.axial(steel,1.5,169,169.3,13*z,13*y,8);
   }
   // 80 mm square MARK. The upper right is deliberately interrupted (fig. 5-8).
-  const mark=(u:number,v:number,width:number,height:number)=>led.box(white,69.4,v,-u,.8,height,width);
-  for(const [u,v] of [[-1,1],[-1,-1],[1,-1]]) {
-    mark(25*u,36*v,30,8);
-    mark(36*u,21*v,8,22);
-  }
-  mark(14,36,8,8); mark(33,36,14,8); mark(36,29,8,6); mark(36,14,8,8);
+  pinWindows((...args)=>led.box(white,...args));
   mount.attach(slide,'CoreAssemblyPin',metal);
   return led.attach(slide,'CoreMark',glass);
 }

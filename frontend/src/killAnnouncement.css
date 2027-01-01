@@ -87,5 +87,4 @@
 .operator-ground:has(.operator-board .bc-clock) .operator-task:not(.fold){padding-block:3px;line-height:1.18}
 .operator-ground:has(.operator-board .bc-clock) .terrain-modes{height:44px;padding-block:2px}
 .operator-ground:has(.operator-board .league-strip) :is(.operator-task:not(.fold),.terrain-modes){top:27%}
-.operator-ground:has(.operator-board .league-strip):has(.operator-task:not(.fold),.terrain-modes) .pilot-aim-mode{top:37%}
 .operator-ground .operator-board:has(.kill-announcement) .bc-notices{top:27.5%}

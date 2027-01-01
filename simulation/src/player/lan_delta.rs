@@ -209,10 +209,18 @@ fn encode(next: &Arc<View>, previous: &mut Option<Arc<View>>) -> String {
 }
 
 pub fn encode_wire(next: &Arc<View>, previous: &mut Option<Arc<View>>, patch: Option<&mut Vec<u8>>) -> String {
+    encode_view(next, previous, true, patch)
+}
+
+pub fn encode_full(next: &Arc<View>, previous: &mut Option<Arc<View>>) -> String {
+    encode_view(next, previous, false, None)
+}
+
+fn encode_view(next: &Arc<View>, previous: &mut Option<Arc<View>>, use_delta: bool, patch: Option<&mut Vec<u8>>) -> String {
     let Some(before) = previous.replace(next.clone()) else {
         return next.full();
     };
-    let mut state = delta(&before, next, patch);
+    let mut state = if use_delta { delta(&before, next, patch) } else { None };
     // Keep recent combat events across backpressure, even if the frame itself
     // needs a full reset. Leave frame.events scoped to the current tick.
     if next.revision > before.revision.saturating_add(1)
@@ -269,6 +277,27 @@ mod tests {
             state["frame"] = frame;
         }
         state
+    }
+
+    #[test]
+    fn full_driver_recovers_skipped_kill_once_without_changing_the_current_frame() {
+        let mut history = Recent::default();
+        let mut last = None;
+        let sample = |tick, events: V| json!({"match_id":"a","revision":tick,"radar_side":"red",
+            "frame":{"tick":tick,"events":events},"events":events});
+        let kill = json!({"tick":2,"id":"2:0","type":"destroy","killer":"red-3","robot":"blue-4"});
+        let hit = json!({"tick":3,"id":"3:0","type":"hit","source":"red-3","robot":"blue-7"});
+        let first = history.publish(sample(1,json!([])),1);
+        encode_full(&first,&mut last);
+        history.publish(sample(2,json!([kill])),2);
+        let third = history.publish(sample(3,json!([hit])),3);
+        let packet: V = serde_json::from_str(&encode_full(&third,&mut last)).unwrap();
+        assert_eq!(packet["state"]["events"],json!([kill,hit]));
+        assert_eq!(packet["state"]["frame"],third.state["frame"]);
+        assert!(packet["state"].get("base_revision").is_none());
+        assert_eq!(encode_full(&third,&mut None),third.full());
+        let fourth = history.publish(sample(4,json!([])),4);
+        assert_eq!(encode_full(&fourth,&mut last),fourth.full());
     }
 
     #[test]

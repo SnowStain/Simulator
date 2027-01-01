@@ -70,7 +70,8 @@ export function trussHaze(cues:HallCues){
       varying vec2 ray;
       varying vec3 hue;
       void main(){
-        float falloff=exp2(-ray.x*ray.x*6.)*(1.-smoothstep(0.,1.,ray.y));
+        float r=ray.x*ray.x;
+        float falloff=(.82*exp2(-r*7.5)+.18*exp2(-r*3.))*(1.-smoothstep(.72,1.,r))*(1.-smoothstep(0.,1.,ray.y));
         gl_FragColor=vec4(hue,falloff/(1.+ray.y*2.));
       }
     `,

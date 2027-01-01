@@ -19,6 +19,18 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/pilotRune.ts
 imports['./pilotRune']=runeScope.exports;
 const scope={exports:{},performance,require:name=>name in imports?imports[name]:require(name)};vm.runInNewContext(code,scope);
 const {BroadcastDirector}=scope.exports;
+test('a trade keeps each driver’s own kill on the ribbon, while spectators see the latest event',()=>{
+ const d=new BroadcastDirector();
+ const kill={type:'destroy',tick:12,killer:'red-3',robot:'blue-4'};
+ const death={type:'destroy',tick:12,killer:'blue-4',robot:'red-3'};
+ d.events([kill,death],null);
+ const now=performance.now();
+ assert.equal(d.headline(now,'red-3').item.victim,'blue-4');
+ assert.equal(d.headline(now,'blue-4').item.victim,'red-3');
+ assert.equal(d.headline(now).item.victim,'red-3');
+ d.events([{...death,tick:13}],null);
+ assert.equal(d.headline(performance.now(),'red-3').item.victim,'red-3');
+});
 test('broadcast cards skip motion but refresh health, equipment, assignments, counters and visible effects',()=>{
  const r={id:'red-1',team:'red',slot:1,role:'heavy',hp:500,max_hp:500,alive:true,ammo:8,level:1,x:0,y:0};
  const a={r,assemblies:[1,0,0,0],metadata:{},selected:false,operator:false,buffs:[],onSelect:()=>{}};

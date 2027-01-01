@@ -21,6 +21,7 @@ float runeBand(float d, float halfWidth, float aa){
 vec3 runePanel(vec3 base){
   vec2 p=vPanel.xy;
   float on=0.0;
+  float core=0.0, scatter=0.0;
   float relief=1.0;
   bool target=vState.x>0.5;
   bool hit=vState.y>0.5;
@@ -44,17 +45,24 @@ vec3 runePanel(vec3 base){
       float along=max(abs(p.x),abs(p.y));
       float across=min(abs(p.x),abs(p.y));
       float spoke=max(max(50.0-along,r-150.0),across-17.5+(150.0-along)*tan(radians(7.0)));
-      on=1.0-smoothstep(-pixel,pixel,min(dist-10.0,spoke));
-    }else if(hit){
-      on=runeBand(r-142.5,7.5,pixel);
-    }else if(activated){
-      on=runeBand(r-33.0,5.0,pixel);
+      float gap=min(dist-10.0,spoke);
+      on=1.0-smoothstep(-pixel,pixel,gap);
+      core=1.0-smoothstep(-10.0,0.0,gap);
+      scatter=exp2(-.24*max(0.0,gap));
+    }else if(hit||activated){
+      float distanceToRing=abs(r-(hit?142.5:33.0));
+      float width=hit?7.5:5.0;
+      on=runeBand(distanceToRing,width,pixel);
+      core=1.0-smoothstep(0.0,width,distanceToRing);
+      scatter=exp2(-.32*max(0.0,distanceToRing-width));
     }
   }else if(vPanel.z<2.5&&target){
     // Eleven chevrons across the 330 mm diffuser in fig. 5-19.
     // Integrate to their mean coverage when smaller than a pixel.
     float d=abs(mod(p.x+abs(p.y)*0.666667-uPhase*30.0,30.0)-15.0);
     on=mix(runeBand(d,4.0,min(pixel,4.0)),8.0/30.0,smoothstep(4.0,12.0,pixel));
+    core=1.0-smoothstep(0.0,4.0,d);
+    scatter=exp2(-.48*max(0.0,d-4.0));
   }else if(activated){
     on=1.0;
   }else if(!target){
@@ -62,7 +70,12 @@ vec3 runePanel(vec3 base){
     float endMM=hit?506.0:175.0+330.0*uProgress;
     if(hit||uProgress>0.0)on=1.0-smoothstep(endMM-pixel,endMM+pixel,p.x);
   }
-  return mix(base,uTeam*1.4*relief,on);
+  // Work in panel millimetres so the fringe never spreads across unlit
+  // arms. Fade the narrow highlights as the camera loses the line detail.
+  float detail=1.0-smoothstep(2.0,7.0,pixel);
+  vec3 lens=mix(uTeam*1.4,vec3(1.55),.105*core*detail);
+  vec3 spill=uTeam*(.24*scatter*detail);
+  return mix(base+spill*relief,lens*relief,on);
 }
 `;
 

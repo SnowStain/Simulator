@@ -44,7 +44,7 @@ function treadRise(ground:WheelGround,hub:Vector3,side:number,sample:Vector3){
 
 // Same samples used for the simulation envelope in folding_infantry.rs.
 // Keep the original CAD frame for the six driven links on each ORIGIN leg.
-export function bindFoldingInfantry(asset:Object3D){
+export function bindFoldingInfantry(asset:Object3D,nationalTrim=false){
   const joint=(name:string)=>{
     const o=asset.getObjectByName(name);
     if(!o)throw Error('Missing folding infantry joint '+name);
@@ -54,7 +54,7 @@ export function bindFoldingInfantry(asset:Object3D){
   const syncPitch=bindInfantryPitch(yaw,head);
   const level=asset.getObjectByName('UW01Level');
   const yawMotor=asset.getObjectByName('YawMotorPulley');
-  const minor=asset.getObjectByName('SmallYaw');
+  const minor=nationalTrim?joint('PitchMount'):asset.getObjectByName('SmallYaw');
   const regional=asset.getObjectByName('TaurusComputer')&&asset.getObjectByName('UwbCoupler');
   const lift=regional?{arm:joint('ElevationLink'),crank:joint('TaurusLiftCrank'),rod:joint('TaurusLiftRod')}:null;
   const pitchCrank=asset.getObjectByName('TaurusPitchCrank');

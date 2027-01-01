@@ -395,14 +395,14 @@ test('desktop ground light grid preserves overlaps, edge cells and compacted cha
   lighting.plates.set(robots[2].id,[plate]);
   function check(){
     lighting.update(feed);
-    const active=robots.filter(r=>r.grounded);
+    const active=robots.filter(r=>r.grounded||r===robots[2]);
     const axes=uGroundAxes.value,data=uGroundData.value;
     assert.equal(data.length,Math.max(1,active.length)*36);
     for(let z=0;z<16;z++)for(let x=0;x<32;x++){
       let mask=0;
       active.forEach((r,i)=>{
-        if(x>=Math.floor(r.x-1.11)&&x<=Math.floor(r.x+1.11)&&
-           z>=Math.floor(r.y-1.11)&&z<=Math.floor(r.y+1.11))mask|=1<<i;
+        if(x>=Math.floor(r.x-1.51)&&x<=Math.floor(r.x+1.51)&&
+           z>=Math.floor(r.y-1.51)&&z<=Math.floor(r.y+1.51))mask|=1<<i;
       });
       assert.equal(axes[x]&axes[32+z],mask);
     }
@@ -460,7 +460,20 @@ test('ground light follows posed lamps, cuts out with the plate, and retains unp
   assert.equal(uWheelPair.value[0].x,.125);
   robot.alive=true;lighting.update(feed);
   assert.ok(uPlate.value[0].w>0);
-  robot.grounded=false;lighting.update(feed);
+  const {uLightState,uPlateRGB}=shader.uniforms;
+  for(let step=0;step<=40;step++){
+    robot.z=step*.01;
+    robot.grounded=step<5||step>35;
+    mount.position.y=.25+robot.z;
+    mount.updateMatrixWorld();
+    lighting.update(feed);
+    assert.equal(uGroundCount.value,1);
+    assert.equal(uLightState.value[0].w,Number(robot.grounded));
+    assert.ok(Math.abs(uPlate.value[0].y-.25)<1e-6);
+    assert.ok(uPlate.value[0].w>0);
+    assert.equal(uPlateRGB.value[0].x,lamp.material.emissive.getHex(THREE.LinearSRGBColorSpace));
+  }
+  robot.grounded=false;robot.alive=false;lighting.update(feed);
   assert.equal(uGroundCount.value,0);
   assert.ok(tiles.every(row=>row===0));
 });

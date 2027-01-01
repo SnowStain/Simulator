@@ -40,8 +40,8 @@ export function dualLights(root:T.Object3D,studio=false){
             p.x=abs(p.x)-spacing;
           #endif
           float d=length(max(abs(p)-halfSize,0.));
-          // Match the 200% strip preset within the same depth-tested panel.
-          float halo=1.4*exp(-4.2*d/soft);
+          float r=d/soft;
+          float halo=(1.13*exp(-4.9*r)+.27*exp(-2.15*r))*(1.-smoothstep(.75,1.,r));
           float white=1.-smoothstep(0.,.002,d);
           float progress=step(.5-p.y/(2.*halfSize.y),installed)*step(.001,installed)*status;
           vec3 ink=mix(colour,vec3(.06,1.,.42),progress);

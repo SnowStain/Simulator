@@ -64,10 +64,9 @@ export function OperatorLog({journal}:{journal:OperatorJournal}){
 }
 
 // Unnumbered visual guides. They never alter the sight ray, the scope or the world-space jump lines.
-export const GroundSight=memo(function GroundSight({heat,armed,guides}:{heat:number;armed:boolean;guides:boolean}){
+export const GroundSight=memo(function GroundSight({heat,armed}:{heat:number;armed:boolean}){
   return <div className="pilot-reticle">
     <svg className="pilot-heatring" viewBox="-560 -250 1120 500" fill="none" aria-label="准星和枪管热量">
-      {guides&&<path d="M-535 220L-10 -61 M10 -61L558 206" stroke="#fff789" strokeWidth="1.8"/>}
       {armed&&heat>0&&<>
         <circle r="76" stroke="#09121b66" strokeWidth="8"/>
         <circle r="76" pathLength="100" transform="rotate(-90)" stroke="#ff4a3e" strokeWidth="7" strokeDasharray={heat*100+' 100'}/>
@@ -127,10 +126,13 @@ export function RoleInstruments({robot:r,frame,legs,climb,spinning,boost,climbin
       <b>{r.launcher==='installed'?'已定装':r.launcher==='fitted'?'等待首发':stage?.text??(r.launcher==='installing'?'安装中':'等待安装')}</b></div>}
     {heavy&&!league&&<div className="operator-task heavy"><span>能量单元</span>
       <b>{units} / {r.dual_cargo?4:3}</b><i/>{r.dual_cargo?cargoLabel(r):r.arm_count===2?'双臂':'单臂'}<i/>{assembly?'科技核心装配中':launcher?'42 mm 已装配':stage?.text??(r.launcher==='installing'?'发射机构装配中':'42 mm 待装配')}</div>}
-    {sentry&&!choosingPosture&&<div className="operator-task stance">
+    {sentry&&!choosingPosture&&<div className="operator-task stance" aria-label="姿态强化剩余时间">
       {(['attack','defense','move'] as const).map((name,i)=>{
         const budget=postureWindow(r,name,frame.time);
-        return <span key={name} className={r.posture===name?'current':''}>{['进攻','防御','移动'][i]} <b>{budget.enhancedLeft.toFixed(1)} s</b></span>;
+        return <span key={name} aria-current={r.posture===name} className={r.posture===name?(r.posture_enhanced?'current enhanced':'current'):''}>
+          {['进攻','防御','移动'][i]}<b>{budget.enhancedLeft.toFixed(1)} s</b>
+          <i aria-hidden="true" style={{transform:'scaleX('+Math.min(1,budget.enhancedLeft/15)+')'}}/>
+        </span>;
       })}
     </div>}
     <aside className="operator-modes" aria-label="底盘和兵种操作">

@@ -25,6 +25,22 @@ impl Engine {
             && self.physics.as_ref().is_some_and(|w|w.visible_point(i,eye.into(),point))
     }
 
+    // Geometry for the rigid-body forecast. This alone never grants a lock.
+    pub fn assist_layout(t:&Robot)->[([f64;3],f64);4] {
+        let pose=Self::camera_rotation(t);
+        std::array::from_fn(|face|{
+            let (offset,normal,_,_)=physics::armor_axes(t,face);
+            let axis=pose*normal;
+            ((Vector3::new(t.x,t.y,t.z)+pose*offset).into(),axis.y.atan2(axis.x))
+        })
+    }
+
+    pub fn assist_path_clear(&self,observer:&str,target:&str,point:[f64;3])->bool {
+        let Some(i)=self.robots.iter().position(|r|r.id==observer) else{return false;};
+        let Some(j)=self.robots.iter().position(|r|r.id==target) else{return false;};
+        self.physics.as_ref().is_some_and(|w|w.visible(i,j,physics::muzzle(&self.robots[i]).0,point))
+    }
+
     /// Resolve the requested detector on the current tick, never a replacement
     /// chosen from the shooter's centre or a client-provided world position.
     pub fn assist_plate(&self, observer:&str, target:&str, face:usize)->Option<[f64;3]> {

@@ -85,7 +85,42 @@ fn wheel_command(torque: f64, left: bool) -> f64 {
 }
 
 #[derive(Clone, Copy, Default)]
+struct Station {
+    dwell: f64,
+    noise: u32,
+    fast: f64,
+    slow: f64,
+    filtered_speed: f64,
+}
+
+impl Station {
+    const SETTLE: f64 = 2.;
+
+    fn active(&self) -> bool { self.dwell >= Self::SETTLE }
+
+    fn reset(&mut self) {
+        *self = Self { noise: self.noise, ..Default::default() };
+    }
+
+    // A perfectly symmetric numerical plant has no disturbance for the weak
+    // s feedback to correct. Represent residual common wheel load in the
+    // virtual leg dynamics. This is a fitted disturbance, not encoder noise
+    // or additional gearbox clearance. No clock-driven position reference.
+    fn load(&mut self, slot: usize) -> f64 {
+        if self.noise == 0 { self.noise = (slot as u32 + 1).wrapping_mul(0x9e3779b9); }
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        let sample = self.noise as f64 / u32::MAX as f64 * 2. - 1.;
+        self.fast += PHYSICS_DT / 0.18 * (sample - self.fast);
+        self.slow += PHYSICS_DT / 0.85 * (self.fast - self.slow);
+        (2.35 * (self.fast - self.slow)).clamp(-0.34, 0.34)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct Controller {
+    station: Station,
     speed_ref: Option<f64>,
     displacement: f64,
     state: [f64; 10],
@@ -105,7 +140,22 @@ pub(super) struct Output {
 }
 
 impl Controller {
+    pub fn station(&mut self, eligible: bool, speed: f64) -> bool {
+        let threshold = if self.station.active() { 0.15 } else { 0.02 };
+        if !eligible || speed > threshold {
+            self.station.reset();
+            return false;
+        }
+        if !self.station.active() {
+            self.station.dwell += PHYSICS_DT;
+            if !self.station.active() { return false; }
+            self.displacement = 0.;
+        }
+        true
+    }
+
     pub fn disengage(&mut self) {
+        self.station.reset();
         self.speed_ref = None;
         self.state = [0.; 10];
         self.displacement = 0.;
@@ -134,7 +184,15 @@ impl Controller {
         let tread = [0, 1].map(|i| {
             ((r.wheel_angular_velocity[i] + self.gears[i].sensor_delta) / unit).round() * unit * radius
         });
-        let measured = 0.5 * (tread[0] + tread[1]);
+        let mut measured = 0.5 * (tread[0] + tread[1]);
+        let holding = self.station.active();
+        let residual = if holding {
+            // WheelMotors.SetSpeedFdbFilterTau(0.04) before integrating s.
+            let s = &mut self.station;
+            s.filtered_speed += PHYSICS_DT / (0.04 + PHYSICS_DT) * (measured - s.filtered_speed);
+            measured = s.filtered_speed;
+            s.load(r.slot as usize + if r.team == "blue" { 8 } else { 0 })
+        } else { 0. };
         let reference = self.speed_ref.get_or_insert(measured);
         let braking = request.abs() < reference.abs() && request * (*reference) >= 0.;
         *reference = approach(
@@ -158,7 +216,12 @@ impl Controller {
         let a = [5, 7, 9].map(|i| interpolate(&A, i, &w));
         let b = [5, 7, 9].map(|i| interpolate(&B, i, &w));
         let x = &mut self.state;
-        x[0] = self.displacement;
+        // Keep the s column soft near the stop. Recover authority smoothly
+        // outside the requested +/-25 mm band without clipping the odometry.
+        let s_gain = if holding {
+            0.75 * (1. + (self.displacement / 0.025).powi(2).min(3.))
+        } else { 1. };
+        x[0] = self.displacement * s_gain;
         x[1] = measured - *reference;
         x[2] = yaw_error;
         x[3] = yaw_rate;
@@ -168,7 +231,8 @@ impl Controller {
         let dt = PHYSICS_DT / 9.;
         for _ in 0..9 {
             u = gain.map(|row| -dot(&row, x));
-            let acc: [f64; 3] = std::array::from_fn(|j| dot(&a[j], x) + dot(&b[j], &u));
+            let acc: [f64; 3] = std::array::from_fn(|j| dot(&a[j], x) + dot(&b[j], &u)
+                + (b[j][0] + b[j][1]) * residual);
             for (j, i) in [5, 7, 9].into_iter().enumerate() {
                 x[i - 1] += dt * x[i];
                 x[i] += dt * acc[j];
@@ -245,23 +309,21 @@ impl Stroke {
         Self::Push { remaining: n(d, "jump_duration_s"), strength, step: true }
     }
 
-    /// The pressure pulse has a finite duration. End it earlier at loss of
-    /// support or the extension stop. A second contact cannot restart it.
+    /// Jump motors run through free travel. Only automatic stairs require
+    /// continuous support from both tyres.
     pub(super) fn advance(&mut self, cmd: &mut f64, d: &Value, r: &Robot, vz: f64, wanted: f64) {
         let speed = n(d, "leg_speed_mps");
         let mut travel = speed * PHYSICS_DT;
         let max = n(d, "leg_max_m");
         let min = n(d, "leg_min_m");
         match self {
-            // If one wheel misses the edge during push-off, do not finish
-            // the thrust pulse on the remaining wheel and launch into roll.
-            Self::Push { .. } if (r.wheel_loads_n[0] > 0.) != (r.wheel_loads_n[1] > 0.) => {
+            Self::Push { step: true, .. } if (r.wheel_loads_n[0] > 0.) != (r.wheel_loads_n[1] > 0.) => {
                 *cmd = r.legs[0].max(r.legs[1]).clamp(min, max);
                 *self = Self::Idle;
             }
             Self::Push { remaining, strength, step }
                 if *remaining <= 0.
-                    || r.wheel_loads_n[..2].iter().all(|load| *load <= 0.)
+                    || (*step && r.wheel_loads_n[..2].iter().all(|load| *load <= 0.))
                     || r.legs.iter().all(|l| *l >= max - 1e-8) =>
             {
                 // Start retracting at the measured axle length, not the
@@ -389,11 +451,40 @@ pub(super) fn height_trim(command: f64, lengths: [f64; 2], weight: f64, stiffnes
     0.5 * weight + 100. * velocity - stiffness * compression
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct RollPid {
+    integral: f64,
+}
+
+impl RollPid {
+    // CalcCommonHeightForce: add/subtract a differential velocity to the
+    // common height loop. The contact solver orders the right leg first.
+    pub fn transfer(&mut self, roll: f64, target: f64, damping_nm: f64, lengths: [f64; 2],
+                    track: f64, loads: [f64; 2]) -> f64 {
+        let error = roll - target;
+        // Subtract the length difference already accounted for by the
+        // chassis tilt. Integrate persistent terrain bias, not turn banking.
+        let split = lengths[0] - lengths[1] + track * roll.tan();
+        if split.abs() < 0.002 {
+            self.integral = 0.;
+        } else {
+            let proposed = (self.integral + 40. * error * PHYSICS_DT).clamp(-0.3,0.3);
+            let velocity = 20. * error + proposed;
+            let force = 100. * velocity + damping_nm / track;
+            let limited = roll_transfer(velocity/20.,damping_nm,track,loads);
+            if (force-limited)*error <= 0. {
+                self.integral = proposed;
+            }
+        }
+        roll_transfer(error + self.integral/20.,damping_nm,track,loads)
+    }
+}
+
 // Transfer load between real tyre patches. A positive roll raises the
 // left wheel (index 1). Neither tyre can pull on the floor.
-pub(super) fn roll_transfer(roll: f64, rate: f64, track: f64, loads: [f64; 2]) -> f64 {
+pub(super) fn roll_transfer(roll: f64, damping_nm: f64, track: f64, loads: [f64; 2]) -> f64 {
     let velocity = (20. * roll).clamp(-3., 3.);
-    let force = 100. * velocity + 6. * rate / track;
+    let force = 100. * velocity + damping_nm / track;
     let limit = 25. / track;
     force.clamp(-limit.min(loads[0]), limit.min(loads[1]))
 }
@@ -480,7 +571,7 @@ mod feedback_tests {
         assert!(a.2 * b.2 < 0. && (a.2 + b.2).abs() < 1e-9);
     }
     #[test]
-    fn balance_one_wheel_lost_ends_jump_pulse() {
+    fn balance_one_wheel_lost_only_ends_automatic_step() {
         let mut m = Engine::new(42, 420., "rmuc2027").unwrap();
         let r = &mut m.robots[0];
         for model in [305, 2735] {
@@ -489,6 +580,9 @@ mod feedback_tests {
             let mut cmd = n(d, "leg_nominal_m");
             r.legs = [cmd; 2];
             r.wheel_loads_n = [100., 0., 0., 0.];
+            stroke.advance(&mut cmd, d, r, 0.4, n(d, "leg_nominal_m"));
+            assert!(stroke.demand(d, r.mass_kg).is_some());
+            let mut stroke = Stroke::step(d, 0.5);
             stroke.advance(&mut cmd, d, r, 0.4, n(d, "leg_nominal_m"));
             assert!(stroke == Stroke::Idle && stroke.demand(d, r.mass_kg).is_none());
         }

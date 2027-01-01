@@ -57,8 +57,9 @@ import {legRig,poseLegs,applyArmorNumber} from './robotRig';
 import {bindBalanceFall} from './balanceFall';
 import {robotStrips} from './robotStrips';
 import {readerPower} from './robotSignals';
-import {STEP_ARMOR,lowerSeats,mountMatrixArmor,mountBaseMatrix,mountOutpostMatrix,mountPrivateMatrix} from './matrixArmor';
+import {STEP_ARMOR,alignLowerMount,mountMatrixArmor,mountBaseMatrix,mountOutpostMatrix,mountPrivateMatrix} from './matrixArmor';
 import {armorBlackout,armorLights,structureArmorLights} from './armorLights';
+import {structureGlow} from './structureGlow';
 import {bindHeavyConcept,HEAVY_CONCEPT,HEAVY_DUAL,heavyUnit,poseHeavyFrame,robotAssetUrl} from './heavyConcept';
 import {bindDualHeavy} from './dualHeavy';
 import {runeViews,type RuneView} from './aiming';
@@ -154,27 +155,14 @@ const soulMotion={alpha:1,alphaRaw:1,age:0,pace:null as number|null,aimYaw:0,aim
 // Picked-up energy units are scenery too, and forty tiny parts each; they merge but keep their shadows.
 const STRUCTURE_ASSET=/^\/assets\/(?:base-|outpost-|tech-core-|rune-)/,PROP_ASSET=/^\/assets\/energy-unit-/;
 // The three sockets sit on #4449640; #4491234 raises the front seat.
-// The real side plate's origin is the face centre. Fit its actual lowest
-// point including the housing, instead of reusing the old 12 mm proxy.
+// Match both finishes to the matrix lens centre in field_plates_2027.
 function stepLowerArmour(root:THREE.Object3D){
   const lower=new THREE.Group();lower.name='StepLowerArmour';
-  const vertex=new THREE.Vector3();
   for(const i of [0,1,2]){
     const mount=root.getObjectByName('LowerArmor_'+i);
     if(!mount)continue;
-    let bottom=Infinity;
-    for(const mesh of [...mount.children]){
-      if(mesh.name.startsWith('WeakSpot')){mount.remove(mesh);continue;}
-      if(!(mesh instanceof THREE.Mesh))continue;
-      const p=mesh.geometry.getAttribute('position');
-      mesh.updateMatrix();
-      for(let j=0;j<p.count;j++)bottom=Math.min(bottom,vertex.fromBufferAttribute(p,j)
-        .applyMatrix4(mesh.matrix).applyQuaternion(mount.quaternion).y);
-    }
-    if(Number.isFinite(bottom)){
-      const seat=lowerSeats[i];
-      mount.position.setY(0).setLength(.29924855495773437).setY(seat-bottom);
-    }
+    for(const mesh of [...mount.children])if(mesh.name.startsWith('WeakSpot'))mount.remove(mesh);
+    alignLowerMount(mount,i);
     lower.add(mount);
   }
   lower.visible=false;
@@ -564,6 +552,13 @@ function BaseModel({matrixArmor,team,feed,url,bounce}:{matrixArmor:boolean;team:
   const poseDetector=useMemo(()=>bindDartDetector(asset,team),[asset,team]);
   const armor=useMemo(()=>structureArmorLights(asset),[asset]);
   useLayoutEffect(()=>matrixArmor?mountBaseMatrix(asset,armor):undefined,[matrixArmor,asset,armor]);
+  const halo=useRef<ReturnType<typeof structureGlow>|null>(null);
+  useLayoutEffect(()=>{
+    const rig=structureGlow(asset,armor,true);
+    halo.current=rig;
+    group.current!.add(rig.points,rig.bounce);
+    return ()=>{halo.current=null;rig.dispose();};
+  },[asset,armor,matrixArmor]);
   // The three complete STEP solids carry their own ribs and lamps. The open
   // transform is fitted to the two views in fig. 4-12, in each base's local frame.
   const {covers,hinges,lower}=useMemo(()=>{
@@ -581,7 +576,7 @@ function BaseModel({matrixArmor,team,feed,url,bounce}:{matrixArmor:boolean;team:
   // TeamGlow materials is pure overhead on the render thread.
   const glows=useMemo(()=>{const list:THREE.MeshStandardMaterial[]=[];asset.traverse(o=>{if(o instanceof THREE.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof THREE.MeshStandardMaterial&&m.name.startsWith('TeamGlow'))list.push(m);});return list;},[asset]);
   const rotation=useMemo(()=>new THREE.Quaternion(),[]),up=useMemo(()=>new THREE.Vector3(0,1,0),[]);
-  useFrame(({clock},dt)=>{
+  useFrame((_,dt)=>{
     const {frame,previous}=feed.current;
     if(!frame||!group.current)return;
     const b=frame.bases[team];
@@ -603,8 +598,14 @@ function BaseModel({matrixArmor,team,feed,url,bounce}:{matrixArmor:boolean;team:
     if(lower)lower.visible=progress>0;
     // Older assets retain their original rig. STEP groups contain no hinges.
     for(const h of hinges)h.node.quaternion.copy(h.original).multiply(rotation.setFromAxisAngle(up,h.swing*progress*1.15));
-    const glow=1.1+Math.sin(clock.elapsedTime*2)*.15;for(const m of glows)m.emissiveIntensity=glow;});
-  return <group ref={group}><primitive object={asset}/>{!part&&<StructureDetails asset={asset} url={url}/>}<pointLight color={LED_COLORS[team]} intensity={2.2} distance={3.2} decay={2} position={[0,.9,0]}/></group>;
+    const glow=b.hp>0?1.1+Math.sin(time*2)*.15:0;
+    for(const m of glows){
+      m.emissiveIntensity=glow;
+      m.color.set(b.hp>0?LED_COLORS[team]:'#1a1c20');
+    }
+    halo.current?.update(b.hp>0);
+  });
+  return <group ref={group}><primitive object={asset}/>{!part&&<StructureDetails asset={asset} url={url}/>}</group>;
 }
 
 // A 2027 outpost rebuilt by the other team carries that team's lights and shell tint.
@@ -613,6 +614,13 @@ function OutpostModel({matrixArmor,team,feed}:{matrixArmor:boolean;team:TeamId;f
   const armor=useMemo(()=>structureArmorLights(asset),[asset]);
   const step=useGLTF(matrixArmor?STEP_ARMOR:STEP_OUTPOST).scene;
   useLayoutEffect(()=>matrixArmor?mountOutpostMatrix(asset,armor,step):undefined,[matrixArmor,asset,armor,step]);
+  const halo=useRef<ReturnType<typeof structureGlow>|null>(null);
+  useLayoutEffect(()=>{
+    const rig=structureGlow(asset,armor,false);
+    halo.current=rig;
+    group.current!.add(rig.points,rig.bounce);
+    return ()=>{halo.current=null;rig.dispose();};
+  },[asset,armor,matrixArmor,step]);
   const detail=useMemo(()=>bindRobotLod(asset,touch),[asset]);
   // Same as the base: the glowing and tinted materials are collected once instead of walking the
   // whole outpost model on every frame.
@@ -626,7 +634,9 @@ function OutpostModel({matrixArmor,team,feed}:{matrixArmor:boolean;team:TeamId;f
     const was=old?.rotation??b.rotation??0,turn=(b.rotation||0)-was;
     if(rotor)rotor.rotation.y=-(was+Math.atan2(Math.sin(turn),Math.cos(turn))*alpha);const held=b.owner??team;
     for(const m of tinted.glow){m.emissiveIntensity=b.hp>0?(m.userData.glow??=m.emissiveIntensity):0;m.color.set(b.hp>0?LED_COLORS[held]:'#1a1c20');m.emissive.set(LED_COLORS[held]);}
-    for(const m of tinted.primary)m.color.set(SHELL[held]);});
+    for(const m of tinted.primary)m.color.set(SHELL[held]);
+    halo.current?.update(b.hp>0);
+  });
   return <group ref={group}><primitive object={asset}/></group>;
 }
 
@@ -865,10 +875,10 @@ function CourtMap({frame,feed,bounce}:{bounce:FieldLight;frame:Frame;feed:Mutabl
   useLayoutEffect(()=>{
     if(!finish)return;
     for(const [material,kind] of finish.surfaces){
-      bounce.bind(material,finish,kind);
+      bounce.bind(material,finish,kind,frame.court.layout_revision==='chapter4-2027-v2');
       material.needsUpdate=true;
     }
-  },[bounce,finish]);
+  },[bounce,finish,frame.court.layout_revision]);
   useLayoutEffect(()=>{
     if(options.effects!=='low')return bindVenueMetal(asset,bounce.atlas,false,true);
   },[asset,bounce]);

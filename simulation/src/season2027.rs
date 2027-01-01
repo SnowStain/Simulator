@@ -1979,6 +1979,13 @@ impl Engine {
             ([-0.0619894016,-0.1132701824,0.8793045332], [-0.23088374924,-0.39988057853,0.88701083266]),
         ];
         let (s,c) = b.yaw.sin_cos();
+        // STEP lower sockets. Both finishes share the matrix lens centre.
+        for plate in plates.iter_mut().filter(|p| p.face < 3) {
+            let a = b.yaw + plate.face as f64 * std::f64::consts::TAU / 3.0;
+            let radius = 0.29924855495773437;
+            let seat = if plate.face == 0 { 0.281109 } else { 0.278 };
+            plate.center = [b.x + radius*a.cos(), b.y + radius*a.sin(), b.z + seat + 0.067814713];
+        }
         for plate in plates.iter_mut().filter(|p| p.face >= 3) {
             let ([x,y,z],[nx,ny,nz]) = UPPER[plate.face-3];
             plate.center = [b.x+c*x-s*y, b.y+s*x+c*y, b.z+z];

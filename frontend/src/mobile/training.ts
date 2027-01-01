@@ -3,7 +3,7 @@ import {Mission,type TeamOrder} from './missions';
 import {ammoPrices,disengageWait,inSupply,respawnClock,reviveCostFor,reviveWait} from '../pilotHud';
 import {Navigator,rm26,type Point} from './routes';
 import {Defense} from './defense';
-import {robotPlate,sightBlocked} from '../aiming';
+import {robotFaces,robotPlate,sightBlocked,shortest} from '../aiming';
 import {isLeague,RMUL_MAP,SEASON_MAPS,type Frame,type Robot,type TeamId,type Metadata} from '../types';
 import type {Catalog} from '../player/formation';
 import type {Formation} from '../player/transport';
@@ -44,13 +44,15 @@ export class LocalPlateTrack {
   private time=0;
   private motion:number[]=[];
   private previous?:number;
-  reset(){this.id='';this.previous=undefined;}
-  sample(frame:Frame,r:Robot,id:string,p:number[]){
+  private planned?:number;
+  reset(){this.id='';this.previous=undefined;this.planned=undefined;}
+  sample(frame:Frame,r:Robot,id:string,p:number[],muzzle?:[number,number,number]){
     const target=frame.robots.find(t=>t.id===id);
     const measured=target?[target.vx,target.vy,target.vz,target.angular_velocity?.[2]??0]:[0,0,0,0];
     const dt=frame.time-this.time;
     if(this.id!==id||dt<0||dt>.100001){
       this.previous=undefined;
+      this.planned=undefined;
       this.motion=measured;
     }else if(dt>0){
       const gain=1-Math.exp(-dt/.05);
@@ -60,7 +62,26 @@ export class LocalPlateTrack {
     const [vx,vy,vz,w]=this.motion,x=target?.x??p[0],y=target?.y??p[1];
     const speed=trainingSpeed(frame,r),d=Math.hypot(p[0]-r.x,p[1]-r.y);
     const timing={flight:d/speed,reachable:false};
-    let aim=r.aim,pitch=r.pitch;
+    // Match native PlateTrack. The visible observation anchors the vehicle,
+    // while the planned face can still be on its way around the chassis.
+    const phase=(normal:number,flight:number)=>{
+      const t=flight+.05,bearing=Math.atan2(r.y-y-vy*t,r.x-x-vx*t);
+      return shortest(bearing,normal+w*t)*Math.sign(w)*180/Math.PI;
+    };
+    let normal:number|undefined;
+    const layout=target&&Math.abs(w)>2?robotFaces(target,[r.x,r.y,r.z]):[];
+    if(layout.length){
+      const t=timing.flight+.05;
+      lowArc(speed,r,[x+vx*t,y+vy*t,p[2]+vz*t],timing);
+      const bearing=(f:typeof layout[number])=>Math.atan2(f.normal[1],f.normal[0]);
+      const bias=this.planned===undefined?25:27.5;
+      const cost=(f:typeof layout[number])=>Math.abs(phase(bearing(f),timing.flight)+bias)-(this.planned===f.face?5:0);
+      const best=layout.sort((a,b)=>cost(a)-cost(b)||a.face-b.face)[0];
+      this.planned=best.face;
+      normal=bearing(best);
+      p=best.point;
+    }else this.planned=undefined;
+    let aim=r.aim,pitch=r.pitch,window=true;
     for(let i=0;i<4;i++){
       const flight=timing.flight,t=flight+.05,c=Math.cos(w*t),s=Math.sin(w*t);
       const point=[x+vx*t+c*(p[0]-x)-s*(p[1]-y),y+vy*t+s*(p[0]-x)+c*(p[1]-y),p[2]+vz*t];
@@ -68,13 +89,17 @@ export class LocalPlateTrack {
       aim=Math.atan2(point[1]-r.y-r.vy*timing.flight,point[0]-r.x-r.vx*timing.flight);
       if(r.model_slot===2711)aim=arc.aim;
       pitch=arc.pitch;
+      if(normal!==undefined){
+        const angle=phase(normal,timing.flight);
+        window=angle>=-55&&angle<20&&(!muzzle||!sightBlocked(frame.court,muzzle,point as [number,number,number],0));
+      }
       if(!timing.reachable||Math.abs(timing.flight-flight)<.001)break;
     }
     const tolerance=(d>2?2:3)*Math.PI/180;
     const diff=(v:number)=>Math.abs(Math.atan2(Math.sin(v),Math.cos(v)));
-    const ready=timing.reachable&&this.previous!==undefined&&diff(this.previous-aim)<2*tolerance&&diff(this.previous-r.aim)<tolerance;
+    const ready=window&&timing.reachable&&this.previous!==undefined&&diff(this.previous-aim)<2*tolerance&&diff(this.previous-r.aim)<tolerance;
     this.previous=timing.reachable?aim:undefined;
-    return {aim:timing.reachable?aim:r.aim,pitch:timing.reachable?pitch:r.pitch,ready};
+    return {aim:timing.reachable?aim:r.aim,pitch:timing.reachable?pitch:r.pitch,ready,plannedFace:this.planned};
   }
 }
 

@@ -40,7 +40,7 @@ const vertexShader=/* glsl */`
     vec2 stepWidth=(dw.xy-centre.xy*dw.w/centre.w)*px/centre.w;
     float halfWidth=abs(dot(side,stepWidth));
     float radius=max(.68,halfWidth);
-    float falloff=clamp(1.1*halfWidth,.8,12.);
+    float falloff=clamp(1.38*halfWidth,.95,15.);
     float pad=3.*falloff+1.;
     vec2 extra=vec2((2.*uv.x-1.)*pad,uv.y*(radius+pad));
     // The quad extends past both end points. Continue the projected depth
@@ -68,19 +68,20 @@ const fragmentShader=/* glsl */`
     float outside=length(max(vec2(endDist,edge),0.));
     // A gentler shoulder within the original three-radius cutoff.
     float distanceToLens=outside/profile.z;
-    float bloom=exp(-.94*distanceToLens)*(1.-smoothstep(2.,3.,distanceToLens));
+    float bloom=(.79*exp(-1.22*distanceToLens)+.21*exp(-.48*distanceToLens))
+      *(1.-smoothstep(2.,3.,distanceToLens));
     float core=(1.-smoothstep(-.5,.5,endDist))*(1.-smoothstep(-.55,.55,edge));
     float centre=1.-smoothstep(.18,1.,abs(p.y)/profile.y);
     float fine=1.-smoothstep(.7,2.,profile.y);
     vec3 hue=light.rgb/max(.001,max(light.r,max(light.g,light.b)));
-    hue*=hue;
+    hue=mix(hue*hue,hue,.42);
     // A tinted edge and a brighter centre, with bounded coverage over
     // the physical emitter. Only the narrow skirt adds light to the bezel.
     float coverage=mix(.08,.9,fine)*core*light.a;
-    vec3 ink=mix(hue,vec3(1.),centre*(.9-.81*fine)*light.a);
+    vec3 ink=mix(hue,vec3(1.),centre*(.96-.87*fine)*light.a);
     // 200% preview setting. Boost the coloured fringe independently of
     // the core so the plate, number and the gaps between lenses stay dark.
-    vec3 spill=hue*(.48-.05*uDriverView)*1.37*bloom*(1.-.24*core)*light.a;
+    vec3 spill=hue*(.55-.05*uDriverView)*1.16*bloom*(1.-.24*core)*light.a;
     // Confine the pale centre to the resolved diffuser, leaving a
     // saturated outline on narrow windows and no white dots at distance.
     float shine=(.28+.24*hue.b)*light.a*centre*core*(1.-fine);

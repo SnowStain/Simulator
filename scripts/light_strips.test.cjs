@@ -80,7 +80,17 @@ for(const url of files)test('Continuous plate pairs, moving mounts and LI01 inte
   const template=await load(url);
   for(const team of ['red','blue']){
     const asset=cloneForTeam(template,team),state=chassisLighting(asset),restore=batchSidePlates(asset);
-    const {windows,draw}=robotStrips(asset,url),plates=windows.filter(w=>!w.mesh.userData.li01Lens&&w.mesh!==state.reader);
+    const {windows,draw,centres}=robotStrips(asset,url),plates=windows.filter(w=>!w.mesh.userData.li01Lens&&w.mesh!==state.reader);
+    for(const [face,c] of centres.entries()){
+      const pair=windows.filter(w=>w.face===face);
+      assert.equal(pair.length,2);
+      const mean=new T.Vector3();
+      for(const w of pair){
+        assert.equal(c.mesh,w.mesh);
+        mean.add(w.from).add(w.to);
+      }
+      assert.ok(mean.multiplyScalar(.25).distanceTo(c.point)<1e-6);
+    }
     assert.equal(plates.length,8);
     const reader=windows.filter(w=>w.mesh===state.reader);
     assert.equal(reader.length,4);
@@ -379,4 +389,40 @@ test('New armor shares one light bake per design without coupling power or hit m
   assert.ok(blue.material.emissiveIntensity>0);
   red.release();assert.equal(disposed,0);
   blue.release();assert.equal(disposed,1);
+});
+
+test('live matrix optics sample the drawn face despite a stale number pivot or a turning chassis',async()=>{
+  const {visionObstacles}=require('../frontend/src/groundOptics.ts');
+  const {plateSight}=require('../frontend/src/aiming.ts');
+  const xyz=p=>[p.x,p.z,p.y];
+  for(const [slot,model] of [[1,2712],[3,2733],[4,2735],[7,2773]]){
+    const url=catalog.models[model].asset;
+    const root=applyArmorFilm(cloneForTeam(await load(url),'blue'));
+    const strips=robotStrips(root,url,armorLights(root)),release=mountMatrixArmor(strips,String(slot));
+    root.updateMatrixWorld(true);
+    const id='blue-'+slot,rigs=new Map([[id,root]]);
+    const scan=visionObstacles(rigs,'red-3');
+    for(let face=0;face<4;face++){
+      const panel=strips.plates[face],center=panel.getWorldPosition(new T.Vector3());
+      const n=new T.Vector3(0,0,1).transformDirection(panel.matrixWorld);
+      const eye=center.clone().addScaledVector(n,5);eye.y=.55;
+      const forward=center.clone().sub(eye).normalize();
+      const up=new T.Vector3(0,1,0).projectOnPlane(forward).normalize();
+      const lens={eye:xyz(eye),muzzle:xyz(eye),forward:xyz(forward),up:xyz(up)};
+      const sample=()=>{
+        const sight=plateSight({obstacles:[],terrain:[]},{...lens,blocked:scan({vision:eye},0,0)});
+        const normal=n.clone().applyAxisAngle(new T.Vector3(0,1,0),.18);
+        sight.consider(id,xyz(center.clone().addScaledVector(n,-.0031)),xyz(normal),face,0,.135,.125);
+        return sight.resolve(id,face);
+      };
+      assert.ok(sample()?.exposure>.9,model+' face '+face);
+      const cover=new T.Mesh(new T.BoxGeometry(.5,.5,.5));
+      cover.position.lerpVectors(eye,center,.5);cover.updateMatrixWorld(true);
+      rigs.set('red-4',cover);
+      assert.equal(sample(),null);
+      rigs.delete('red-4');
+      cover.geometry.dispose();cover.material.dispose();
+    }
+    release();
+  }
 });

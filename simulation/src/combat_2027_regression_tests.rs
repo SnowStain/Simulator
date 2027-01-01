@@ -216,6 +216,25 @@ fn fallback_kill_level_comes_from_average_experience() {
 }
 
 #[test]
+fn measured_lower_base_plates_match_the_displayed_lenses() {
+    let mut m = match_();
+    m.advance(&json!({"player_field":true,"step_base_armor":true}));
+    for team in ["red","blue"] {
+        let mut b = m.bases[team].clone();
+        b.armor_open = true;
+        let plates = m.field_plates_2027(&b,false);
+        assert_eq!(plates.len(),6);
+        for p in plates.iter().filter(|p| p.face<3) {
+            let angle = b.yaw + p.face as f64 * std::f64::consts::TAU / 3.0;
+            assert!((p.center[0]-b.x-0.299248555*angle.cos()).abs()<1e-6);
+            assert!((p.center[1]-b.y-0.299248555*angle.sin()).abs()<1e-6);
+            let z = if p.face==0 {0.348923713} else {0.345814713};
+            assert!((p.center[2]-b.z-z).abs()<1e-6);
+        }
+    }
+}
+
+#[test]
 fn measured_upper_base_plates_are_not_the_dart_receiver() {
     for (target, attacker) in [("blue","red"),("red","blue")] {
         let mut m = match_();

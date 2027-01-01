@@ -30,7 +30,7 @@ export function RobotGallery({armorStyle,onArmorChange,catalog,squad,team,initia
   const [variants,setVariants]=useState(initialSkin===undefined?squad.skins:{...squad.skins,[initial]:initialSkin});
   function resolve({id,skin}:Selection){
     const base=catalog.models[id],variant=catalog.builtin_skins?.find(s=>s.base_model===id&&s.id===skin);
-    return variant?{...base,asset:variant.asset,focus:variant.id==='taurus-national'?'单大 Yaw 带动云台和后置电脑仓转动':base.focus}:base;
+    return variant?{...base,asset:variant.asset,focus:variant.id==='taurus-national'?'小 Yaw 微调枪口，大 Yaw 带动后置电脑仓跟进':base.focus}:base;
   }
   const {active,target,select,main,onDraw,failed,prepare,idle}=useGallerySwitch(
     {id:initialRig?.baseModel??initial,name:initialRig?.name,skin:initialRig?undefined:variants[initial]},resolve);

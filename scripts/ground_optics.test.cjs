@@ -98,10 +98,10 @@ test('305 CAD neck and camera stay on the same rigid body across a fall, rise an
     old=r;
   }
 });
-for(const id of [2773,2774])test('Dual yaw follows, reverses and seeks with a stable bore '+id,async()=>{
+for(const id of [2773,2774,2775])test('Dual yaw follows, reverses and seeks with a stable bore '+id,async()=>{
   const d=designs[id],asset=await load(d.asset),fold=bindFoldingOmni(asset),optic=bindGroundOptics(asset);
   const get=name=>asset.getObjectByName(name),turret=get('Turret'),head=get('GunPitch');
-  const minor=get(id===2773?'SmallYaw':'TrimYaw'),limit=id===2773?Math.PI/18:.16;
+  const minor=get(id===2774?'TrimYaw':'SmallYaw'),limit=id===2774?.16:Math.PI/18;
   const at=seconds=>sentryTrack(id,seconds/5);
   assert.ok(at(.18).fine>.06);
   assert.ok(at(.74).fine>.1&&at(1.4).fine<.01&&at(1.56).fine<-.05);
@@ -119,12 +119,58 @@ for(const id of [2773,2774])test('Dual yaw follows, reverses and seeks with a st
   for(let i=0;i<=100;i++)sample(i/20);
   close(saved,sample(1.56));
   const frame=(aim,fine)=>({model_slot:id,heading:0,aim,
-    ...id===2773?{a234_trim_yaw:fine}:{tdt_major_yaw:(aim-fine+2*Math.PI)%(2*Math.PI)}});
+    ...id===2773?{a234_trim_yaw:fine}:id===2775?{taurus_trim_yaw:fine}:{tdt_major_yaw:(aim-fine+2*Math.PI)%(2*Math.PI)}});
   const a=frame(2*Math.PI-.04,.1),b=frame(.03,-.06);
   assert.ok(Math.abs(sentryFine(a,b,.5)+.02)<1e-8);
   assert.ok(Math.abs(sentryFine(a,b,.2)-sentryFine(b,a,.8))<1e-8);
   turret.rotation.y=.4;head.rotation.z=0;fold(1,undefined,undefined,.12);
-  assert.ok(Math.abs(minor.rotation.y+(id===2773?10:13)*Math.PI/180)<1e-8);
+  assert.ok(Math.abs(minor.rotation.y+(id===2773?10:id===2775?0:13)*Math.PI/180)<1e-8);
+});
+for(const id of [2736,2775])test('Taurus gallery splits moving plate aim and keeps the aft bay on major yaw '+id,async()=>{
+  const catalog=require('../player/catalog.json')['drive/models'];
+  const {galleryMotion}=require('../frontend/src/player/galleryMotion.ts');
+  const {galleryTarget}=require('../frontend/src/player/galleryTarget.ts');
+  const {gallerySight}=require('../frontend/src/player/gallerySight.ts');
+  const {displayScale}=require('../frontend/src/player/hangarView.ts');
+  const {clipsFor}=require('../frontend/src/player/showMotion.ts');
+  const {nationalTaurus}=require('../frontend/src/sentryYaw.ts');
+  const m={...catalog.models[id]};
+  const trim=model=>clipsFor(model).some(c=>c.label==='小轴微调');
+  if(id===2736){
+    assert.ok(!trim(m));
+    m.asset=catalog.builtin_skins.find(s=>s.id==='taurus-national').asset;
+  }
+  assert.ok(trim(m));
+  const asset=require('../frontend/src/customModels.ts').prepareRobotScene(await load(m.asset),m.asset,false);
+  const root=new T.Group();root.add(asset);root.scale.setScalar(displayScale);
+  const fold=bindFoldingOmni(asset,nationalTaurus(m)),optics=bindGroundOptics(asset);
+  const major=asset.getObjectByName('Turret'),bay=asset.getObjectByName('AftBay');
+  const minor=asset.getObjectByName(id===2736?'PitchMount':'SmallYaw'),head=asset.getObjectByName('GunPitch');
+  assert.equal(bay.parent,major);assert.equal(minor.parent,major);
+  const g=galleryMotion(m),s=g.state,sight=gallerySight(0,m),target=galleryTarget(true,m.muzzle_z_m+.035);
+  g.inputs.set('mouse2','自瞄');
+  let lo=0,hi=0,coarse=0;
+  for(let i=0;i<300;i++){
+    const old=s.fine;
+    g.update('',0,1/60,false);
+    major.rotation.y=s.yaw;head.rotation.z=s.pitch;
+    fold(0,undefined,undefined,s.fine);optics.steer(s.yaw,s.pitch);
+    const lens=optics.sample(sight.robot,s.yaw,s.pitch);
+    close(lens.direction,v(Math.cos(s.yaw)*Math.cos(s.pitch),Math.sin(s.pitch),-Math.sin(s.yaw)*Math.cos(s.pitch)));
+    assert.ok(Math.abs(minor.rotation.y)<=Math.PI/18+1e-9&&Math.abs(s.fine-old)<=1.5/60+1e-9);
+    assert.ok(Math.abs(major.rotation.y+minor.rotation.y-s.yaw)<1e-8);
+    lo=Math.min(lo,s.fine);hi=Math.max(hi,s.fine);coarse=Math.max(coarse,Math.abs(major.rotation.y));
+    target.root.position.set(s.range*displayScale,0,-s.offset*displayScale);
+    target.root.rotation.y=s.heading;
+    s.guidance=sight.acquire(lens,target.panels,g);
+  }
+  assert.ok(lo<0&&hi>0&&coarse>0,JSON.stringify({lo,hi,coarse}));
+  g.inputs.clear();const yaw=s.yaw;
+  for(let i=0;i<180;i++)g.update('',0,1/60,false);
+  assert.equal(s.fine,0);assert.equal(s.yaw,yaw);
+  major.rotation.y=.5;fold(1,undefined,undefined,.12);
+  assert.equal(minor.rotation.y,0);assert.equal(major.rotation.y,0);
+  target.dispose();
 });
 test('TDT low sight is rigid on major yaw while trim and bore move independently',async()=>{
   const d=designs[2774],asset=await load(d.asset),root=new T.Group();

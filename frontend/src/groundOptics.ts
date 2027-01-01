@@ -187,18 +187,29 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
   const ray=new T.Raycaster(),hits:T.Intersection[]=[];
   const end=new T.Vector3(),label=new T.Vector3();
   const local=new T.Ray(),inv=new T.Matrix4(),sphere=new T.Sphere();
+  // Reuse storage only. Rebuild world bounds from the current pose for each lens sample.
+  type Link={part:T.Mesh;id:string;bound:T.Sphere;dynamic:boolean;inverse?:T.Matrix4;ready:boolean};
+  const links:Link[]=[];
   let obstruction=false;
-  const test=(part:T.Object3D)=>{
+  const test=(part:T.Object3D,link?:Link)=>{
     if(obstruction||!(part instanceof T.Mesh))return;
     const g=part.geometry as T.BufferGeometry;
+    if(link&&!link.dynamic){
+      if(!ray.ray.intersectsSphere(link.bound)||ray.ray.origin.distanceToSquared(link.bound.center)>(ray.far+link.bound.radius)**2)return;
+    }
     if(part instanceof T.InstancedMesh||part instanceof T.SkinnedMesh||Array.isArray(part.material)||g.attributes.position.count<300){
       part.raycast(ray,hits);obstruction=hits.length>0;return;
     }
-    if(!g.boundingSphere)g.computeBoundingSphere();
-    sphere.copy(g.boundingSphere!).applyMatrix4(part.matrixWorld);
-    if(!ray.ray.intersectsSphere(sphere)||ray.ray.origin.distanceTo(sphere.center)>ray.far+sphere.radius)return;
-    inv.copy(part.matrixWorld).invert();
-    local.copy(ray.ray).applyMatrix4(inv);
+    if(link){
+      const inverse=link.inverse??=new T.Matrix4();
+      if(!link.ready){inverse.copy(part.matrixWorld).invert();link.ready=true;}
+      local.copy(ray.ray).applyMatrix4(inverse);
+    }else{
+      if(!g.boundingSphere)g.computeBoundingSphere();
+      sphere.copy(g.boundingSphere!).applyMatrix4(part.matrixWorld);
+      if(!ray.ray.intersectsSphere(sphere)||ray.ray.origin.distanceTo(sphere.center)>ray.far+sphere.radius)return;
+      local.copy(ray.ray).applyMatrix4(inv.copy(part.matrixWorld).invert());
+    }
     if(!g.boundingBox)g.computeBoundingBox();
     if(!local.intersectsBox(g.boundingBox!))return;
     const tree=sightTree(g);
@@ -207,25 +218,34 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
   };
   return (lens:GroundPose,dx:number,dz:number):NonNullable<VisionPose['blocked']>=>{
     let last:[number,number,number]|undefined,previous:string|undefined,hasLabel=false;
-    const nearby:{part:T.Mesh;targetMesh:boolean;self:boolean}[]=[];
+    let count=-1;
+    const nearby:Link[]=[];
     const line=new T.Line3(),closest=new T.Vector3(),bounds=new T.Box3(),axis=new T.Ray();
     const shift=new T.Vector3();
-    return (point,target,visible,center)=>{
+    let matrixPanel:T.Object3D|undefined,lastFace:number|undefined;
+    return (point,target,visible,center,face,u,v)=>{
       ray.ray.origin.copy(lens.vision);
       end.set(point[0]-dx,point[2],point[1]-dz);
       const panel=target===undefined?undefined:rigs.get(target);
       let labelled=false;
-      const reuse=center&&last===center&&previous===target;
+      const reuse=center&&last===center&&previous===target&&lastFace===face;
       if(reuse){
         labelled=hasLabel;
         if(labelled)end.add(shift);
       }else if(panel){
         if(center)end.set(center[0]-dx,center[2],center[1]-dz);
         if(!panel.visible)return true;
+        // The STEP lens lies on local Z=0. Legacy number pivots can be
+        // behind it, and the rendered chassis may have moved since the tick.
+        matrixPanel=face===undefined?undefined:panel.getObjectByName('MatrixArmor'+face);
+        if(matrixPanel){
+          labelled=true;
+          ray.ray.direction.setFromMatrixPosition(matrixPanel.matrixWorld);
+        }
         // Match the closest number within one plate width of the physics datum.
         // Test the rendered surface before sending the physics face to the solver.
         let nearest=.135;
-        panel.traverseVisible(node=>{
+        if(!matrixPanel)panel.traverseVisible(node=>{
           if(node instanceof T.Mesh||!node.name.startsWith('ArmorNumber'))return;
           label.setFromMatrixPosition(node.matrixWorld);
           const gap=label.distanceTo(end);
@@ -243,9 +263,13 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
         }
       }
 
+      if(!panel)matrixPanel=undefined;
+      if(matrixPanel&&u!==undefined&&v!==undefined){
+        end.set(u,v,0).applyMatrix4(matrixPanel.matrixWorld);
+      }
       if(center&&!labelled)end.set(point[0]-dx,point[2],point[1]-dz);
       if(center&&!reuse){
-        last=center;previous=target;hasLabel=labelled;
+        last=center;previous=target;lastFace=face;hasLabel=labelled;
         nearby.length=0;
         line.start.copy(lens.vision);
         line.end.set(center[0]-dx,center[2],center[1]-dz);
@@ -254,24 +278,40 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
         axis.origin.copy(line.start);
         axis.direction.subVectors(line.end,line.start).normalize();
         // Cull against the whole plate once per observation, never across frames.
-        for(const [id,rig] of rigs)rig.traverseVisible(part=>{
-          if(!(part instanceof T.Mesh))return;
-          if(!(part instanceof T.InstancedMesh||part instanceof T.SkinnedMesh)){
+        if(count<0){
+          count=0;
+          for(const [id,rig] of rigs)rig.traverseVisible(part=>{
+            if(!(part instanceof T.Mesh))return;
+            const link=links[count]??={part,id,bound:new T.Sphere(),dynamic:false,ready:false};
+            count++;
+            link.part=part;link.id=id;link.ready=false;
+            link.dynamic=part instanceof T.InstancedMesh||part instanceof T.SkinnedMesh;
+            if(link.dynamic)return;
             const g=part.geometry;
             if(!g.boundingSphere)g.computeBoundingSphere();
-            sphere.copy(g.boundingSphere).applyMatrix4(part.matrixWorld);
-            line.closestPointToPoint(sphere.center,true,closest);
-            if(closest.distanceTo(sphere.center)>sphere.radius+radius)return;
+            link.bound.copy(g.boundingSphere).applyMatrix4(part.matrixWorld);
+          });
+          links.length=count;
+        }
+        for(let i=0;i<count;i++){
+          const {part,bound:sphere,dynamic}=links[i];
+          if(!dynamic){
+            const g=part.geometry;
+            const reach=sphere.radius+radius;
+            const along=closest.subVectors(sphere.center,line.start).dot(axis.direction);
+            if(along < -reach||along>length+reach)continue;
+            closest.addScaledVector(axis.direction,-Math.max(0,Math.min(length,along)));
+            if(closest.lengthSq()>reach*reach)continue;
             // Bound the cone radius at the far side of the link. Near the
             // lens it is millimetres wide even for a distant wide plate.
             const far=sphere.center.distanceTo(line.start)+sphere.radius;
             const padding=length>radius?radius*Math.min(1,far/(length-radius)):radius;
             if(!g.boundingBox)g.computeBoundingBox();
-            bounds.copy(g.boundingBox).applyMatrix4(part.matrixWorld).expandByScalar(padding);
-            if(!axis.intersectsBox(bounds))return;
+            bounds.copy(g.boundingBox!).applyMatrix4(part.matrixWorld).expandByScalar(padding);
+            if(!axis.intersectsBox(bounds))continue;
           }
-          nearby.push({part,targetMesh:id===target,self:id===observer});
-        });
+          nearby.push(links[i]);
+        }
       }
       if(labelled&&visible&&!visible([end.x+dx,end.z+dz,end.y]))return true;
       const d=ray.ray.direction.copy(end).sub(lens.vision);
@@ -282,11 +322,12 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
         // Clear only the camera cover. The 2771 glass is 1 mm ahead of
         // the pupil. A barrel or arm farther along the ray still masks it.
         const glass=.001001/Math.max(.5,lens.visionForward?.dot(d)??1);
-        for(const {part,targetMesh,self} of nearby){
+        for(const link of nearby){
+          const self=link.id===observer,targetMesh=link.id===target;
           ray.ray.origin.copy(lens.vision);
           if(self)ray.ray.origin.addScaledVector(d,glass);
           ray.far=distance-(self?glass:0)-(targetMesh?(labelled?1e-6:.125/2):0);
-          test(part);
+          test(link.part,link);
           if(obstruction)return true;
         }
         return false;

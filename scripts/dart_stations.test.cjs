@@ -442,7 +442,11 @@ test('each base has six fixed small stickers, plus the moving four-hole detector
   const [model,crown]=await Promise.all([load('/assets/base-ch4.glb'),load(BASE_RECEIVER)]);
   for(const side of ['red','blue']){
     const asset=team.cloneForTeam(withSidePlates(model),side),lower=new THREE.Group();
-    for(let i=0;i<3;i++)lower.add(asset.getObjectByName('LowerArmor_'+i));
+    for(let i=0;i<3;i++){
+      const mount=asset.getObjectByName('LowerArmor_'+i);
+      require('../frontend/src/matrixArmor.ts').alignLowerMount(mount,i);
+      lower.add(mount);
+    }
     asset.add(lower,crown.clone());
     const map=new THREE.Texture(),special=new THREE.Texture();
     const dispose=installBaseStickers(asset,map,special);
@@ -475,11 +479,17 @@ test('each base has six fixed small stickers, plus the moving four-hole detector
       assert.equal(plate.parent,i<3?lower:top.parent.parent);
       assert.equal(plate.userData.stepSolidId,4846161);
       const pos=new THREE.Vector3().setFromMatrixPosition(plate.matrix);
-      assert.ok(pos.x*Math.cos(i*2*Math.PI/3)+pos.z*Math.sin(i*2*Math.PI/3)>.13);
+      const expectedRadius=[.299248555,.299248555,.299248555,.13426919,.1291256,.1291238];
+      assert.ok(Math.abs(Math.hypot(pos.x,pos.z)-expectedRadius[i])<1e-5);
+      const sticker=new THREE.Matrix4();
+      (i<3?bottom:top).getMatrixAt(i<3?[0,2,1][i]:i-3,sticker);
+      assert.ok(pos.distanceTo(new THREE.Vector3().setFromMatrixPosition(sticker))<1e-6);
       if(i<3){
+        assert.ok(Math.abs(Math.hypot(pos.x,pos.z)-.29924855495773437)<1e-6);
+        assert.ok(Math.abs(pos.y-(i===0?.348923713:.345814713))<1e-6);
         plate.updateMatrixWorld();
         assert.ok(Math.abs(new THREE.Box3().setFromObject(plate,true).min.y-(i===0?.281109:.278))<1e-6);
-      }else assert.ok(Math.abs(pos.y-.88390245)<1e-6);
+      }else assert.ok(Math.abs(pos.y-.8793045332)<1e-6);
       plate.onBeforeRender();
       assert.equal(plate.material.emissiveIntensity===0,i===4);
     }

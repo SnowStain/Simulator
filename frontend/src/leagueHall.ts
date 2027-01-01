@@ -354,7 +354,9 @@ function fixtureGlow(display:THREE.Vector3){
       varying vec3 hue;
       void main(){
         float r=dot(point,point);
-        gl_FragColor=vec4(hue,.135*exp2(-6.*r)+.36*exp2(-43.*r));
+        float core=exp2(-43.*r);
+        gl_FragColor=vec4(mix(hue,vec3(max(hue.r,max(hue.g,hue.b))),.16*core),
+          (.135*exp2(-5.*r)+.36*core)*(1.-smoothstep(.64,1.,r)));
       }`,
   });
   const mesh=new THREE.Mesh(g,mat);

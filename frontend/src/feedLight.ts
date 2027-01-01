@@ -17,7 +17,7 @@ const material=new THREE.ShaderMaterial({
   fragmentShader:`
     varying float light;
     void main(){
-      gl_FragColor=vec4(0.29,1.,0.045,light);
+      gl_FragColor=vec4(mix(vec3(.23,1.,.037),vec3(.74,1.,.48),light*light),light);
       #include <colorspace_fragment>
     }`
 });

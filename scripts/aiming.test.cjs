@@ -242,3 +242,85 @@ test('a held lock requires half of one face through the live camera',()=>{
     }
   }
 });
+
+test('nearby target tiers override a held central lock and skip blocked targets',()=>{
+  const structure=y=>({hp:10,armor_plates:[{center:[9,y,.4],normal:[-1,0,0],face:0,width:.135,height:.125}]});
+  const robots=[7,4,3,1].map(slot=>chassis({id:'blue-'+slot,slot,y:slot===1?7.9:slot===3?7.8:7.5}));
+  const f=frame({robots,bases:{blue:structure(7.3)},outposts:{blue:structure(7.5)}});
+  const hidden=new Set(),lens={...lensAt(),blocked:(_,id)=>hidden.has(id)};
+  for(const id of ['blue-1','blue-4','blue-3','blue-7','blue_base','blue_outpost']){
+    assert.equal(aiming.lockTarget(shooter,robots,f.court,lens,f,'blue_outpost')?.id,id);
+    hidden.add(id);
+  }
+  assert.equal(aiming.lockTarget(shooter,robots,f.court,lens,f),null);
+});
+
+test('one chassis retains the observed face through small diagonal oscillations',()=>{
+  const t=chassis({}),f=frame(),lens=lensAt();
+  let face;
+  for(const deg of [40,46,44,46,44,50]){
+    const a=deg*Math.PI/360;
+    t.quaternion=[0,0,Math.sin(a),Math.cos(a)];
+    face=aiming.lockTarget(shooter,[t],f.court,lens,f,t.id,face).plate.face;
+    assert.equal(face,deg===50?1:2);
+  }
+});
+
+test('both spin directions pre-aim a currently back-facing plate and release after reset',()=>{
+  const {LocalPlateTrack}=require('../frontend/src/mobile/training.ts');
+  for(const sign of [-1,1]){
+    const w=sign*6,a=-sign*10*Math.PI/360;
+    const t=chassis({x:7,angular_velocity:[0,0,w],quaternion:[0,0,Math.sin(a),Math.cos(a)]});
+    const f=frame({robots:[t],time:0}),track=new LocalPlateTrack(),r={...shooter};
+    const observed=aiming.lockTarget(r,[t],f.court,lensAt(),f);
+    assert.equal(observed.plate.face,2);
+    const sample=()=>track.sample(f,r,t.id,observed.plate.point,lensAt().muzzle);
+    const shot=sample();
+    assert.equal(shot.plannedFace,sign>0?1:3);
+    assert.ok(aiming.robotFaces(t,lensAt().eye).find(p=>p.face===shot.plannedFace).score<0);
+    assert.equal(shot.ready,false);
+    r.aim=shot.aim;
+    assert.equal(sample().ready,true);
+    f.court=court([box(4,7,.5,1)]);
+    assert.equal(sample().ready,false);
+    track.reset();
+    f.court=court();
+    assert.equal(sample().ready,false);
+  }
+});
+
+test('continuous spin hands off once per quarter turn in either direction',()=>{
+  const {LocalPlateTrack}=require('../frontend/src/mobile/training.ts');
+  for(const sign of [-1,1]){
+    const w=sign*2*Math.PI,r={...shooter},t=chassis({x:7,angular_velocity:[0,0,w]});
+    const f=frame({robots:[t]}),track=new LocalPlateTrack(),lens=lensAt();
+    let face,planned,changes=0,early=0,ready=0;
+    for(let i=0;i<=60;i++){
+      f.time=i*.05;
+      const a=w*f.time/2;
+      t.quaternion=[0,0,Math.sin(a),Math.cos(a)];
+      const lock=aiming.lockTarget(r,[t],f.court,lens,f,t.id,face);
+      face=lock.plate.face;
+      const shot=track.sample(f,r,t.id,lock.plate.point,lens.muzzle);
+      if(planned!==undefined&&planned!==shot.plannedFace){
+        assert.equal(shot.plannedFace,(planned+4-sign)%4);
+        changes++;
+        if(aiming.robotFaces(t,lens.eye).find(p=>p.face===shot.plannedFace).score<0)early++;
+      }
+      planned=shot.plannedFace;
+      r.aim=shot.aim;
+      if(shot.ready)ready++;
+    }
+    assert.equal(changes,12);
+    assert.equal(early,12);
+    assert.ok(ready>0);
+  }
+});
+
+test('raising the reticle to an outpost releases the lower base even if both are visible',()=>{
+  const structure=z=>({hp:10,armor_plates:[{center:[9,7.5,z],normal:[-1,0,0],face:0,width:.135,height:.125}]});
+  const f=frame({bases:{blue:structure(.4)},outposts:{blue:structure(2)}});
+  const pick=(pitch,held)=>aiming.lockTarget(shooter,[],f.court,lensAt(0,pitch),f,held).id;
+  assert.equal(pick(0,'blue_outpost'),'blue_base');
+  assert.equal(pick(Math.atan2(2-.635,7),'blue_base'),'blue_outpost');
+});

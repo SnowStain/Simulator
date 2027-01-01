@@ -27,7 +27,7 @@ export {MiniMap} from './MiniMap';
 // ---------------------------------------------------------------- director
 // Turns frames and events into the transient broadcast call-outs: banners, event cards and the kill feed.
 export const KILL_BANNER_MS=3000;
-export type Callout={cue?:KillCue;ace?:boolean;key:string;kind:'banner'|'toast'|'kill';team:TeamId;at:number;life:number;title:string;detail?:string;chips?:string[];icon?:'assembly'|'rune'|'outpost'|'revive';robot?:string;killer?:string;victim?:string};
+export type Callout={cue?:KillCue;ace?:boolean;key:string;kind:'banner'|'toast'|'kill';team:TeamId;at:number;life:number;title:string;detail?:string;chips?:string[];icon?:'assembly'|'rune'|'outpost'|'revive';robot?:string;killer?:string;victim?:string;tick?:number};
 export class BroadcastDirector{
   items:Callout[]=[];private last:Frame|null=null;private seen=new Set<string>();private serial=0;
   // Sides whose fortress capture has already been announced, so a dropped snapshot cannot swallow
@@ -48,7 +48,11 @@ export class BroadcastDirector{
   // Filter before taking the latest event. An unrelated kill must not replace a personal one.
   headline(now:number,fpvId?:string){
     const clock=this.pausedAt??now;
-    const item=this.active('kill',clock,fpvId).at(-1);
+    const active=this.active('kill',clock,fpvId);
+    const latest=active.at(-1);
+    // In a same-tick trade, both drivers should see their own takedown.
+    const item=fpvId&&latest?.victim===fpvId
+      ?active.filter(c=>c.tick===latest.tick&&c.killer===fpvId).at(-1)??latest:latest;
     if(!item)return;
     const elapsed=clock-item.at;
     const follow=item.ace&&elapsed>=KILL_BANNER_MS;
@@ -94,7 +98,7 @@ export class BroadcastDirector{
         const team=killer?.team??(victim?other(victim.team):e.killer?.startsWith('red')?'red':'blue');
         const cues=announcements.filter(c=>c.key===killKey(e)+':'+c.cue);
         const cue=cues[0]?.cue,ace=cues.length>1&&cues.some(c=>c.cue==='aced');
-        this.push({kind:'kill',team,life:ace?2*KILL_BANNER_MS:5200,title:'摧毁',killer:e.killer,victim:e.robot,cue,ace},0,this.clock==='match'&&frame?(e.time??frame.time)*1000:undefined);
+        this.push({kind:'kill',team,tick:e.tick,life:ace?2*KILL_BANNER_MS:5200,title:'摧毁',killer:e.killer,victim:e.robot,cue,ace},0,this.clock==='match'&&frame?(e.time??frame.time)*1000:undefined);
       }
       else if(e.type==='respawn'&&e.robot&&e.instant){const side=team||(e.robot.startsWith('red-')?'red':'blue');this.push({kind:'toast',team:side,robot:e.robot,life:4200,icon:'revive',title:`${TEAM_LABEL[side]} ${e.robot.split('-')[1]}号满血复活`,chips:[`花费 ${e.cost??'—'} 金币`,'3秒无敌']});}
       else if(e.type==='assembly_success'&&team){const d=Number(payload.difficulty)||1,cap=(frame?.teams[team] as {level_cap?:number}|undefined)?.level_cap;
