@@ -105,7 +105,10 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
     await setting('按键');
     await dialog.getByLabel('前进').selectOption('KeyS');
     assert.equal(await dialog.getByLabel('后退').inputValue(),'KeyW');
+    await dialog.getByLabel('超电加速').selectOption({label:'Shift'});
+    assert.equal(await dialog.getByLabel('底盘自旋').inputValue(),'KeyC');
     await setting('恢复默认键位');
+    assert.equal(await dialog.getByLabel('底盘自旋').inputValue(),'ShiftLeft');
     await setting('语言');
     for(const [name,title] of [['English','Settings'],['日本語','設定'],['繁體中文','遊戲設定'],['简体中文','游戏设置']]){
       await setting(name);

@@ -1,4 +1,4 @@
-import {tr,keyLabel,movement} from './player/options';
+import {tr,keyLabel,movement,aimKeys} from './player/options';
 import {createContext,useContext,useEffect,useRef,useState} from 'react';
 import {Settings,Monitor,Radio,Cpu,Keyboard,Signal,Coins,Flag,Gamepad2,Maximize2,Minimize2,RotateCcw,Volume2,VolumeX,X} from 'lucide-react';
 import {cargoLabel,unitsOnBoard,ROLE_NAMES,type Frame,type Robot} from './types';
@@ -215,10 +215,10 @@ export function DriveMenu({league,portrait,lan,robot,paused,canBuy,atSupply,mask
         </div>:<>
         <div className="pilot-hints-title">{tr('驾驶操作','駕駛操作','Driving controls','操縦方法')}</div>
         <div className="pilot-keys">
-          <span><kbd>{movement()}</kbd>{tr('移动底盘','移動底盤','Move','移動')}</span><span><kbd>鼠标 / 方向键</kbd>{tr('转动云台','轉動雲台','Aim','照準')}</span>
+          <span><kbd>{movement()}</kbd>{tr('移动底盘','移動底盤','Move','移動')}</span><span><kbd>鼠标 / {aimKeys()}</kbd>{tr('转动云台','轉動雲台','Aim','照準')}</span>
           {armed&&<><span><kbd>{tr('左键','左鍵','Left click','左クリック')}</kbd>{tr('开火','開火','Fire','射撃')}</span><span><kbd>{tr('按住右键','按住右鍵','Hold right click','右長押し')}</kbd>{runeOperator(robot)?'自瞄追踪':'辅助瞄准装甲'}</span></>}
           <span><kbd>{keyLabel('KeyC')}</kbd>{balanceInfantry(robot.model_slot)?'超电加速':'超电输出 200 W'}</span>
-          <span><kbd>Shift</kbd>自旋，{keyLabel('KeyA')} / {keyLabel('KeyD')} 换向</span>
+          <span><kbd>{keyLabel('ShiftLeft')}</kbd>自旋，{keyLabel('KeyA')} / {keyLabel('KeyD')} 换向</span>
           {(legs||armed)&&<span><kbd>{keyLabel('Space')}</kbd>{legs?tr('跳跃','跳躍','Jump','ジャンプ'):tr('开火','開火','Fire','射撃')}</span>}
           {balanceInfantry(robot.model_slot)&&<span><kbd>{keyLabel('KeyZ')}</kbd>大跳 · 松开可再跳</span>}
           {balanceInfantry(robot.model_slot)&&<span><kbd>{keyLabel('KeyU')}</kbd>{tr('显示 / 隐藏起跳线','顯示 / 隱藏起跳線','Toggle jump guide','踏切線切替')}</span>}
@@ -231,11 +231,11 @@ export function DriveMenu({league,portrait,lan,robot,paused,canBuy,atSupply,mask
           {!league&&runeOperator(robot)&&<span><kbd>{keyLabel('KeyQ')}</kbd>{tr('装甲板 / 能量机关自瞄','裝甲板 / 能量機關自瞄','Armor / rune aim','装甲・ルーン照準')}</span>}
           {robot.role==='heavy'&&<>
             <span><kbd>{keyLabel('KeyQ')}</kbd>车头 / 车尾跟随</span>
-            {league?<span><kbd>I</kbd>工作台拆除发射机构</span>:<><span><kbd>I</kbd>按住取矿或选择装配</span><span><kbd>Shift + I</kbd>双臂重装归还一枚</span></>}<span><kbd>按住 J</kbd>工位安装 42 mm</span>
-            <span><kbd>R</kbd>吊射瞄具</span>
+            {league?<span><kbd>{keyLabel('KeyI')}</kbd>工作台拆除发射机构</span>:<><span><kbd>{keyLabel('KeyI')}</kbd>按住取矿或选择装配</span><span><kbd>{keyLabel('ShiftLeft')} + {keyLabel('KeyI')}</kbd>双臂重装归还一枚</span></>}<span><kbd>按住 {keyLabel('KeyJ')}</kbd>工位安装 42 mm</span>
+            <span><kbd>{keyLabel('KeyR')}</kbd>吊射瞄具</span>
             {robot.dual_launcher&&<span><kbd>{keyLabel('KeyE')}</kbd>起身 / 收起</span>}
           </>}
-          {sentry&&<span><kbd>按住 Y</kbd>鼠标选姿态，松开确认</span>}
+          {sentry&&<span><kbd>按住 {keyLabel('KeyY')}</kbd>鼠标选姿态，松开确认</span>}
           <span><kbd>P</kbd>关闭菜单并继续操控</span>
           <p>底部箭头指向车头。{armed&&'圆弧表示枪管热量。接近上限时自动停火。'}{league?'在己方补给区购弹、回血，争夺中央和高地。':'脱战 6 秒后可远程补给。'}{robot.role==='heavy'?'装好 42 mm 后可使用吊射，准星表示落点。':''}</p>
         </div></>}

@@ -190,6 +190,18 @@ test('the P menu shows the mouse-only gimbal setting and a reset action',()=>{
   assert.doesNotMatch(render(),/云台灵敏度/);
 });
 
+test('driver badges, pause help and the return chord use the saved layout',()=>{
+  const {options,assign,saveOptions}=imports['./player/options'];
+  const keys=assign(assign(assign(options.keys,'KeyC','ShiftLeft'),'KeyI','KeyB'),'KeyY','KeyG');
+  saveOptions({...options,keys});
+  try{
+    assert.match(render(),/<kbd>C<\/kbd>自旋/);
+    assert.match(render(),/<kbd>Shift<\/kbd>超电/);
+    assert.match(render({role:'heavy'},true),/<kbd>C \+ B<\/kbd>双臂重装归还一枚/);
+    assert.match(render({role:'sentry'}),/<kbd>按住 G<\/kbd>姿态轮盘/);
+  }finally{saveOptions(options);}
+});
+
 test('the 305 lists U in its menu and cockpit and leaves the jump line to the scene',()=>{
   assert.match(render({model_slot:305},true),/<kbd>U<\/kbd>显示 \/ 隐藏起跳线/);
   assert.doesNotMatch(render({model_slot:2733},true),/起跳线/);

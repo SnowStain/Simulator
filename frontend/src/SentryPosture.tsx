@@ -1,3 +1,4 @@
+import {keyLabel} from './player/options';
 import {useImperativeHandle,useRef,useState,type Ref} from 'react';
 import {Swords,Shield,Move} from 'lucide-react';
 import type {Robot} from './types';
@@ -101,9 +102,9 @@ export function PostureWheel({ref,robot,time,anchor}:{ref:Ref<PostureWheelInput>
   const {cooldown}=postureWindow(robot,current,time);
   const exhausted=hover?.boost&&postureWindow(robot,hover.id,time).enhancedLeft===0;
   const hint=cooldown>0?`冷却 ${cooldown.toFixed(1)} s`:exhausted?'强化已用尽'
-    :anchor?(hover?'松手确认':'松手取消'):hover?'松开 Y 确认':'移动鼠标选择';
+    :anchor?(hover?'松手确认':'松手取消'):hover?`松开 ${keyLabel('KeyY')} 确认`:'移动鼠标选择';
   return <div className={'posture-wheel'+(anchor?' touch-wheel':'')} style={anchor?.style} role="dialog" aria-label="更换哨兵姿态">
-    <svg ref={dial} viewBox="-240 -240 480 480" textAnchor="middle" role="listbox" aria-label={anchor?'滑动选择姿态，松手确认，滑回中心取消':'松开 Y 选择姿态，移回中心取消'}>
+    <svg ref={dial} viewBox="-240 -240 480 480" textAnchor="middle" role="listbox" aria-label={anchor?'滑动选择姿态，松手确认，滑回中心取消':`松开 ${keyLabel('KeyY')} 选择姿态，移回中心取消`}>
       {sectors.map(s=>{
         const {cooldown,enhancedLeft,decayed}=postureWindow(robot,s.id,time);
         const disabled=cooldown>0||s.boost&&enhancedLeft===0;

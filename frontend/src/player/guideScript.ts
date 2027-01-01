@@ -20,26 +20,26 @@ export function briefing(d:Drill,f:Frame,route:RouteCue){
         r.ammo?c+' 加速':keyLabel('KeyO')+' 打开购弹面板',
         r.ammo?'超电　'+Math.round(r.supercap_energy_j??0)+' J':start+'　'+r.ammo+' 发',
         '弹药到手！超电能短时加速，赶路、抢点、脱身都用得上。'];
-      case 'spin':return ['底盘转，准星稳','小陀螺能让对手更难连续打中同一块装甲。盯住前方，试着让底盘转过半圈。','按住 Shift　'+keyLabel('KeyA')+' / '+keyLabel('KeyD')+' 选方向','底盘已转 '+Math.round(d.turning*180/Math.PI)+'°','看到了吗？底盘在转，云台仍能瞄准。别忘了留意超电余量。'];
+      case 'spin':return ['底盘转，准星稳','小陀螺能让对手更难连续打中同一块装甲。盯住前方，试着让底盘转过半圈。','按住 '+keyLabel('ShiftLeft')+'　'+keyLabel('KeyA')+' / '+keyLabel('KeyD')+' 选方向','底盘已转 '+Math.round(d.turning*180/Math.PI)+'°','看到了吗？底盘在转，云台仍能瞄准。别忘了留意超电余量。'];
       case 'climb':return ['对准路沿，上公路','向公路方向转动云台，正对路沿加速登阶。3 秒内从低处依次压过两张公路卡，就能拿到防御增益。',w+' + '+keyLabel('KeyX')+' 按住登阶',d.climbed?'越过路沿，继续前进':'前方路沿　↑','公路跨越成功！防御 +25%，持续 5 秒，冷却 15 秒。首次完成这一类地形跨越还得 300 经验。'];
       case 'jump':return ['大跳越过第一道凸起','沿箭头助跑，腾空越过减速带第一道凸起再落地。',keyLabel('KeyZ')+' 大跳','公路起跳区','漂亮！平步跨过了减速带。地形增益要按顺序压卡，原地跳不会加成。'];
       case 'rune':return ['点亮五片，激活机关',f.runes.red.status==='activating'?'每亮一片就跟踪、单发。等下一片亮起再打，打到暗片会重置。':'停稳后抬头看机关。切到能量机关自瞄，再长按启动。',
         f.runes.red.status==='activating'?'按住右键追踪　每片点一次左键':keyLabel('KeyQ')+' 切换自瞄　'+keyLabel('KeyF')+' 按住 2 秒',
         '亮片　'+f.runes.red.hit_count+' / 5','机关激活！小能量机关提供 45 秒 25% 防御，经验翻倍。转向公路，沿箭头去登阶。'];
-      case 'ore':return ['重装，夹稳这枚矿','对准取矿口了！刹稳，保持车头不动，让机械臂靠近、夹紧，再收进仓。','按住 I 取矿','已入仓　'+(r.carried_units??0)+' 枚','矿石入仓！接下来，自己开到中央装配区，把矿交到工位。'];
+      case 'ore':return ['重装，夹稳这枚矿','对准取矿口了！刹稳，保持车头不动，让机械臂靠近、夹紧，再收进仓。','按住 '+keyLabel('KeyI')+' 取矿','已入仓　'+(r.carried_units??0)+' 枚','矿石入仓！接下来，自己开到中央装配区，把矿交到工位。'];
       case 'exchange':return [d.selected?'一级装配':'把矿交到工位',
         !d.selected?'打开装配菜单，选择一级装配。刹稳车，别让矿石错过插口。':d.coreStep===6?'矿石插到底了。确认装配，看看重装的血量上限。':
           d.coreStep===2?'对准插口了。沿工位的负 X 方向插入，等机械臂停稳。':'机械臂正在卸矿，保持底盘稳定。',
-        !d.selected?'I 打开装配面板，点选一级':d.waiting?'点选「'+(d.coreStep===2?'沿 −X 插入':'确认装配')+'」':'保持对位','重装生命　'+r.max_hp+' HP','兑矿成功！重装升至 '+r.level+' 级，生命上限 '+r.max_hp+'。队伍获得科技收益，完成三级装配还能提早解锁发射机构。'];
+        !d.selected?keyLabel('KeyI')+' 打开装配面板，点选一级':d.waiting?'点选「'+(d.coreStep===2?'沿 −X 插入':'确认装配')+'」':'保持对位','重装生命　'+r.max_hp+' HP','兑矿成功！重装升至 '+r.level+' 级，生命上限 '+r.max_hp+'。队伍获得科技收益，完成三级装配还能提早解锁发射机构。'];
       case 'command':return d.command.copy(f,touch);
-      case 'sentry':return ['哨兵，守住这条路','7 号哨兵有移动、防御、进攻三种姿态。赶路用移动，守点用防御，压制敌人用进攻。选防御姿态守住前哨。','按住 Y　移向防御后松开','哨兵姿态　'+(r.posture==='defense'?'防御':'待切换'),'防御姿态已生效。留意切换冷却，交火前就要想好进退路线。'];
+      case 'sentry':return ['哨兵，守住这条路','7 号哨兵有移动、防御、进攻三种姿态。赶路用移动，守点用防御，压制敌人用进攻。选防御姿态守住前哨。','按住 '+keyLabel('KeyY')+'　移向防御后松开','哨兵姿态　'+(r.posture==='defense'?'防御':'待切换'),'防御姿态已生效。留意切换冷却，交火前就要想好进退路线。'];
       case 'duel':return ['步兵点射 · 17 mm',aim+' 松开开火键能让枪管冷却。',fire,'蓝方 3 号　'+enemy.hp+' HP',
         '命中！'+hit+'。17 mm 基础伤害 20，实际扣血受装甲和增益影响。控好热量，过热会暂停射击。'];
       case 'outpost':return ['前哨站只剩 40 点','队友已经压低蓝方前哨站血量。瞄准前哨站装甲，补上最后几发，让蓝方失去完全控制。',fire,'蓝方前哨站　'+f.outposts.blue.hp+' HP','蓝方只剩临时控制，基地失去无敌保护。拆掉建筑还没占下阵地，接下来要进点。'];
       case 'point':return ['占下蓝方前哨阵地','你在蓝方中央卡上，稳住 5 秒。双方同时在场会暂停进度，离开会倒退。看上方控制度。','停车守点　Tab 查看战况','占领　'+(f.positions?.blue_outpost.controller==='red'?5:f.positions!.blue_outpost.progress).toFixed(1)+' / 5 秒',
         '我方重建了 500 血的前哨站！同时控制两处前哨阵地，每秒 +1 控制度。同时控制两处基地阵地，每秒再 +3。'];
       case 'fortress':return ['站堡垒，打开基地装甲','开赛满 3 分钟，且我方控制蓝方前哨阵地，才能启用敌方堡垒。站满 10 秒，离开超过 3 秒会清零。','停车守点　Tab 查看战况','堡垒　'+(r.fortress_hold??0).toFixed(1)+' / 10 秒','基地装甲打开了！占领过程中你会更容易受伤，实战要让队友掩护。飞镖也能打开装甲。'];
-      case 'fit':return ['装上 42 mm 发射机构',((r.model_slot??r.slot)===2712?'在工作台按住 J 装头 6 秒，随后自动初始化 5 秒。':'在工作台按住 J 拆臂、装头，各需 4 秒。拆完臂可中断，装头后自动初始化 4 秒。')+(l?'完成后试射一发定装。':''),r.launcher==='fitted'?'左键试射定装':launcherStage(r)?.automatic?'可松开 J':'按住 J 安装',launcherStage(r)?.text??('安装　'+Math.min(100,Math.round((r.launcher_progress??0)*100))+'%'),
+      case 'fit':return ['装上 42 mm 发射机构',((r.model_slot??r.slot)===2712?'在工作台按住 '+keyLabel('KeyJ')+' 装头 6 秒，随后自动初始化 5 秒。':'在工作台按住 '+keyLabel('KeyJ')+' 拆臂、装头，各需 4 秒。拆完臂可中断，装头后自动初始化 4 秒。')+(l?'完成后试射一发定装。':''),r.launcher==='fitted'?'左键试射定装':launcherStage(r)?.automatic?'可松开 '+keyLabel('KeyJ'):'按住 '+keyLabel('KeyJ')+' 安装',launcherStage(r)?.text??('安装　'+Math.min(100,Math.round((r.launcher_progress??0)*100))+'%'),
         '发射机构已就位，重装生命上限 '+r.max_hp+'。大弹丸单发威力强，射速慢，先瞄准再出手。'];
       case 'heavy':return ['重装追击 · 42 mm','刚才那台蓝方步兵还在，换重装收尾。大弹丸飞得慢，下坠更明显。盯住装甲，持续射击直到击毁。',fire,'蓝方 3 号　'+enemy.hp+' HP',
         hit+'，击毁！42 mm 基础伤害 200。'+(l?'蓝方阵亡一台，扣 10 点控制度。':'对方暂时失去火力，要等复活才能重新参战。趁这段时间进攻基地！')];

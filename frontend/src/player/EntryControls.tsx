@@ -1,4 +1,4 @@
-import {tr} from './options';
+import {keyLabel,tr} from './options';
 import {useEffect,useRef,useState} from 'react';
 import type {Robot,Season,Prematch} from '../types';
 import type {DriverConnection,PerformanceProfile} from './transport';
@@ -12,7 +12,7 @@ export function EntryControls({league,robot,season,seat,onSelection,stage,check,
   robot:Robot;season:Season;check:Prematch;stage:'self_check'|'countdown';paused:boolean;connection:DriverConnection;report:(e:Error)=>void;
 }){
   if(league&&stage==='countdown')return <div className="drive-countdown-rule" role="status">
-    倒计时期间锁定操控 · 开赛后在己方补给区{touch?'点「购弹」':'按 O 购弹'}
+    倒计时期间锁定操控 · 开赛后在己方补给区{touch?'点「购弹」':`按 ${keyLabel('KeyO')} 购弹`}
   </div>;
   if(stage==='countdown')return <div className={'drive-countdown-rule'+(check.outside&&robot.role!=='aerial'?' penalty':'')} role="status">
     {robot.role==='aerial'?(touch?'指挥席就绪 · 开赛后点「指挥」下达任务':'指挥席就绪 · M 切换地图，J 指挥哨兵，L 选靶，再按 L 确认开舱'):check.outside?<strong style={{color:'#ff7373'}}>{robot.slot}{tr(' 号超出己方基地 5 米范围，开赛红牌生效',' 號超出己方基地 5 公尺範圍，開賽紅牌生效',' is beyond 5 m. Red card at match start.',' 番機は基地から5 mを超えています。開始時にレッドカードが適用されます。')}</strong>:

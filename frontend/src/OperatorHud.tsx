@@ -135,19 +135,19 @@ export function RoleInstruments({robot:r,frame,legs,climb,spinning,boost,climbin
     </div>}
     <aside className="operator-modes" aria-label="底盘和兵种操作">
       <strong>{heavy?'HEAVY':sentry?'SENTRY':'CHASSIS'} MODE</strong>
-      {action('SHIFT',tr('自旋','自旋','Spin','旋回'),spinning)}
+      {action(keyLabel('ShiftLeft'),tr('自旋','自旋','Spin','旋回'),spinning)}
       {r.supercap_energy_j!==undefined&&action(keyLabel('KeyC'),tr('超电','超電','Boost','加速'),boost)}
       {ready&&climb&&action(keyLabel('KeyX'),tr('登阶','登階','Climb','段差'),climbing)}
       {ready&&legs&&action(keyLabel('Space'),tr('跳跃','跳躍','Jump','ジャンプ'),jumping&&!high)}
       {ready&&balance&&action(keyLabel('KeyZ'),tr('大跳','大跳','High jump','大ジャンプ'),jumping&&high)}
       {ready&&balance&&action(keyLabel('KeyU'),tr('起跳线','起跳線','Guide','踏切線'),marks)}
       {fold&&action(keyLabel('KeyE'),r.model_slot===2776?(folded?'升起云台':'降下云台'):low?(folded?'恢复常态':'降姿过洞'):(folded?'展开云台':'折叠云台'),folded)}
-      {heavy&&league&&launcher&&action('I','工作台拆除')}
-      {heavy&&!league&&action('I',assembly?'操作核心':'取矿 / 装配',!!r.unit_pickup||assembly)}
-      {heavy&&!launcher&&!stage?.automatic&&action('J',stage&&r.launcher!=='installing'?'长按装头':'长按安装',r.launcher==='installing')}
-      {heavy&&launcher&&action('R','吊射瞄具')}
+      {heavy&&league&&launcher&&action(keyLabel('KeyI'),'工作台拆除')}
+      {heavy&&!league&&action(keyLabel('KeyI'),assembly?'操作核心':'取矿 / 装配',!!r.unit_pickup||assembly)}
+      {heavy&&!launcher&&!stage?.automatic&&action(keyLabel('KeyJ'),stage&&r.launcher!=='installing'?'长按装头':'长按安装',r.launcher==='installing')}
+      {heavy&&launcher&&action(keyLabel('KeyR'),'吊射瞄具')}
       {r.dual_launcher&&launcher&&action(keyLabel('KeyE'),standing?'收起':'起身',standing)}
-      {sentry&&!touch&&action('按住 Y','姿态轮盘',!!r.posture_enhanced)}
+      {sentry&&!touch&&action('按住 '+keyLabel('KeyY'),'姿态轮盘',!!r.posture_enhanced)}
     </aside>
     {!touch&&<div className="operator-keys">{canBuy&&<span><kbd>{keyLabel('KeyO')}</kbd>{tr('本地买弹','本地買彈','Ammo','弾薬')}</span>}{!league&&<span><kbd>{keyLabel('KeyH')}</kbd>{tr('远程补给','遠端補給','Resupply','補給')}</span>}<span><kbd>P</kbd>{tr('驾驶菜单','駕駛選單','Menu','メニュー')}</span><span><kbd>Tab</kbd>{tr('战况','戰況','Score','戦況')}</span></div>}
   </>;

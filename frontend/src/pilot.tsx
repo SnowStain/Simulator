@@ -98,6 +98,7 @@ function serialJumpKey(model:number|undefined,e:Pick<KeyboardEvent,'code'|'repea
 }
 const EXIT_KEYS=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 const CHASSIS_KEYS=['KeyW','KeyA','KeyS','KeyD','KeyC','ShiftLeft','ShiftRight'];
+const spinHeld=(keys:Set<string>)=>keys.has('ShiftLeft')||keys.has('ShiftRight');
 const assemblyDriveKey=(code:string)=>code==='KeyQ'||CHASSIS_KEYS.includes(code)||code==='ArrowLeft'||code==='ArrowRight';
 const HELD_KEYS=['Space','KeyF','KeyI','KeyJ','KeyX',...CHASSIS_KEYS,'ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
 
@@ -567,7 +568,10 @@ const ImpactFlash=memo(function ImpactFlash({pulse}:{pulse:MutableRefObject<((hi
 
 // Adapt only known cockpit hints. Unit labels, map markings and referee data stay intact.
 function pilotPrompt(text:string){
-  if(!touch)return text.replace(/按 O 购买弹药|按 O 买弹|H 是远程补给|H 远程补给|按 E 恢复双轮平衡/g,hint=>{
+  if(!touch)return text.replace(/按 O 购买弹药|按 O 买弹|H 是远程补给|H 远程补给|按 E 恢复双轮平衡|Shift \+ I|按住 J|松开 J|按住 I|松开 I|按 I 操作科技核心|I 选择装配等级/g,hint=>{
+    if(hint==='Shift + I')return keyLabel('ShiftLeft')+' + '+keyLabel('KeyI');
+    if(hint.includes('I'))return hint.replace('I',keyLabel('KeyI'));
+    if(hint.includes('J'))return hint.replace('J',keyLabel('KeyJ'));
     if(hint.startsWith('按 O'))return hint.replace('O',keyLabel('KeyO'));
     if(hint.startsWith('按 E'))return hint.replace('E',keyLabel('KeyE'));
     return hint.replace('H',keyLabel('KeyH'));
@@ -1137,7 +1141,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       // 小陀螺: Shift spins the chassis; A/D pick the direction, W/S keep driving. The gimbal keeps
       // the commanded world aim, so the crosshair stays on the target while the hull turns. The
       // supercap behind C lets the hull outrun the gimbal a little, which speeds the spin up.
-      const spinning=touchSpin.current||keys.current.has('ShiftLeft')||keys.current.has('ShiftRight');
+      const spinning=touchSpin.current||spinHeld(keys.current);
       // C requests faster response. The referee still measures the actual battery draw.
       const boost=keys.current.has('KeyC')&&(robot.supercap_energy_j??0)>0;
       const spin=spinning?spinRateFor(frameRef.current,robot,boost)*(keys.current.has('KeyA')?1:keys.current.has('KeyD')?-1:1):0;
@@ -1444,7 +1448,8 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(robot.weak){setNotice('虚弱时无法取矿 · 返回己方补给区或基地');return;}
       if(returning&&robot.dual_cargo){
         stand(false);
-        // Shift belongs to the return chord until released. Keep the parked hull still.
+        // Allow repeated returns with the spin key held, without moving the parked hull.
+        if(spinHeld(keys.current))keys.current.add('ReturnModifier');
         touchSpin.current=false;keys.current.delete('ShiftLeft');keys.current.delete('ShiftRight');
         if(robot.unit_pickup){setNotice('请先松开 I，等待取矿停止');return;}
         const {hands,bays}=robot.dual_cargo;
@@ -1485,6 +1490,8 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(pick&&isLive()&&!document.hidden)choosePosture(pick.id,pick.boost);
       else setPosturePanel(false);
     };
+    // Both physical Shift keys share one binding. Release only after the last one goes up.
+    const shifts=new Set<string>();
     const onKeyDown=(event:KeyboardEvent)=>{
       const code=driveCode(event);
       if(!isLive()||event.altKey||event.metaKey||event.ctrlKey||event.repeat||event.isComposing)return;
@@ -1492,6 +1499,10 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       const serialJump=serialJumpKey(robotRef.current?.model_slot,{code,repeat:event.repeat,ctrlKey:event.ctrlKey,altKey:event.altKey,metaKey:event.metaKey,isComposing:event.isComposing});
       if((event.target as HTMLElement|null)?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
       if(openRef.current&&!(assemblyOpen.current&&assemblyDriveKey(code)))return;
+      if(event.isTrusted&&(event.code==='ShiftLeft'||event.code==='ShiftRight')){
+        shifts.add(event.code);
+        if(shifts.size>1)return;
+      }
       if(postureWheel.current&&!CHASSIS_KEYS.includes(code))return;
       if(interactive(event.target)&&(code==='Space'||serialJump))return;
       if(cardRef.current&&(frozenRef.current||code==='KeyY'||code==='KeyO'||code==='KeyH'||code==='KeyI'))return;
@@ -1604,7 +1615,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
           setNotice('申请拆除 42 mm 发射机构 · 须在己方工作台停稳');
           nudgeNow(performance.now());return;
         }
-        if(miningAvailable(robot))mine(robot,event.shiftKey);
+        if(miningAvailable(robot))mine(robot,spinHeld(keys.current)||keys.current.has('ReturnModifier'));
         else showAssembly(robot,event);
         return;
       }
@@ -1692,11 +1703,13 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       nudgeNow(performance.now());
     };
     const onKeyUp=(event:KeyboardEvent)=>{
+      if(event.isTrusted&&shifts.delete(event.code)&&shifts.size)return;
       const code=driveCode(event);
       if(code==='KeyY'&&!touch){finishPosture();return;}
       if(!HELD_KEYS.includes(code))return;
       if(turnKeys.has(code))steerAim(performance.now());
       keys.current.delete(code);
+      if(code==='ShiftLeft'||code==='ShiftRight')keys.current.delete('ReturnModifier');
       if(code==='KeyF')runePress.current.release(performance.now());
       if(code==='KeyX')setClimbHeld(false);
       if(code==='KeyI')heavyHold.current.pick=false;
@@ -1824,7 +1837,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       input.current=null;view.current=null;sent.current=null;
     }
     stopStream.current=stop;
-    const onBlur=()=>{if(!disposed){if(touch)clearControls();requestMenu();}};
+    const onBlur=()=>{shifts.clear();if(!disposed){if(touch)clearControls();requestMenu();}};
     const onVisibility=()=>{if(document.hidden)onBlur();};
     if(touch)document.addEventListener('visibilitychange',onVisibility);
     window.addEventListener('keydown',onKeyDown);
@@ -1928,13 +1941,13 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
     const onKey=(event:KeyboardEvent)=>{
       if(event.repeat||event.altKey||event.ctrlKey||event.metaKey||frame.status==='finished')return;
       if(!menu&&(event.target as HTMLElement|null)?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
-      const esc=event.code==='Escape';
-      if(!esc&&event.code!=='KeyP'&&!(event.code==='KeyI'&&assembly))return;
+      const code=driveCode(event),esc=code==='Escape';
+      if(!esc&&code!=='KeyP'&&!(code==='KeyI'&&assembly))return;
       event.preventDefault();
-      if(event.isTrusted)interfaceAudio?.ui(confirming||menu||(event.code!=='KeyP'&&(store||assembly||posturePanel))?'back':'open');
+      if(event.isTrusted)interfaceAudio?.ui(confirming||menu||(code!=='KeyP'&&(store||assembly||posturePanel))?'back':'open');
       if(confirming){setConfirming(false);return;}
       if(menu){resume(false);return;}
-      if((esc||event.code==='KeyI')&&(store||assembly||posturePanel)){closeBoards();return;}
+      if((esc||code==='KeyI')&&(store||assembly||posturePanel)){closeBoards();return;}
       requestMenu();
     };
     window.addEventListener('keydown',onKey);
@@ -1944,7 +1957,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
   // Read straight off the key set: the HUD already re-renders with every frame, so the badge
   // appears within one tick of the key being pressed.
   const spinKeys=keys.current;
-  const spinning=!!piloted&&!dead&&(touchSpin.current||spinKeys.has('ShiftLeft')||spinKeys.has('ShiftRight'));
+  const spinning=!!piloted&&!dead&&(touchSpin.current||spinHeld(spinKeys));
   const spinDir=spinKeys.has('KeyA')?'逆时针':spinKeys.has('KeyD')?'顺时针':'逆时针';
   const boostActive=!!piloted&&!dead&&spinKeys.has('KeyC')&&(piloted.supercap_energy_j??0)>0;
   const jumping=!!piloted&&!dead&&jump.current.stage!=='idle';
@@ -2236,7 +2249,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
         {jumping&&<div className="pilot-jump"><i/>{jump.current.stage==='crouch'?'下蹲蓄力':piloted.grounded===false?'腾空'
           :jump.current.stage==='land'?'腿部缓冲':jump.current.seen?'落地缓冲':'等待起跳'}</div>}
         {climbing&&!jumping&&<div className="pilot-jump"><i/>{stepActive?'正在登阶':'登阶模式 · 抵住台阶自动抬腿上台阶'}</div>}
-        {lob&&!dead&&<div className="pilot-scope-label">吊射 {LOB_SCALE}×{lobReach}{lobShot.current?' · 抬炮中':''}{touch?' · 再点吊射收镜':' · R 收镜'}</div>}
+        {lob&&!dead&&<div className="pilot-scope-label">吊射 {LOB_SCALE}×{lobReach}{lobShot.current?' · 抬炮中':''}{touch?' · 再点吊射收镜':` · ${keyLabel('KeyR')} 收镜`}</div>}
         {heatBlocked&&!heatLocked&&!dead&&triggerHeld&&<div className="pilot-heatlock">热量保护 · 暂停射击</div>}
       </div>
       {!dead&&!modal&&!posturePanel&&<div className="pilot-prompts">
@@ -2253,7 +2266,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       {clearing&&<div className="pilot-evacuate" role="status">
         <strong>装配中战亡 · 脱离科技核心 {Math.ceil(exitLeft)} s</strong>
         <span>{touch?'摇杆移动 · 滑动转向':movement()+' 移动 · 鼠标转向'} · 发射机构已断电</span>
-        <span>{freePicked?'已选择免费复活':touch?'免费复活':'Y 免费复活'} {respawnLeft} s · {buyWait>0?`${buyWait} 秒后可买活`:touch?'点暂停购买复活':'P 购买复活'}</span>
+        <span>{freePicked?'已选择免费复活':touch?'免费复活':`${keyLabel('KeyY')} 免费复活`} {respawnLeft} s · {buyWait>0?`${buyWait} 秒后可买活`:touch?'点暂停购买复活':'P 购买复活'}</span>
       </div>}
       {frozen&&!menu&&<RespawnPanel league={league} touch={touch} robot={piloted} respawnLeft={respawnLeft} respawnShare={respawnShare}
         gold={gold} reviveCost={reviveCost} buyWait={buyWait} freePicked={freePicked} onBuy={buyRevive} onFree={pickFreeRevive}
@@ -2292,7 +2305,7 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
               </button>)}
             </div>
             {coreState?.difficulty_locked&&coreHeld>0&&<p className="pilot-store-note">核心内已有 {coreHeld} 个能量单元：装配难度已锁定（规则：核心内有单元时不得改难度）。</p>}
-            {unitsOnBoard(piloted)<1&&<p className="pilot-store-warn">没有携带能量单元：先开到己方矿区，按住{touch?'「取矿」':' I '}让机械臂夹取。</p>}
+            {unitsOnBoard(piloted)<1&&<p className="pilot-store-warn">没有携带能量单元：先开到己方矿区，按住{touch?'「取矿」':` ${keyLabel('KeyI')} `}让机械臂夹取。</p>}
             {!atAssembly&&<p className="pilot-store-warn">当前不在己方装配区：开到兑矿台（场心）再下达装配。</p>}
             {atAssembly&&<p className="pilot-store-note">在区内装配时发射机构断电。无敌保护累计 45 秒，刷新最高装配等级后重置。</p>}
             <div className="pilot-actions">

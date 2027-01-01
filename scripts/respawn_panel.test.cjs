@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=r
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
 const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../frontend/src/RespawnPanel.tsx'),'utf8'),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-const scope={exports:{},require:name=>name==='./pilot.css'?{}:name==='./types'?{}:require(name)};
+const scope={exports:{},require:name=>name==='./pilot.css'?{}:name==='./types'?{}:name==='./player/options'?require('../frontend/src/player/options.ts'):require(name)};
 vm.runInNewContext(code,scope);
 const {RespawnPanel}=scope.exports;
 const robot=(patch={})=>({id:'red-3',team:'red',slot:3,role:'infantry',red_card:false,...patch});

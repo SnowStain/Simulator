@@ -89,3 +89,61 @@ test('physical keys swap or unbind, touch actions remain logical',()=>{
     assert.equal(tr('一','二','three','四'),'three');
   }finally{saveOptions(decodeOptions(null));}
 });
+test('both Shift keys swap with boost, persist, and stop spinning when unbound',()=>{
+  const stored=new Map(),ui=session(false,stored);
+  const keys=ui.assign(ui.defaults,'KeyC','ShiftLeft');
+  assert.equal(keys.ShiftLeft,'KeyC');
+  ui.saveOptions({...ui.options,keys});
+  const game=session(false,stored);
+  const press=code=>game.driveCode({isTrusted:true,code});
+  assert.equal(game.keyLabel('KeyC'),'Shift');
+  assert.equal(game.keyLabel('ShiftLeft'),'C');
+  assert.equal(press('KeyC'),'ShiftLeft');
+  for(const code of ['ShiftLeft','ShiftRight'])assert.equal(press(code),'KeyC');
+  assert.equal(game.driveCode({isTrusted:false,code:'ShiftLeft'}),'ShiftLeft');
+  // Moving boost from Shift to B leaves spin on physical C and frees both Shift keys.
+  game.saveOptions({...game.options,keys:game.assign(keys,'KeyC','KeyB')});
+  assert.equal(press('KeyC'),'ShiftLeft');
+  assert.equal(press('KeyB'),'KeyC');
+  for(const code of ['ShiftLeft','ShiftRight'])assert.equal(press(code),'');
+  game.saveOptions({...game.options,keys:game.defaults});
+  for(const code of ['ShiftLeft','ShiftRight'])assert.equal(press(code),'ShiftLeft');
+});
+test('an older tab saving v1 cannot erase migrated bindings',()=>{
+  const legacy='soul.player.options.v1';
+  const stored=new Map([[legacy,JSON.stringify({quality:'high',keys:{KeyW:'KeyB'}})]]);
+  const game=session(false,stored);
+  game.saveOptions({...game.options,keys:game.assign(game.options.keys,'KeyC','ShiftLeft')});
+  stored.set(legacy,JSON.stringify({quality:'balanced',keys:{KeyW:'KeyG'}}));
+  const {options}=session(false,stored);
+  assert.equal(options.quality,'high');
+  assert.equal(options.keys.KeyW,'KeyB');
+  assert.equal(options.keys.KeyC,'ShiftLeft');
+  assert.equal(options.keys.ShiftLeft,'KeyC');
+});
+test('tabs apply settings and key swaps to the latest saved layout',()=>{
+  const stored=new Map(),first=session(false,stored),second=session(false,stored);
+  first.saveOptions({keys:first.assign(first.options.keys,'KeyC','ShiftLeft')});
+  second.saveOptions({quality:'performance'});
+  assert.equal(session(false,stored).options.keys.KeyC,'ShiftLeft');
+  first.saveOptions(current=>({keys:first.assign(current.keys,'KeyW','KeyB')}));
+  second.saveOptions(current=>({keys:second.assign(current.keys,'KeyI','KeyC')}));
+  const {options}=session(false,stored);
+  assert.equal(options.quality,'performance');
+  assert.equal(options.keys.KeyW,'KeyB');
+  assert.equal(options.keys.KeyC,'ShiftLeft');
+  assert.equal(options.keys.KeyI,'KeyC');
+  assert.equal(options.keys.ShiftLeft,'KeyI');
+});
+test('old driving layouts keep custom keys and gain the new default actions',()=>{
+  const keys={KeyW:'KeyB',KeyS:'KeyS',KeyA:'KeyA',KeyD:'KeyD',KeyC:'KeyC',KeyX:'KeyX',Space:'Space',
+    KeyZ:'KeyZ',KeyF:'KeyF',KeyQ:'KeyQ',KeyE:'KeyE',KeyU:'KeyU',KeyO:'KeyO',KeyH:'KeyH'};
+  const prefs=decodeOptions({keys});
+  assert.equal(prefs.keys.KeyW,'KeyB');
+  for(const code of ['ShiftLeft','KeyI','KeyJ','KeyR','KeyY','ArrowUp','ArrowDown','ArrowLeft','ArrowRight']){
+    assert.equal(prefs.keys[code],code);
+    const swapped=assign(prefs.keys,code,'KeyB');
+    assert.equal(swapped.KeyW,code);
+    assert.equal(swapped[code],'KeyB');
+  }
+});

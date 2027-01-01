@@ -1,6 +1,6 @@
 import {MenuHeading} from './MenuBar';
 import {Settings,type SettingsProps} from './Settings';
-import {tr,keyLabel,movement} from './options';
+import {tr,keyLabel,movement,aimKeys} from './options';
 import {useEffect,useRef,useState} from 'react';
 import {touch} from '../mobile/device';
 import {TouchHelp} from '../mobile/TouchControls';
@@ -55,8 +55,8 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
           <p>开局在库待命。呼出菜单，用 ← → 选机号或全队，按 1 进攻、2 侦察、3 反导、4 召回。{model.slot===2764?'全队出击时四机同步弹射，返航时依次降落。左键接管云台，':'全队出击时按机号逐架升台起飞，返航时逐架下降。左键接管云台，滚轮换侧，'}打开菜单时滚轮选择、左键确认。按 L 后用 1 至 5 选靶，再按 L 确认开舱。全开后按 L 发射。命中前哨站后按 I，可改选一次基地目标。</p>
         </>:<>
         <div className="bay-bindings">
-          <span><kbd>{movement()}</kbd>{tr('移动底盘','移動底盤','Move','移動')}</span><span><kbd>{tr('鼠标','滑鼠','Mouse','マウス')}</kbd>{tr('转动云台','轉動雲台','Aim','照準')}</span>
-          <span><kbd>Shift</kbd>{tr('底盘自旋','底盤自旋','Spin','旋回')}</span>
+          <span><kbd>{movement()}</kbd>{tr('移动底盘','移動底盤','Move','移動')}</span><span><kbd>{tr('鼠标','滑鼠','Mouse','マウス')} / {aimKeys()}</kbd>{tr('转动云台','轉動雲台','Aim','照準')}</span>
+          <span><kbd>{keyLabel('ShiftLeft')}</kbd>{tr('底盘自旋','底盤自旋','Spin','旋回')}</span>
           {((model.step_climb_m??0)>0||model.slot===2771||model.slot===2711||model.slot===2712)&&<span><kbd>按住 {keyLabel('KeyX')}</kbd>抵住台阶登阶</span>}
           {!league&&runeOperator(model)&&<><span><kbd>长按 {keyLabel('KeyF')} 2 秒</kbd>启动能量机关</span>
             <span><kbd>{keyLabel('KeyQ')}</kbd>{tr('装甲板 / 能量机关自瞄','裝甲板 / 能量機關自瞄','Armor / rune aim','装甲・ルーン照準')}</span></>}
@@ -70,10 +70,10 @@ export function MenuDialog({kind,model,close,onHome,league,...settings}:Settings
           {model.leg_type&&<span><kbd>{keyLabel('Space')}</kbd>{tr('跳跃','跳躍','Jump','ジャンプ')}</span>}
           {balanceInfantry(model.slot)&&<span><kbd>{keyLabel('KeyZ')}</kbd>大跳 · 松开可再跳</span>}
           {balanceInfantry(model.slot)&&<span><kbd>{keyLabel('KeyU')}</kbd>{tr('显示 / 隐藏起跳线','顯示 / 隱藏起跳線','Toggle jump guide','踏切線切替')}</span>}
-          {model.role==='sentry'&&!league&&<span><kbd>按住 Y</kbd>鼠标选姿态，松开确认</span>}
+          {model.role==='sentry'&&!league&&<span><kbd>按住 {keyLabel('KeyY')}</kbd>鼠标选姿态，松开确认</span>}
           {model.role==='heavy'&&<>
-            {league?<span><kbd>I</kbd>工作台拆除发射机构</span>:<><span><kbd>按住 I</kbd>在矿区取矿</span><span><kbd>I</kbd>装配区选级</span></>}
-            <span><kbd>按住 J</kbd>工位安装发射模块</span><span><kbd>R</kbd>切换吊射瞄具</span>
+            {league?<span><kbd>{keyLabel('KeyI')}</kbd>工作台拆除发射机构</span>:<><span><kbd>按住 {keyLabel('KeyI')}</kbd>在矿区取矿</span><span><kbd>{keyLabel('KeyI')}</kbd>装配区选级</span></>}
+            <span><kbd>按住 {keyLabel('KeyJ')}</kbd>工位安装发射模块</span><span><kbd>{keyLabel('KeyR')}</kbd>切换吊射瞄具</span>
             {model.slot===2712&&<span><kbd>{keyLabel('KeyE')}</kbd>起身 / 收起</span>}
           </>}
           <span><kbd>P / Esc</kbd>{tr('暂停与菜单','暫停與選單','Pause / Menu','一時停止・メニュー')}</span>

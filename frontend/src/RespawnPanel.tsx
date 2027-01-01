@@ -1,3 +1,4 @@
+import {keyLabel,options} from './player/options';
 import {Check,Coins,Power} from 'lucide-react';
 import type {Robot} from './types';
 import './pilot.css';
@@ -51,12 +52,12 @@ export function RespawnPanel({league,touch=false,robot,respawnLeft,respawnShare,
             <Coins size={14}/><b>{waitLabel||(gold<reviveCost?`${reviveCost} 金币不足`:`立即复活 · ${reviveCost} 金币`)}</b>
           </button>
           <span className="respawn-split" aria-hidden="true"/>
-          <button className={`respawn-free${freePicked?' picked':''}`} disabled={manual&&(!ready||freePicked)} aria-pressed={freePicked} aria-keyshortcuts="Y" onClick={onFree}>
-            {freePicked?<Check size={13}/>:<Power size={13}/>}<b>{manual?'确认复活':'免费复活'}</b><kbd>Y</kbd>
+          <button className={`respawn-free${freePicked?' picked':''}`} disabled={manual&&(!ready||freePicked)} aria-pressed={freePicked} aria-keyshortcuts={options.keys.KeyY.replace(/^Key/,'').replace('ShiftLeft','Shift')} onClick={onFree}>
+            {freePicked?<Check size={13}/>:<Power size={13}/>}<b>{manual?'确认复活':'免费复活'}</b><kbd>{keyLabel('KeyY')}</kbd>
           </button>
         </div>
         <div className="respawn-tips">
-          <p>{manual?touch?'进度满后点确认复活，无指挥费。':'进度满后按 Y 确认免费复活，无指挥费。':'进度满后自动复活。'}恢复 10% 血量，返回己方补给区或基地解除虚弱。</p>
+          <p>{manual?touch?'进度满后点确认复活，无指挥费。':`进度满后按 ${keyLabel('KeyY')} 确认免费复活，无指挥费。`:'进度满后自动复活。'}恢复 10% 血量，返回己方补给区或基地解除虚弱。</p>
           <p>阵亡满 2 秒后可花费金币满血复活，获得 3 秒无敌和 4 秒功率加成。</p>
         </div>
         </>}
