@@ -65,7 +65,9 @@ test('ORIGIN independent left aim lens and counter-rotating rollers stay on pitc
  const {scene}=await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer,'')
  const get=name=>scene.getObjectByName(name),pitch=get('GunPitch')
  const tx=get('VT03'),cam=get('OriginAimCamera'),l=get('OriginLeftRoller'),r=get('OriginRightRoller')
- for(const part of [tx,cam,l,r])assert.equal(part.parent,pitch)
+ const receiver=get('OriginReceiver')
+ assert.ok(receiver.parent===pitch)
+ for(const part of [tx,cam,l,r])assert.ok(part.parent===receiver,part.name)
  for(const center of [tx.position.x+.078505/2,cam.position.x]){
   assert.ok(Math.abs(center-l.position.x-.0109)<1e-6)
   assert.ok(Math.abs(center-r.position.x-.0109)<1e-6)
