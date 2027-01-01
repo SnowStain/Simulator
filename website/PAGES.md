@@ -7,7 +7,7 @@
 仓库的 **Settings → Pages → Build and deployment → Source** 选 **GitHub Actions**。只需设置一次。
 
 - **只更新网页或重新部署**　把网页改动合入 main，在 Actions 里打开「发布网页版」，点 Run workflow，选择 main，再点 Run workflow。看到 deploy 成功后，从该次运行的 github-pages 链接打开官网。
-- **发布新的游戏版本**　使用同一份发布源码构建桌面版、全新的签名 Android 完整安装包和网页游戏。按[安卓说明](../docs/ANDROID.md)递增版本号，保留原有签名。GitHub 的 Releases → Draft a new release 中，选择已包含当前发布工作流的提交，标签为小写 v 加桌面版本号。上传下载区的四个文件、旧版 Windows 线上客户端更新包、两份版本清单和网页游戏包，核对摘要后点 Publish release。正式版发布会触发同一工作流。预发布版和草稿不会更新官网。若标签在发布工作流更新前已创建，发布后选 main 手动运行一次，确认官网显示的试玩版本和机库底栏一致。
+- **发布新的游戏版本**　使用同一份发布源码构建桌面版、全新的签名 Android 完整安装包和网页游戏。按[安卓说明](../docs/ANDROID.md)递增版本号，保留原有签名。GitHub 的 Releases → Draft a new release 中，选择已包含当前发布工作流的提交，标签为小写 v 加桌面版本号。上传下载区的四个文件、旧版 Windows 线上客户端更新包、两份版本清单和网页游戏包，核对摘要后点 Publish release。正式版发布后，在 Actions 的「发布网页版」中选择 main 并运行。触发分支和检出分支均须为 main，禁止从标签部署或放宽保护规则。核对官网、试玩和机库底栏的版本。
 - **发布入口**　GitHub Pages 展示最新正式版。机库的「线上房间」使用独立的 HTTPS 房间列表，只有邀请房需要六位邀请码。浏览器单人训练无需登录。云房服务不参与官网构建和安装包分发。
 
 | 下载项 | GitHub Release 附件 |
