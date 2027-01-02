@@ -105,18 +105,29 @@ fn verified_dist(root: &FilePath, expected: &str) -> Option<()> {
     }
     (format!("{:x}", hash.finalize()) == expected).then_some(())
 }
-async fn checkout_release(build: &str) -> Option<std::path::PathBuf> {
-    if !FilePath::new("scripts/prepare_play.cjs").is_file() {
-        return None;
+fn checkout_root(cwd: &FilePath) -> Option<&FilePath> {
+    // Play-ARTINX-Soul.cmd starts Electron with the engine in the cached
+    // app's resources/game. Never search arbitrary ancestors of an install.
+    if cwd.ends_with("resources/game") {
+        let app = cwd.parent()?.parent()?;
+        let cache = app.parent()?;
+        if cache.ends_with("build/electron-play") && app.join("ready").is_file() {
+            let root = cache.parent()?.parent()?;
+            return root.join("scripts/prepare_play.cjs").is_file().then_some(root);
+        }
     }
+    cwd.join("scripts/prepare_play.cjs").is_file().then_some(cwd)
+}
+async fn checkout_release(build: &str) -> Option<std::path::PathBuf> {
     let expected = build.to_owned();
     tokio::task::spawn_blocking(move || {
-        let root = std::path::PathBuf::from(format!(
-            "build/public-{}/ARTINX-Soul/frontend/dist",
-            env!("CARGO_PKG_VERSION")
-        ));
-        verified_dist(&root, &expected)?;
-        Some(root)
+        let cwd = std::env::current_dir().ok()?;
+        let root = checkout_root(&cwd)?;
+        let version = env!("CARGO_PKG_VERSION");
+        [
+            root.join(format!("build/release-{version}/ARTINX-Soul/resources/game/frontend/dist")),
+            root.join(format!("build/public-{version}/ARTINX-Soul/frontend/dist")),
+        ].into_iter().find(|dir| verified_dist(dir, &expected).is_some())
     })
     .await
     .ok()?
