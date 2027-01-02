@@ -129,7 +129,7 @@ assert.equal((await web('/api/lan/armor',{cookie,body:armor})).status,200);
 assert.equal((await (await post(bridge+'lan/state',{player_id:join.player_id})).json()).armor_style,'matrix');
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true})).status,200);
 const panel='http://127.0.0.1:'+port+'/api/host/';
-const level=process.argv.includes('--infinity')?'infinity':'top8';
+const level=process.argv.includes('--split')?{red:'final',blue:'top8'}:process.argv.includes('--infinity')?'infinity':'top8';
 const difficulty={room_number:1,channel_id:room.id,difficulty_revision:0,ai_difficulty:level};
 assert.equal((await post(bridge+'lan/difficulty',{...difficulty,player_id:join.player_id})).status,409);
 assert.equal((await post(panel+'difficulty',difficulty)).status,409);
@@ -138,8 +138,8 @@ assert.equal((await web('/api/lan/difficulty',{cookie,body:{...difficulty,room_n
 const changed=JSON.parse((await web('/api/lan/difficulty',{cookie,body:difficulty})).value);
 assert.equal(changed.difficulty_revision,1);
 assert.equal(changed.players[0].ready,false);
-assert.equal(changed.channel.ai_difficulty,level);
-assert.equal(JSON.parse((await state(users[0])).value).rooms[0].ai_difficulty,level);
+assert.deepEqual(changed.channel.ai_difficulty,level);
+assert.deepEqual(JSON.parse((await state(users[0])).value).rooms[0].ai_difficulty,level);
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,room_number:0,difficulty_revision:1})).status,409);
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,difficulty_revision:0})).status,409);
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,difficulty_revision:1})).status,200);
@@ -167,7 +167,7 @@ async function waitFor(predicate,ms=8000){
 }
 await waitFor(()=>true);
 assert.equal(last.metadata.armor_style,'matrix');
-assert.equal(last.metadata.ai_difficulty,level);
+assert.deepEqual(last.metadata.ai_difficulty,level);
 assert.equal(last.metadata.ai_difficulty_version,1);
 assert.equal((await web('/api/lan/difficulty',{cookie,body:{...difficulty,difficulty_revision:1,ai_difficulty:'final'}})).status,409);
 assert.equal((await web('/api/lan/armor',{cookie,body:{...armor,armor_style:'classic'}})).status,409);
@@ -198,7 +198,7 @@ if(process.argv.includes('--settlement')){
  assert.equal(after.channel.id,room.id);
  assert.equal(after.you.name,'test');
  assert.equal(after.players[0].ready,false);
- assert.equal(after.ai_difficulty,level);
+ assert.deepEqual(after.ai_difficulty,level);
  assert.equal((await post(bridge+'lan/ready',{player_id,ready:true,difficulty_revision:1})).status,200);
  assert.equal((await web('/api/lan/desk',{cookie,body:startDesk})).status,200);
  const again=await (await post(bridge+'lan/state',{player_id})).json();

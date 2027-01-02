@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.artinx.soul" android:versionCode="58" android:versionName="1.4.1-mobile.58">
+    package="org.artinx.soul" android:versionCode="59" android:versionName="1.4.2-mobile.59">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>

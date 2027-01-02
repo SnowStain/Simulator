@@ -89,6 +89,34 @@ impl Commander {
 }
 
 #[test]
+fn all_tiers_preserve_full_and_partial_drive_input() {
+    use crate::AiDifficulty::*;
+    let mut e = Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
+    for grade in [Group,Top16,Top8,Final,Infinity] {
+        e.set_ai_difficulty(grade);
+        let mut c = Commander::default();
+        c.plan(&e, |_|true, |_|false);
+        for id in ["red-1","red-3","red-4","red-7","blue-1","blue-3","blue-4","blue-7"] {
+            let i=e.source_index[id];
+            let r=&mut e.robots[i];
+            r.x=5.;
+            r.y=6.;
+            r.grounded=true;
+            r.powered=true;
+            r.supercap_energy_j=200.;
+            let o=c.orders.get_mut(id).unwrap();
+            o.job="push";
+            o.refill_at=None;
+            for movement in [[0.,-1.],[0.6,0.8],[-0.45,0.]] {
+                let mut a=serde_json::json!({"move":movement});
+                c.boost_uphill(&e,&e.robots[i],&mut a);
+                assert_eq!(a["move"],serde_json::json!(movement),"{grade:?} {id}");
+            }
+        }
+    }
+}
+
+#[test]
 fn low_charge_boosts_only_after_stalling_uphill() {
     use serde_json::json;
     let mut e = Engine::new_with_terrain(42, 420., "rmuc2027", None, None, true).unwrap();

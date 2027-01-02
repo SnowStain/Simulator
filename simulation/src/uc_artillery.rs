@@ -353,6 +353,13 @@ impl Commander {
     }
 }
 
+// Time to observe a fall of shot and relay the next correction. Skilled
+// crews can keep laying while a round is in flight. The referee still
+// enforces trigger, heat and plate intervals, including on the first shot.
+fn spotting_interval(e: &Engine, r: &Robot) -> f64 {
+    e.ai_difficulty(&r.team).map_or(0., |d| [4.5, 3., 1.9, 1., 0.][d.index()])
+}
+
 // Hold only the opening shot. Expiry of a previous buff must not interrupt
 // a salvo. Budget the unboosted volley before trusting a future activation.
 fn wait_for_rune(e: &Engine, r: &Robot, arrived: f64, flight: f64) -> bool {
@@ -369,7 +376,8 @@ fn wait_for_rune(e: &Engine, r: &Robot, arrived: f64, flight: f64) -> bool {
     let rounds = f64::from(r.ammo);
     let interval = e.robot_models[&r.design_slot().to_string()]["trigger_interval_s"]
         .as_f64().unwrap_or(spec.cooldown)
-        .max(e.rules["damage"]["armor_interval_42_s"].as_f64().unwrap());
+        .max(e.rules["damage"]["armor_interval_42_s"].as_f64().unwrap())
+        .max(spotting_interval(e, r));
     let feed = r.cooldown + (rounds - 1.).max(0.) * interval;
     let cooling = (r.cooling_rate * r.cooling_multiplier).max(r.cooling_rate + r.cooling_bonus);
     let heat = (r.heat + rounds * spec.heat_per_shot - r.max_heat).max(0.);
@@ -411,7 +419,7 @@ fn lob(e: &Engine, r: &Robot, other: &str, sight: &mut Sight, release: impl FnOn
             speed * pitch.sin() + r.vz,
         );
         let mut above = false;
-        for step in 0..300 {
+        for step in 0..crate::PHYSICS_HZ * 5 / 2 {
             let k = drag * vx.hypot(vz);
             let ax = -k * vx;
             let az = -9.81 - k * vz;
@@ -454,6 +462,7 @@ fn lob(e: &Engine, r: &Robot, other: &str, sight: &mut Sight, release: impl FnOn
         && r.heat + e.specs[&r.role].heat_per_shot <= r.max_heat
         && !r.overheated
         && e.time() - r.last_shot_time >= e.rules["damage"]["armor_interval_42_s"].as_f64()?
+        && e.time() - r.last_shot_time >= spotting_interval(e, r)
         && e.time() + flight < e.duration
         && release(flight);
     Some(
@@ -540,6 +549,30 @@ fn survey_lob_accuracy() {
         let rate = hits[1] as f64 / rounds[1] as f64;
         assert!((0.30..=0.50).contains(&rate));
         assert!(hits[0] * 3 < hits[1]);
+    }
+}
+
+#[test]
+fn spotting_uses_the_firing_side_and_does_not_delay_the_opening_shell() {
+    use crate::AiDifficulty::*;
+    for level in [Group, Top16, Top8, Final, Infinity] {
+        let (mut e, i) = firing_line(2711, GUN[0], 42);
+        e.tick = 0;
+        e.set_team_difficulty(crate::TeamDifficulty { red: level, blue: Infinity });
+        e.tick = 6800;
+        let mut sight = Sight::new(&e, &e.robots[i]);
+        let mut shots = vec![];
+        for _ in 0..160 {
+            let a = lob(&e, &e.robots[i], "blue", &mut sight, |_| true).unwrap();
+            e.advance(&json!({"red":{"1":a},"blue":{}}));
+            if e.events.iter().any(|v| v["type"]=="shot" && v["robot"]=="red-1") {
+                shots.push(e.time());
+            }
+        }
+        assert!(shots.len()>=2 && shots[0]<343., "{level:?} {shots:?}");
+        let wait = [4.5, 3., 1.9, 1., 0.][level.index()];
+        assert!(shots.windows(2).all(|pair|pair[1]-pair[0]+crate::DT>=wait),
+            "{level:?} {shots:?}");
     }
 }
 

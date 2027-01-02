@@ -734,10 +734,24 @@ fn run_paired_siege(staggered:bool) {
         s.setup(&e,&json!({"interval":2,"seats":[{"team":team,"kind":"heavy","slot":1},
             {"team":team,"kind":"ground","slot":4}],"orders":{}})).unwrap();
         let q=json!({"commands":{"red":{},"blue":{}},"manual":{},"patrols":[]});
+        if staggered {
+            // A dry wallet and two short magazines used to trigger a solo
+            // rush. Require both vehicles to stay at the post until funded.
+            s.commander.plan(&e,|r|r.team==team,|_|false);
+            assert_eq!(s.commander.orders[&gun].job,"cover");
+            assert_eq!(s.commander.orders[&wing].job,"cover");
+            e.teams.get_mut(team).unwrap().resources=1000.;
+        }
         let mut together=0;
         let mut damage=[0.;2];
+        let mut launched=false;
         for _ in 0..400 {
+            let ammo = [&gun,&wing].map(|id|e.robots.iter().find(|r|&r.id==id).unwrap().ammo);
             s.step(&mut e,1,&q).unwrap();
+            if !launched && s.commander.orders[&gun].job=="siege" {
+                assert!(ammo[0]>=20 && ammo[1]>=100,"short launch {ammo:?}");
+                launched=true;
+            }
             let occupants=&e.zones[&card].occupants;
             if staggered && together==0 {
                 assert!(e.robots.iter().filter(|r|r.team==team).all(|r|r.ammo>0),
@@ -754,7 +768,7 @@ fn run_paired_siege(staggered:bool) {
             }
         }
         println!("{team} joint ticks {together}, damage {damage:?}");
-        assert!(together>=20 && damage.iter().all(|d|*d>0.),"{team} {together} {damage:?}");
+        assert!(launched && together>=20 && damage.iter().all(|d|*d>0.),"{team} {together} {damage:?}");
     }
 }
 

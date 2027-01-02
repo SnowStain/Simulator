@@ -11,7 +11,7 @@ mod rune_aim;
 mod rune_ai;
 pub mod uc_command;
 mod ai_difficulty;
-pub use ai_difficulty::{AiDifficulty, AI_DIFFICULTY_VERSION};
+pub use ai_difficulty::{AiDifficulty, TeamDifficulty, AI_DIFFICULTY_VERSION};
 pub use rune_ai::RunePlanner;
 mod adaptive_armor;
 mod physics;
@@ -52,6 +52,7 @@ mod vision;
 mod training_scenario;
 
 pub const DT: f64 = 0.05;
+pub use physics::PHYSICS_HZ;
 /// Paid revival uses match time, independent of the accelerated free respawn bar.
 pub fn paid_revive_ready(now: f64, death_time: f64) -> bool {
     now - death_time >= 2.0 - 1e-10
@@ -2381,8 +2382,8 @@ impl Engine {
         }
         let goals = self.arm_goals(&actions);
         let world = self.physics.as_mut().expect("physics initialized");
-        for k in 1..=6 {
-            let now = (6 * self.countdown_ticks + k) as f64 * physics::PHYSICS_DT;
+        for k in 1..=physics::SUBSTEPS {
+            let now = (physics::SUBSTEPS * self.countdown_ticks + k) as f64 * physics::PHYSICS_DT;
             world.step(&self.court, &mut self.robots, &actions, &goals, now, &self.sim);
             for (i, farthest) in &mut pilots {
                 let r = &self.robots[*i];
@@ -2490,8 +2491,8 @@ impl Engine {
         if !league { world.update_base_covers(&self.bases); }
         self.micro_dt = physics::PHYSICS_DT;
         let turn = self.rune_angle - rune_start;
-        let shaft_step = turn.sin().atan2(turn.cos()) / 6.;
-        for substep in 0..6 {
+        let shaft_step = turn.sin().atan2(turn.cos()) / physics::SUBSTEPS as f64;
+        for substep in 0..physics::SUBSTEPS {
             if !league { world.turn_rune(&self.court, rune_start + shaft_step * (substep + 1) as f64); }
             self.micro_time = (substep + 1) as f64 * physics::PHYSICS_DT;
             let now = self.time();

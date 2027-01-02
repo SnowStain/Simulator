@@ -620,7 +620,7 @@ pub fn discover() {
             let std::net::IpAddr::V4(ip) = from.ip() else {
                 continue;
             };
-            if !ip.is_private() || !(n + 13..=n + 14).contains(&len) || &buf[..n] != PROTOCOL.as_bytes() {
+            if !ip.is_private() || !(n + 13..=n + 15).contains(&len) || &buf[..n] != PROTOCOL.as_bytes() {
                 continue;
             }
             let port = u16::from_be_bytes([buf[n], buf[n + 1]]);
@@ -638,10 +638,11 @@ pub fn discover() {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
             let mut row = json!({"instance":instance,"ip":ip,"port":port,"busy":flag&1!=0,"dedicated":flag&2!=0,"used":used,"capacity":capacity});
-            if len == n + 14 {
+            if len >= n + 14 {
                 let levels = [AiDifficulty::Group, AiDifficulty::Top16, AiDifficulty::Top8, AiDifficulty::Final, AiDifficulty::Infinity];
-                let Some(level) = levels.get(buf[n + 13] as usize) else { continue };
-                row["ai_difficulty"] = json!(level);
+                let Some(&red) = levels.get(buf[n + 13] as usize) else { continue };
+                let Some(&blue) = levels.get(buf[len - 1] as usize) else { continue };
+                row["ai_difficulty"] = TeamDifficulty { red, blue }.value();
             }
             let mut list = ROOMS.lock().unwrap();
             if len == n + 13 {
@@ -683,7 +684,8 @@ pub fn advertise(app: Shared, host: std::net::Ipv4Addr, port: u16) {
             let _ = sock.send_to(&data, ("239.255.27.27", 62718));
             // Keep the original packet for clients checking its exact length.
             if let Some(level) = difficulty {
-                data.push(level.index() as u8);
+                data.push(level.red.index() as u8);
+                if level.red != level.blue { data.push(level.blue.index() as u8); }
                 let _ = sock.send_to(&data, ("239.255.27.27", 62718));
             }
             std::thread::sleep(Duration::from_secs(1))

@@ -99,6 +99,7 @@ struct Side {
     dart_window:bool,
     finisher: Option<(u32,usize)>,
     assault: Option<decision::Assault>,
+    sortie: decision::Sortie,
     reload_deadline: Option<f64>,
     breach_until: f64,
     anchor: Option<(u32, f64)>,
@@ -284,6 +285,9 @@ impl Commander {
             });
             side.captain = captain.map(|r| r.slot);
             side.dispatch(e, team, other, &bots, &mut self.orders, &reserved);
+            let urgent = side.last_mode != "auto" || side.base_contested || side.dart_window
+                || side.counter.is_some() || side.must_finish || side.battery.is_some();
+            side.tempo.relay(e, team, &bots, &mut self.orders, |r| urgent || reserved(r));
             for r in &bots {
                 let Some(o)=self.orders.get_mut(&r.id) else {continue};
                 o.fire_target=side.authorize(e,r,o,other);
@@ -360,7 +364,7 @@ impl Side {
         let p=&e.positions[&away];
         let entering = o.job=="cover" && e.bases[other].armor_open && o.points.first().is_some_and(|p|SIEGE.contains(p));
         let opening=o.job=="open" && self.breach_until>e.time();
-        if o.refill_at.is_some() || self.assault.as_ref().is_some_and(|a|a.conserve(r,o)) {
+        if o.refill_at.is_some() || self.sortie.holding(r) || self.assault.as_ref().is_some_and(|a|a.conserve(r,o)) {
             // Keep local defence available, even when saving the last burst.
             return local_tree::choose(e,r,o,&self.tracks,goal);
         }
@@ -398,6 +402,7 @@ impl Side {
         let mode = e.uc_tactics.get(team).map(String::as_str).unwrap_or("auto");
         if mode != "guard" && self.counter.is_some() {
             self.assault=None;
+            self.sortie=decision::Sortie::default();
             self.counterattack(e, team, bots, orders);
             return;
         }

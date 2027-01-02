@@ -424,7 +424,7 @@ fn play_levels(red: [u32; 5], blue: [u32; 5], seed: i64, script: Option<&str>, l
     println!(
         "UC_RESULT {}",
         json!({"red":red,"blue":blue,"seed":seed,"levels":levels,"stats":stats,"sides":sides,"switches":switches,
-        "winner":e.winner,"reason":e.reason,"ticks":e.tick,"wall_s":start.elapsed().as_secs_f64()})
+        "winner":e.winner,"reason":e.reason,"ticks":e.tick,"physics_hz":rmuc_sim::PHYSICS_HZ,"wall_s":start.elapsed().as_secs_f64()})
     );
 }
 macro_rules! match_test {

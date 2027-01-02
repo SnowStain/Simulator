@@ -3,7 +3,7 @@
     "lan": false,
     "local_hosting": false,
     "local_discovery": false,
-    "version": "1.4.1",
+    "version": "1.4.2",
     "rules": "rmuc-2027-v1.1.0-soul-v1",
     "season": "2027",
     "roster": [

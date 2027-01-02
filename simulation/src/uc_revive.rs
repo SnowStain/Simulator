@@ -18,7 +18,7 @@ pub(super) fn return_budget(e:&Engine,team:&str)->(f64,bool) {
     (reserve,down)
 }
 
-fn emergency_reload(ammo:u32,down:bool,money:f64,reserve:f64)->bool {
+pub(super) fn emergency_reload(ammo:u32,down:bool,money:f64,reserve:f64)->bool {
     ammo<10 && !down && money<reserve
 }
 
@@ -86,11 +86,30 @@ impl Commander {
         let mut count=0;
         let mut armed=0;
         let mut paired=false;
+        let sortie=&self.sides[usize::from(team=="blue")].sortie;
         for (i,r) in e.robots.iter().enumerate().filter(|(_,r)|r.team==team && r.role!="aerial" && !r.red_card) {
             let own=automated(r);
             let key=r.slot.to_string();
-            let a=&commands[team][&key];
             if !r.alive || r.weak {continue;}
+            if own && r.role=="heavy" && sortie.loading(r) && !e.uc_blind(r)
+                && commands[team][&key].is_object() {
+                let a=commands[team][&key].as_object_mut().unwrap();
+                let local=e.can_local_buy_2027(i,false);
+                if local || sortie.holding(r) {
+                    a.remove("buy_ammo");
+                    let p=&prices["42mm"];
+                    let (batch,cost)=if local {("local_batch","local_cost")} else {("remote_batch","remote_cost")};
+                    let size=p[batch].as_u64().unwrap() as u32;
+                    let left=(p["team_purchase_cap"].as_u64().unwrap() as u32).saturating_sub(bank.purchased_42);
+                    let batches=decision::base_load(r).saturating_sub(r.ammo).div_ceil(size)
+                        .min(left/size).min(((money-reserve)/p[cost].as_f64().unwrap()).floor() as u32);
+                    if batches>0 && r.pending_ammo.is_empty() && (local ||
+                        self.orders[&r.id].refill_at.is_none() && e.disengaged_2027(i) && e.duration-e.time()>6.) {
+                        a.insert("buy_ammo".into(),serde_json::json!({"amount":batches*size,"remote":!local}));
+                    }
+                }
+            }
+            let a=&commands[team][&key];
             if r.role=="infantry" {
                 armed+=1;
                 if own && count<rifles.len() {
@@ -119,7 +138,7 @@ impl Commander {
         if count==0 {return;}
         let wing=self.sides[usize::from(team=="blue")].assault.as_ref().map(|a|a.wing);
         rifles[..count].sort_unstable_by_key(|entry|entry.as_ref().map(|(ammo,i,_,_)|
-            (*ammo>0, *ammo>=30 || wing!=Some(e.robots[*i].slot), *ammo)));
+            (*ammo>0, !sortie.loading(&e.robots[*i]), wing!=Some(e.robots[*i].slot), *ammo)));
         let share=rifles[1].as_ref().is_some_and(|(ammo,i,_,pair)|
             (*pair || *ammo<30) && *ammo<60 && e.robots[*i].pending_ammo.is_empty()
                 && e.can_local_buy_2027(*i,false));
@@ -130,23 +149,29 @@ impl Commander {
             let asked=a.remove("buy_ammo");
             if !r.pending_ammo.is_empty() || left<batch || money<cost {continue;}
             let cross=paired && (armed>=2 || rapid && ammo<30) && (pair || ammo<30);
-            if asked.is_none() && (!cross || ammo>=60 || e.duration-e.time()<=6.) {continue;}
-            let emergency=emergency_reload(ammo,down,money,reserve);
             let local=e.can_local_buy_2027(i,false);
+            let staging=sortie.loading(r) && (local || sortie.holding(r));
+            if staging && ammo>=decision::base_load(r) {continue;}
+            if !staging && asked.is_none() && (!cross || ammo>=(if rapid && local {90} else {60}) || e.duration-e.time()<=6.) {continue;}
+            let emergency=emergency_reload(ammo,down,money,reserve);
+            // If a buyback is already unaffordable and nobody is down,
+            // don't leave a dry rifle idle away from any usable card.
+            let stranded=rapid && emergency && ammo==0 && money>=remote_cost;
             let needed=if cross && e.duration-e.time()>25. {remote} else {40};
             let requested=asked.as_ref().and_then(|q|q["amount"].as_u64()).unwrap_or(0) as u32;
-            let funds=if emergency {money.max(0.).min(spare.max(cost*3.))} else {spare};
+            let funds=if emergency && staging && local {money} else if emergency {money.max(0.).min(spare.max(cost*3.))} else {spare};
             let (qty,pay)=if local {
                 let target=if cross {needed} else {remote};
                 let goal=target.saturating_sub(ammo).min(if cross {target} else {requested});
                 // Share scarce local batches across both rifles. A second
                 // held tick cannot buy a second full magazine.
-                let give=if rank==0 && share && cross {2} else {1};
+                let give=if rank==0 && share && cross && !sortie.holding(r) {2} else {1};
                 let batches=(left/batch).min((funds/cost).floor() as u32);
-                let qty=(goal/batch).min(batches.div_ceil(give));
+                let qty=if staging {decision::base_load(r).saturating_sub(ammo).div_ceil(batch).min(batches.div_ceil(give))}
+                    else {(goal/batch).min(batches.div_ceil(give))};
                 (qty*batch,qty as f64*cost)
             } else if self.orders[&r.id].refill_at.is_none()
-                && (asked.as_ref().is_some_and(|q|q["remote"]==true) || cross && ammo<=if rapid {45}else{32})
+                && (staging || asked.as_ref().is_some_and(|q|q["remote"]==true) || cross && ammo<=if rapid {45}else{32})
                 // Don't replace a short drive to a local refill with six
                 // seconds of delivery time. Loaded crossfire stays in place.
                 && !(ammo<=8 && e.court.outposts.iter().any(|(owner,&p)| {
@@ -154,7 +179,8 @@ impl Commander {
                     post.controller==team && post.control=="full"
                         && distance(pos(r),[p[0],p[1]+if owner=="red" {-0.8}else{0.8}])<6.
                 }))
-                && e.duration-e.time()>10. && left>=remote && spare>=remote_cost && e.disengaged_2027(i) {
+                && e.duration-e.time()>(if staging {6.} else {10.}) && left>=remote
+                && (spare>=remote_cost || stranded) && e.disengaged_2027(i) {
                 (remote,remote_cost)
             } else {continue;};
             if qty>0 {
@@ -216,7 +242,9 @@ impl Side {
         let gun_down = bots
             .iter()
             .any(|r| r.role == "heavy" && !r.alive && !r.red_card && r.launcher == "installed");
-        let need = crisis || alive < 2 || wave || gun_down;
+        let grade = e.ai_difficulty(team).map_or(3, |d| d.index());
+        let need = crisis || alive < 2 || wave || gun_down
+            || grade==4 && pressure && alive<3;
         if !need {
             return None;
         }
@@ -270,7 +298,11 @@ impl Side {
                     0.
                 };
                 let reserve = if gun || wave { 0. } else { reserve };
-                if cost + reserve + reload > economy.resources
+                // Teams differ in how early they commit their buyback.
+                // Emergency base defence always bypasses deliberation.
+                let confirm = [10., 6., 2.5, 0.8, 0.][grade];
+                if !crisis && t-r.death_time < confirm
+                    || cost + reserve + reload > economy.resources
                     || wait
                         <= lock
                             + if crisis || gun {

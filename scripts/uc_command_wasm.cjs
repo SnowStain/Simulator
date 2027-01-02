@@ -22,9 +22,9 @@ for(const order of Object.values(start.uc_orders))assert.deepEqual(order.plates,
 assert.equal(start.uc_orders['red-6'],undefined);
 assert.ok([3,4].includes(start.uc_orders['red-7'].captain));
 assert.equal(start.uc_orders['blue-3'].captain,6);
-for(const ai_difficulty of ['group','top16','top8','final','infinity']){
+for(const ai_difficulty of ['group','top16','top8','final','infinity',{red:'infinity',blue:'group'},{red:'top16',blue:'top8'}]){
   const first=run({...init,ai_difficulty});
-  assert.equal(first.ai_difficulty,ai_difficulty);
+  assert.deepEqual(first.ai_difficulty,ai_difficulty);
   assert.equal(first.ai_difficulty_version,1);
   assert.equal(first.uc_orders['red-6'],undefined);
 }

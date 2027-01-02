@@ -5,6 +5,8 @@ edition = "2021"
 
 [features]
 uc-review = []
+# Low-frequency offline AI sweeps only. Player and WASM keep six substeps.
+uc-review-40hz = ["uc-review"]
 serial-mechanisms = []
 desktop-mechanisms = ["rapier3d/parallel"]
 

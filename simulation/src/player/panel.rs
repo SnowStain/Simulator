@@ -108,7 +108,7 @@ pub(super) fn change(a: &Shared, path: &str, q: V) -> Result<V, String> {
             }
             r.league = requested_map(&q)?;
             r.matrix_armor = false;
-            r.ai_difficulty = AiDifficulty::default();
+            r.ai_difficulty = TeamDifficulty::default();
             r.difficulty_revision = 0;
             Ok(summary(a, &r))
         }

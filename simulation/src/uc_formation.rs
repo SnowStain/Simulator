@@ -14,6 +14,7 @@ pub(super) enum Phase {
 #[derive(Default)]
 pub(super) struct Formation {
     pub(super) rapid: bool,
+    pub(super) regroup_delay: f64,
     phase: Phase,
     point: Option<u32>,
     wing: Option<u32>,
@@ -127,7 +128,7 @@ impl Formation {
         } else if self.rendezvous {
             if changed || gap > 4.8 || front < 9. {
                 self.settled = None;
-            } else if t - *self.settled.get_or_insert(t) >= (if self.rapid { 0.2 } else { 0.6 }) && t >= self.regroup_until {
+            } else if t - *self.settled.get_or_insert(t) >= (if self.rapid { 0.2 } else { 0.6 + self.regroup_delay * 0.25 }) && t >= self.regroup_until {
                 self.rendezvous = false;
                 self.settled = None;
             }
@@ -137,7 +138,7 @@ impl Formation {
         if !automatic || raid.is_some() || empowered {
             self.defend_until = 0.;
         } else if defend {
-            self.defend_until = t + 1.;
+            self.defend_until = t + 1. + self.regroup_delay;
         }
         if staging && self.phase != Phase::Assemble {
             self.staged_forward = front >= 13. && gap <= 5.;
@@ -168,7 +169,7 @@ impl Formation {
                 self.regroup_forward = front >= 11.5 && furthest >= 16.
                     || automatic && matches!(previous,Phase::Advance|Phase::Assault)
                         && furthest>=14. && (front>=9. || pair.is_none());
-                self.regroup_until = if !automatic { t } else if self.rapid { t + 0.65 } else { t + 2.1 };
+                self.regroup_until = if !automatic { t } else if self.rapid { t + 0.65 } else { t + 2.1 + self.regroup_delay };
             }
             // Let a replacement catch up to the surviving point at the post.
             // Never renew the deadline by swapping partners or crossing 16 m.

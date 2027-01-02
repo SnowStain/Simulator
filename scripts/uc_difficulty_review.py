@@ -7,13 +7,14 @@ import os
 import pathlib
 import statistics
 import subprocess
+import time
 
 TIERS = ("group", "top16", "top8", "final", "infinity")
 
 
-def fixtures(n, start, seed, mode):
+def fixtures(n, start, seed, mode, rosters=None):
     for index in range(start, start + n):
-        roster = index % 12
+        roster = rosters[index-start] if rosters else index % 12
         if mode == "infinity":
             yield roster, seed + index, ("final", "infinity"), False
             yield roster, seed + index, ("infinity", "final"), False
@@ -46,8 +47,13 @@ def run(exe, fixture):
     return row
 
 
-def report(rows):
-    print("games", len(rows), "simulated seconds", sum(x["ticks"] for x in rows) / 20)
+def report(rows, elapsed=None):
+    simulated = sum(x["ticks"] for x in rows) / 20
+    print("games", len(rows), "simulated seconds", simulated)
+    if elapsed and rows:
+        print("physics Hz", sorted({x["physics_hz"] for x in rows}),
+              "parallel speed", round(simulated / elapsed, 2),
+              "median game speed", round(statistics.median(x["ticks"] / 20 / x["wall_s"] for x in rows), 2))
     for level in TIERS:
         defenders = [(x["stats"][i], x["stats"][1-i]) for x in rows for i in (0, 1)
                      if x["levels"][i] == level]
@@ -83,9 +89,20 @@ if __name__ == "__main__":
     p.add_argument("--start", type=int, default=0)
     p.add_argument("--seed", type=int, default=602)
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--rosters", nargs="+", type=int, choices=range(12),
+                   help="One mirror lineup per seed, in order. Overrides --sets.")
+    p.add_argument("--check-gradient", action="store_true",
+                   help="Require each higher tier to win strictly more than 75 percent of its direct games.")
     p.add_argument("--mode", choices=["all", "same", "adjacent", "infinity"], default="all")
     args = p.parse_args()
-    batch = list(fixtures(args.sets, args.start, args.seed, args.mode))
+    if args.check_gradient and args.mode not in ("adjacent", "all"):
+        p.error("--check-gradient requires --mode adjacent or all")
+    if args.rosters:
+        args.sets = len(args.rosters)
+    if args.sets < 1 or args.jobs < 1:
+        p.error("--sets and --jobs must be positive")
+    batch = list(fixtures(args.sets, args.start, args.seed, args.mode, args.rosters))
+    started = time.perf_counter()
     data = []
     with args.output.open("x", encoding="utf-8") as out, concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         pending = [pool.submit(run, args.exe.resolve(), item) for item in batch]
@@ -96,4 +113,13 @@ if __name__ == "__main__":
             data.append(x)
             print(len(data), "/", len(batch), x["seed"], x["levels"], x["winner"], x["reason"],
                   x["ticks"]/20, [s["control"] for s in x["sides"]], round(x["wall_s"], 1), flush=True)
-    report(data)
+    report(data, time.perf_counter()-started)
+    if args.check_gradient:
+        failures = []
+        for a, b in zip(TIERS, TIERS[1:]):
+            games = [g for g in data if key(g)==(a,b)]
+            wins = sum(g["winner"]==("red" if g["levels"][0]==b else "blue") for g in games)
+            if len(games)!=2*args.sets or 4*wins<=3*len(games):
+                failures.append(f"{b} vs {a} {wins}/{len(games)}")
+        if failures:
+            raise SystemExit("Below target: "+", ".join(failures))

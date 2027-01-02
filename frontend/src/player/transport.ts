@@ -1,3 +1,4 @@
+import {sameDifficulty} from './aiDifficulty';
 import {privateHardware} from './privateArmor';
 import {pressed,roomRigs,seatKey} from './privateRig';
 import type {Frame,RMUL_MAP,ServerState,TeamId,TeamLineup} from '../types';
@@ -8,7 +9,7 @@ export type ControlMode='ai'|'idle'|'off';
 export type LanPlayer={private_mounts?:import('./privateOptics').MountLayout;private_armor?:number[][];rig_id?:string;rig_bytes?:number;rigs_synced?:boolean;has_rig?:boolean;crew?:import('./crew').Crew;friction_wheels?:number;team:TeamId;slot:number;model:number;name:string};
 export type Formation={
   test_drive?:boolean;
-  ai_difficulty?:import('./aiDifficulty').AiDifficulty;
+  ai_difficulty?:import('./aiDifficulty').DifficultySetting;
   detailed_mechanisms?:boolean;
   armor_style?:import('../types').ArmorStyle;
   crew?:import('./crew').Crew;
@@ -307,7 +308,7 @@ export async function deploy(formation:Formation){
   const hardware=privateHardware(formation);
   const reply=await request<Credentials&Pick<Formation,'ai_difficulty'>>('/api/drive/start',{...formation,...hardware});
   const connection=localConnection({match_id:reply.match_id,player_id:reply.player_id},formation);
-  if(formation.ai_difficulty&&reply.ai_difficulty!==formation.ai_difficulty){
+  if(formation.ai_difficulty&&!sameDifficulty(formation.ai_difficulty,reply.ai_difficulty)){
     try{await connection.control('stop');}finally{connection.dispose();}
     throw Error('服务端没有确认所选 AI 难度，请更新后重试');
   }

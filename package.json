@@ -1,7 +1,7 @@
 {
   "name": "artinx-soul",
   "private": true,
-  "version": "1.4.1",
+  "version": "1.4.2",
   "scripts": {
     "build": "tsc -p frontend/tsconfig.json && vite build --config frontend/vite.config.ts && bun scripts/player_build.cjs",
     "test": "bun run test:js && bun run test:player && bun run test:history",

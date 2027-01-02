@@ -276,7 +276,15 @@ impl Traffic {
             if len(m) < 0.01 || list(&a["move"]).len() != 2 || m.iter().any(|x| x.abs() > 1.) {
                 continue;
             }
-            if let Some(adjusted) = self.avoid(e, r, m, model, interval, commander) {
+            // Look one more decision ahead only in unrestricted AI driving.
+            // A jump, docking pose, explicit heading or lane release must keep
+            // its measured approach angle and the usual emergency brake.
+            let anticipate = !driven && !patrol && !yes(&a["transform"])
+                && !a["heading"].is_number() && e.ai_difficulty(team)==Some(rmuc_sim::AiDifficulty::Infinity)
+                && commander.orders.get(&r.id).is_some_and(|o|o.refill_at.is_none()
+                    && matches!(o.job,"push"|"capture"|"regroup"|"rally"|"screen"|"intercept"|
+                        "recover_post"|"support"|"pin_low"|"pin_high"|"siege"|"raid"));
+            if let Some(adjusted) = self.avoid(e, r, m, model, interval, commander, anticipate) {
                 if patrol {
                     a["brake"] = json!(true);
                 }
@@ -289,7 +297,7 @@ impl Traffic {
         }
     }
     fn avoid(&self, e: &Engine, r: &Robot, m: P, model: &V, interval: u64,
-             commander: &rmuc_sim::uc_command::Commander) -> Option<P> {
+             commander: &rmuc_sim::uc_command::Commander, anticipate: bool) -> Option<P> {
         let me = Body::from(r);
         let magnitude = len(m);
         let pace = magnitude.min(1.);
@@ -302,6 +310,9 @@ impl Traffic {
         let horizon = reaction + 1. / n(&model["velocity_gain_per_s"]) + speed / (2. * brake);
         let stop = speed * (reaction + speed / (2. * brake));
         let clearing = commander.clearing_lane(e, r);
+        let ahead = if anticipate && !clearing && pace>0.35 {
+            horizon + reaction.min(0.15)
+        } else { horizon };
         let allies = e
             .robots
             .iter()
@@ -324,14 +335,14 @@ impl Traffic {
             let delta = sub(plus(other.p, age, other.v), me.p);
             let gap = other.r + me.r;
             let d = len(delta);
-            if d <= gap + horizon * (speed.max(target) + len(other.v)) {
+            if d <= gap + ahead * (speed.max(target) + len(other.v)) {
                 risks.push((delta, other.v, gap, d, yielding));
             }
         }
         if risks.is_empty() {
             return None;
         }
-        let contact = |v: P| {
+        let predict = |v: P, window: f64| {
             risks
                 .iter()
                 .filter_map(|&(p, velocity, gap, d, yielding)| {
@@ -340,12 +351,31 @@ impl Traffic {
                     if closing <= 0. {
                         return None;
                     }
-                    let t = horizon.min(closing / dot(delta, delta));
+                    let t = window.min(closing / dot(delta, delta));
                     (len(plus(p, -t, delta)) < gap).then_some((t, p, gap, d, yielding))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         };
+        let contact = |v| predict(v, horizon);
         let desired = u.map(|v| v * target);
+        // Deflect by the smallest safe angle *before* entering the braking
+        // envelope. Recheck all movers and the floor, with no camera lookups.
+        if ahead>horizon && contact(me.v).is_none() && contact(desired).is_none() {
+            if let Some((_,p,_,_,false)) = predict(desired,ahead) {
+                let sign=if u[0]*p[1]-u[1]*p[0] <= 0. {1.} else {-1.};
+                for turn in [0.18,0.36,0.54] {
+                    for angle in [sign*turn,-sign*turn] {
+                        let (s,c)=f64::sin_cos(angle);
+                        let dir=[u[0]*c-u[1]*s,u[1]*c+u[0]*s];
+                        if predict(dir.map(|x|x*target),ahead).is_none()
+                            && self.passable(e,r,dir.map(|x|x*target*ahead)) {
+                            return Some(dir.map(|x|pace*x));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         if speed > 0. {
             if let Some((_, p, gap, d, _)) = contact(me.v) {
                 if d - gap <= stop {
@@ -387,6 +417,37 @@ impl Traffic {
             }
         }
         Some([0.; 2])
+    }
+}
+
+#[test]
+fn infinity_turns_before_the_braking_horizon_on_open_floor() {
+    use rmuc_sim::{uc_command::Commander, AiDifficulty, Deployment};
+    for level in [AiDifficulty::Final,AiDifficulty::Infinity] {
+        let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",Some([
+            ("red".into(),vec![Deployment{slot:3,model:2733},Deployment{slot:4,model:2733}]),
+            ("blue".into(),vec![Deployment{slot:7,model:2771}]),
+        ].into()),None,true).unwrap();
+        e.set_ai_difficulty(level);
+        let i=e.robots.iter().position(|r|r.id=="red-3").unwrap();
+        let j=e.robots.iter().position(|r|r.id=="red-4").unwrap();
+        let r=&e.robots[i];
+        let reaction=2.*DT;
+        let horizon=reaction+1./n(&e.robot_models["2733"]["velocity_gain_per_s"]);
+        let d=r.radius+e.robots[j].radius+0.55*r.speed_reference_mps*(horizon+reaction*0.15);
+        e.apply_training_scenario(&json!({"robots":{
+            "red-3":{"x":4.9,"y":5.75,"heading":0.},
+            "red-4":{"x":4.9+d,"y":5.75,"heading":0.}
+        }})).unwrap();
+        let mut c=Commander::default();
+        c.plan(&e,|r|r.id=="red-3",|_|false);
+        c.orders.get_mut("red-3").unwrap().job="push";
+        let mut traffic=Traffic::new(&json!(e.court));
+        let mut a=json!({"red":{"3":{"move":[0.55,0.]}}});
+        traffic.apply(&e,&mut a,&V::Null,&V::Null,&V::Null,2,&c);
+        let adjusted=point(&a["red"]["3"]["move"]);
+        assert_eq!(adjusted[1]!=0.,level==AiDifficulty::Infinity,"{level:?} {adjusted:?}");
+        assert!(adjusted[0]>0. && (len(adjusted)-0.55).abs()<1e-8);
     }
 }
 

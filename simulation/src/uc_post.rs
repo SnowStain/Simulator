@@ -185,6 +185,8 @@ impl Commander {
         }
         a["fire"] = json!(
             lock.is_object()
+                && e.time() - r.last_shot_time >= e.ai_difficulty(&r.team)
+                    .map_or(0., |d| [2.5, 1.4, 0., 0., 0.][d.index()])
                 && r.vx.hypot(r.vy) < 0.18
                 && !r.overheated
                 && r.heat + e.specs[&r.role].heat_per_shot <= r.max_heat

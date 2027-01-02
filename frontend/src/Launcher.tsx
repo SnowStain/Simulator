@@ -42,7 +42,7 @@ const TrainingHistory=lazy(()=>import('./mobile/TrainingHistory'));
 const PlayerMatch=lazy(()=>import('./player/PlayerMatch'));
 type Route='home'|'seat'|'history'|'import';
 type Session={connection:DriverConnection;config:Formation};
-type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{ai_difficulty_version?:number;lan?:boolean;local_proxy?:boolean;local_hosting?:boolean;local_discovery?:boolean;cloud?:boolean;cloud_client?:boolean};
+type Health=Pick<Catalog,'engine'|'version'|'duration'|'simulation_hz'>&{ai_difficulty_version?:number;team_difficulty?:boolean;lan?:boolean;local_proxy?:boolean;local_hosting?:boolean;local_discovery?:boolean;cloud?:boolean;cloud_client?:boolean};
 const {location,history}=playerWindow();
 const entry=():Route=>location.hash==='#import'?'import':location.hash==='#drive'?'seat':location.hash==='#history'?'history':'home';
 
@@ -53,6 +53,8 @@ export function Launcher(){
   const [league,setLeague]=useState(false),[leaguePlan,setLeaguePlan]=useState<Plan>();
   const [difficulty,setDifficulty]=useState(savedDifficulty);
   const [supportsDifficulty,setSupportsDifficulty]=useState(offline);
+  const [supportsTeams,setSupportsTeams]=useState(offline);
+  const soloDifficulty=supportsTeams||typeof difficulty==='string'?difficulty:difficulty.red;
   const [armorStyle,setArmorStyle]=useState<import('./types').ArmorStyle>(()=>{
     try{return localStorage.getItem(armorPreferenceKey)==='matrix'?'matrix':'classic';}catch{return 'classic';}
   });
@@ -222,6 +224,7 @@ export function Launcher(){
       const data={...playerHardware(hardware),duration,simulation_hz,engine,version,skins:[...(hardware.builtin_skins??[]),...uploaded]};
       setDiscovery(health.local_discovery===true);
       setSupportsDifficulty(offline||health.ai_difficulty_version===difficultyVersion);
+      setSupportsTeams(offline||health.team_difficulty===true);
       setProxy(health.local_proxy===true);
       setCloud(health.cloud?'browser':health.cloud_client?'client':undefined);
       setLocalMode(health.lan===undefined?'legacy':health.local_hosting?'host':'local');
@@ -257,7 +260,7 @@ export function Launcher(){
   }
   async function launch(plan:Formation){
     const config={...plan,crew,detailed_mechanisms:options.detailedMechanisms,
-      ...(!plan.test_drive&&!plan.map&&supportsDifficulty?{ai_difficulty:plan.ai_difficulty??difficulty}:{}),
+      ...(!plan.test_drive&&!plan.map&&supportsDifficulty?{ai_difficulty:plan.ai_difficulty??soloDifficulty}:{}),
       armor_style:plan.armor_style??armorStyle};
     const testRigs=roomRigs.get(plan);
     if(testRigs)roomRigs.set(config,testRigs);
@@ -344,7 +347,7 @@ export function Launcher(){
   }} choose={chooseMode}/>:dialog&&<MenuDialog onHome={()=>{setDialog(undefined);if(lobbyHome.current)lobbyHome.current();else void mainMenu();}} league={activeLeague} kind={dialog} model={wide?model:catalog.models[pilot.lineup[pilot.seat]]} close={()=>setDialog(undefined)}
     sound={sound} onSound={toggleSound} effects={effects} setEffects={setEffects} hud={hud} setHud={setHud} onMusic={adjustMusic} onLanguage={setLanguage}/>;
   if(lan)return <Suspense fallback={<Transfer title={cloud?"正在进入云房间":"正在进入局域网房间"}/>}>
-    <LanLobby supportsDifficulty={supportsDifficulty} armorPreference={armorPreference} audio={audio} mainMenu={mainMenu} lobbyHome={lobbyHome} crew={crew} applyCrew={applyCrew} cloud={cloud} catalog={catalog} sound={sound} onSound={toggleSound} settings={settingsButton} onHome={home} onHistory={()=>navigate('history')}
+    <LanLobby supportsTeams={supportsTeams} supportsDifficulty={supportsDifficulty} armorPreference={armorPreference} audio={audio} mainMenu={mainMenu} lobbyHome={lobbyHome} crew={crew} applyCrew={applyCrew} cloud={cloud} catalog={catalog} sound={sound} onSound={toggleSound} settings={settingsButton} onHome={home} onHistory={()=>navigate('history')}
       play={next=>{setDialog(undefined);if(sound)void audio.enable().catch(e=>setError(e.message));setSession(next);}}/>
     {menu}
   </Suspense>;
@@ -410,7 +413,7 @@ export function Launcher(){
     <div className="bay-bottom"><span><i/>{webBuild?tr('网页版 · 单人训练与联机','網頁版 · 單人訓練與連線','Web play','ブラウザ版'):offline?tr('离线训练 · 简易 AI','離線訓練 · 簡易 AI','Offline practice','オフライン練習'):localMode==='legacy'?tr('旧版单人服务','舊版單人服務','Legacy server','旧サーバー'):wide?tr('单人训练与多人联机','單人訓練與多人連線','Solo & multiplayer','ソロ・マルチプレイ'):tr('单人备战','單人備戰','Solo setup','ソロ準備')}</span><span>{catalog.simulation_hz} Hz</span><span>v{catalog.version}</span>
       <span><RotateCw size={15}/>{stageHint(!touch)}</span>{!touch&&<span><kbd>←</kbd><kbd>→</kbd>{tr('切换机体','切換機體','Switch robot','機体切替')}</span>}</div></>:
       <Assembly matrix={matrix} catalog={catalog} team={team} setEditing={setEditing} plan={plan} setPlan={setPlan} focus={focus}
-        difficulty={supportsDifficulty?difficulty:undefined} setDifficulty={setDifficulty}
+        supportsTeams={supportsTeams} difficulty={supportsDifficulty?soloDifficulty:undefined} setDifficulty={setDifficulty}
         preview={preview} setPreview={setPreview} sound={id=>audio.ui(modelSound(id))}
         pending={pending||!!dialog||pickingCrew} spectate={spectate} setSpectate={setSpectate} start={()=>void launch(startSeries(formation(plan,catalog,spectate),format))}/>}
     {error&&<button className="bay-error" role="alert" onClick={()=>setError('')}>{error}　×</button>}

@@ -20,6 +20,27 @@ fn station(job: &str) -> bool {
     matches!(job, "rally" | "regroup" | "capture" | "push" | "hold" | "cover" | "bypass"
         | "breach" | "raid" | "siege" | "open" | "escort" | "disrupt" | "suppress" | "pin_low" | "pin_high")
 }
+// A distant sighting is not a permanent veto on a post order. Keep the
+// initial spin, then use a quiet gap to cross under the other rifle's cover.
+fn post_opening(job: &str, assigned: f64, undamaged: f64, quiet: f64, nearest: f64) -> bool {
+    matches!(job, "capture" | "push" | "breach" | "pin_low" | "pin_high")
+        && assigned >= 1.5 && undamaged >= 1.2 && nearest > 3.2
+        && (quiet >= 1.2 || nearest > 5.5)
+}
+
+#[test]
+fn balance_uses_a_gap_to_leave_the_duel_for_its_post() {
+    for job in ["capture", "push", "breach", "pin_low", "pin_high"] {
+        assert!(!post_opening(job, 0.5, 3., 2., 6.));
+        assert!(!post_opening(job, 2., 0.2, 2., 6.));
+        assert!(!post_opening(job, 2., 3., 2., 3.));
+        assert!(!post_opening(job, 2., 3., 0.1, 4.));
+        assert!(post_opening(job, 2., 3., 2., 4.));
+        assert!(post_opening(job, 2., 3., 0.1, 6.));
+    }
+    assert!(!post_opening("screen", 5., 3., 2., 6.));
+}
+
 struct View<'a> {
     o: &'a V,
     r: &'a V,
@@ -400,6 +421,8 @@ impl Ground {
             && self.nav.crossing.is_none() && n(&r["transform_progress"])<=1e-8
             && yes(&r["grounded"]) && n(&r["ammo"])>0. && order.focus.as_deref().is_some_and(|id|
                 o["plates"][id].is_object() && v.enemies.iter().any(|e|e["id"]==id && dist(xy(r),xy(e))<=5.));
+        self.nav.paired_attack=job=="siege" && v.near.iter().any(|m|m["role"]=="heavy" && m["team"]==r["team"]
+            && yes(&m["alive"]) && dist(xy(r),xy(m))<5.);
         let motion = if on_gun {
             self.nav=Nav::default();
             json!({"move":[0.,0.],"brake":true})
@@ -449,14 +472,16 @@ impl Ground {
                 // A respawn approaches the lost card from behind. Facing
                 // an enemy must not hold it spinning outside the capture.
                 let reclaim = job=="recover_post" && t-self.sent>=1.5
-                    && o["positions"][format!("{team}_outpost")]["controller"]==other;
+                    && !held(&o["positions"][format!("{team}_outpost")],team);
                 let returning = reclaim || matches!(job,"intercept"|"recover_post")
                     && local(a,team,xy(r))[0] > local(a,team,goal)[0]+1.;
-                let rendezvous = returning || matches!(job,"base"|"siege"|"raid"|"open"|"regroup"|"rally"|"escort"|"disrupt"|"suppress"|"cover"|"hold"|"rune");
+                let gap = fighting && post_opening(job, t-self.sent, t-n(&r["last_damage_time"]),
+                    t-n(&r["last_shot_time"]), v.enemies.iter().map(|e|dist(xy(r),xy(e))).fold(f64::INFINITY,f64::min));
+                let rendezvous = returning || gap || matches!(job,"base"|"siege"|"raid"|"open"|"regroup"|"rally"|"escort"|"disrupt"|"suppress"|"cover"|"hold"|"rune");
                 // A fast entry can overshoot the assigned lane and put the
                 // lower plate below the gun. Back out of the blind spot
                 // before spinning in place against nearby defenders.
-                let reach=if job=="siege" && !firing && order.fire_target.as_deref()
+                let reach=if reclaim {0.4} else if job=="siege" && !firing && order.fire_target.as_deref()
                     .and_then(|id|id.strip_suffix("_base"))==Some(other) {0.3} else {1.};
                 if supply || n(&r["hp"])<0.29*n(&r["max_hp"]) || rendezvous && dist(xy(r),goal)>reach {
                     let [x,y]=point(&out["move"]);

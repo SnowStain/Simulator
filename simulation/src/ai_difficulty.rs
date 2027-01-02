@@ -33,10 +33,43 @@ impl AiDifficulty {
     }
 }
 
+/// A single value remains the wire format for equal teams and old games.
+/// Reject incomplete pairs instead of silently weakening one side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TeamDifficulty {
+    pub red: AiDifficulty,
+    pub blue: AiDifficulty,
+}
+
+impl TeamDifficulty {
+    pub fn parse(raw: &serde_json::Value) -> Result<Self, String> {
+        let level = |v: &serde_json::Value| {
+            if !v.is_string() { return Err("无效的 AI 难度".to_owned()); }
+            serde_json::from_value::<AiDifficulty>(v.clone()).map_err(|_| "无效的 AI 难度".to_owned())
+        };
+        if let Some(pair) = raw.as_object() {
+            if pair.len() != 2 { return Err("需分别指定红蓝两方的 AI 难度".into()); }
+            Ok(Self { red: level(&raw["red"])?, blue: level(&raw["blue"])? })
+        } else {
+            let both = level(raw)?;
+            Ok(Self { red: both, blue: both })
+        }
+    }
+
+    pub fn value(self) -> serde_json::Value {
+        if self.red == self.blue { serde_json::json!(self.red) }
+        else { serde_json::json!({"red":self.red,"blue":self.blue}) }
+    }
+}
+
 impl Engine {
     pub fn set_ai_difficulty(&mut self, level: AiDifficulty) {
+        self.set_team_difficulty(TeamDifficulty { red: level, blue: level });
+    }
+
+    pub fn set_team_difficulty(&mut self, levels: TeamDifficulty) {
         if self.tick == 0 && self.season == 2027 && !self.is_rmul() {
-            self.ai_difficulty = [Some(level); 2];
+            self.ai_difficulty = [Some(levels.red), Some(levels.blue)];
         }
     }
 
@@ -52,13 +85,32 @@ impl Engine {
     #[cfg(feature = "uc-review")]
     pub fn review_ai_pair(&mut self, red: AiDifficulty, blue: AiDifficulty) {
         assert!(self.tick == 0 && self.season == 2027 && !self.is_rmul());
-        self.ai_difficulty = [Some(red), Some(blue)];
+        self.set_team_difficulty(TeamDifficulty { red, blue });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asymmetric_teams_validate_and_lock_as_one_setting() {
+        use serde_json::json;
+        let mut e = Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
+        let mixed=json!({"red":"infinity","blue":"group"});
+        let levels=TeamDifficulty::parse(&mixed).unwrap();
+        assert_eq!(levels.value(),mixed);
+        assert_eq!(TeamDifficulty::parse(&json!({"blue":"top8","red":"top8"})).unwrap().value(),json!("top8"));
+        for value in [json!({"red":"group"}),json!({"red":"final","blue":"bad"}),
+            json!({"red":"final","blue":"top8","extra":true}),json!(["top8","top8"])] {
+            assert!(TeamDifficulty::parse(&value).is_err());
+        }
+        e.set_team_difficulty(levels);
+        e.tick=1;
+        e.set_ai_difficulty(AiDifficulty::Top8);
+        assert_eq!(e.ai_difficulty("red"),Some(AiDifficulty::Infinity));
+        assert_eq!(e.ai_difficulty("blue"),Some(AiDifficulty::Group));
+    }
 
     #[test]
     fn strict_levels_and_match_lock() {

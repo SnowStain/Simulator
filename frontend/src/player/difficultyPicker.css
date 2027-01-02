@@ -213,6 +213,30 @@ dialog.ai-level-sheet{
   .ai-level-hint,.ai-level-stops button{font-size:13px}
   .ai-level-sheet .ai-level-note{font-size:12px;padding-top:9px;margin-top:8px}
 }
+.ai-level-teams{
+  display:grid;grid-template-columns:.72fr 1fr 1fr;gap:4px;padding:4px;
+  margin:7px 0 10px;background:#0f091f77;border-radius:99px;
+}
+.ai-level-teams button{
+  border-radius:99px;min-height:34px;gap:7px;font-size:13px;font-weight:600;line-height:1.2;
+}
+.ai-level-teams button:hover{background:#ffffff12}
+.ai-level-teams button[aria-pressed=true]{background:var(--iris,#402580);box-shadow:inset 0 0 0 1px #b79bff47;color:white}
+.ai-level-teams button[aria-pressed=true] b{color:white}
+.ai-level-teams [data-side=red] span,.bay button.ai-level-trigger b.ai-level-split [data-side=red]{color:#ff938b}
+.ai-level-teams [data-side=blue] span,.bay button.ai-level-trigger b.ai-level-split [data-side=blue]{color:#87cfff}
+.bay button.ai-level-trigger b.ai-level-split{display:grid;text-align:left;font-size:.88em;line-height:1.26}
+.ai-level-split [data-side]{white-space:nowrap}
+@media(max-width:365px){
+  .ai-level-teams button{font-size:12px;gap:4px}
+  .ai-level-caption svg{display:none}
+  .ai-level-sheet h2{font-size:17px;gap:5px}
+}
+@media(max-height:380px){
+  .ai-level-teams{margin:2px 0 6px}
+  .ai-level-hint{min-height:1.7em}
+  .ai-level-sheet .ai-level-note{margin-top:4px;padding-top:5px}
+}
 @media(prefers-reduced-motion:reduce){
   dialog.ai-level-sheet[open],.ai-level-sheet *,.ai-level-sheet *::before,.ai-level-sheet *::after,
   .bay button.ai-level-trigger b{animation:none!important;transition:none!important}

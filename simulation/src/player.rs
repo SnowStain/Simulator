@@ -32,7 +32,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use rmuc_sim::{AiDifficulty, Engine, AI_DIFFICULTY_VERSION, RMUL_MAP, RMUL_SECONDS, RMUL_SLOTS};
+use rmuc_sim::{AiDifficulty, TeamDifficulty, Engine, AI_DIFFICULTY_VERSION, RMUL_MAP, RMUL_SECONDS, RMUL_SLOTS};
 use serde_json::{json, Value as V};
 use std::{
     fs,
@@ -51,17 +51,15 @@ fn rules() -> &'static V {
 fn health() -> V {
     let mut result = DATA["health"].clone();
     result["ai_difficulty_version"] = json!(AI_DIFFICULTY_VERSION);
+    result["team_difficulty"] = json!(true);
     result
 }
-fn requested_difficulty(q: &V) -> Result<AiDifficulty, String> {
-    if !q["ai_difficulty"].is_string() {
-        return Err("无效的 AI 难度".into());
-    }
-    serde_json::from_value(q["ai_difficulty"].clone()).map_err(|_| "无效的 AI 难度".into())
+fn requested_difficulty(q: &V) -> Result<TeamDifficulty, String> {
+    TeamDifficulty::parse(&q["ai_difficulty"])
 }
-fn initial_difficulty(league: bool, q: &V) -> Result<AiDifficulty, String> {
+fn initial_difficulty(league: bool, q: &V) -> Result<TeamDifficulty, String> {
     if league || q.get("ai_difficulty").is_none() {
-        return Ok(AiDifficulty::default());
+        return Ok(TeamDifficulty::default());
     }
     requested_difficulty(q)
 }
@@ -155,7 +153,7 @@ impl Seat {
 struct Room {
     league: bool,
     matrix_armor: bool,
-    ai_difficulty: AiDifficulty,
+    ai_difficulty: TeamDifficulty,
     difficulty_revision: u64,
     cloud: cloud::Lobby,
     dedicated: bool,
@@ -209,7 +207,7 @@ fn profile_ok(slot: &str, v: &V) -> bool {
 impl Room {
     fn write_difficulty(&self, value: &mut V) {
         if !self.league {
-            value["ai_difficulty"] = json!(self.ai_difficulty);
+            value["ai_difficulty"] = self.ai_difficulty.value();
             value["ai_difficulty_version"] = json!(AI_DIFFICULTY_VERSION);
         }
     }
@@ -217,6 +215,7 @@ impl Room {
         self.write_difficulty(value);
         if !self.league {
             value["difficulty_revision"] = json!(self.difficulty_revision);
+            value["team_difficulty"] = json!(true);
         }
     }
     fn check_difficulty(&self, q: &V) -> Result<(), String> {
@@ -530,7 +529,7 @@ impl Room {
         )?.with_player_mechanisms(detailed_mechanisms);
         let test_drive = !self.lan && q["test_drive"] == true;
         if !self.league && !test_drive {
-            e.set_ai_difficulty(self.ai_difficulty);
+            e.set_team_difficulty(self.ai_difficulty);
         }
         let mut sentry = json!({});
         for p in &self.players {
@@ -1171,7 +1170,7 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
     }
     if !room.busy && !room.dedicated && room.players.is_empty() && !room.cloud.has_creator() {
         room.matrix_armor = false;
-        room.ai_difficulty = AiDifficulty::default();
+        room.ai_difficulty = TeamDifficulty::default();
         room.difficulty_revision = 0;
     }
     if path == "lan/state" {

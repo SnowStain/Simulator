@@ -2,6 +2,129 @@
 //! the wave, then give the chosen operation exclusive use of its seats.
 use super::*;
 
+// Only deployed ammunition counts. The fortress pool and remote orders
+// still in transit cannot leave the post with the vehicle.
+pub(super) fn base_load(r: &Robot) -> u32 {
+    match r.role.as_str() {
+        "heavy" => 20,
+        "infantry" => 100,
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sortie {
+    // UC seats 1, 3 and 4. An uninterrupted run survives shooting and
+    // lane changes, but never a death, a new task or a change of control.
+    released: u32,
+    loading: u32,
+    holding: u32,
+}
+
+impl Sortie {
+    fn released(&self, r: &Robot) -> bool {
+        self.released & (1 << r.slot) != 0
+    }
+    pub(super) fn loading(&self, r: &Robot) -> bool {
+        self.loading & (1 << r.slot) != 0
+    }
+    pub(super) fn holding(&self, r: &Robot) -> bool {
+        self.holding & (1 << r.slot) != 0
+    }
+
+    fn plan(&mut self, f: Battlefield, pair: Option<(u32,usize)>, orders: &mut BTreeMap<String,Order>) {
+        let Battlefield {e, team, other, bots, ..} = f;
+        let last = std::mem::take(self);
+        if e.ai_difficulty(team).is_none() { return; }
+        let mut attack = 0;
+        let mut short = 0;
+        let mut partners = 0;
+        for &r in bots {
+            let need = base_load(r);
+            if need == 0 || !r.alive || r.red_card || r.weak || e.uc_blind(r) { continue; }
+            let o = &orders[&r.id];
+            let bit = 1 << r.slot;
+            let member = pair.is_some_and(|(wing,_)| r.role=="heavy" || wing==r.slot)
+                && matches!(o.job,"cover"|"siege"|"open");
+            if member { partners |= bit; }
+            let charging = matches!(o.job,"siege"|"raid"|"open")
+                || o.job=="cover" && o.points.first().is_some_and(|p|SIEGE.contains(p));
+            if charging { attack |= bit; }
+            if !charging && !member { continue; }
+            if last.released(r) || r.last_raw_zones.iter().any(|z|z.strip_suffix("_base")==Some(other)) {
+                self.released |= bit;
+            } else if r.ammo < need {
+                short |= bit;
+            }
+        }
+        // Keep the selected gun and escort together. A spare rifle needing
+        // a refill must not veto a loaded pair, or recall an ongoing attack.
+        let blocked = if partners==0 { attack & short != 0 } else { partners & short != 0 };
+        let waiting = (if blocked { attack | partners } else { short }) & !self.released;
+        self.released |= attack & !waiting;
+        let (keep,down) = if waiting!=0 { revive::return_budget(e,team) } else { (0.,false) };
+        for &r in bots {
+            let bit = 1 << r.slot;
+            let o = orders.get_mut(&r.id).unwrap();
+            // Stock up already on a forward post mission if we touch a
+            // legal shop. No diversion or distant purchase for that alone.
+            if waiting & bit == 0 {
+                if r.ammo < base_load(r) && !self.released(r)
+                    && matches!(o.job,"push"|"capture"|"breach"|"demolish"|"cover")
+                    && o.points.first().is_some_and(|p|p[0]>=14.) {
+                    self.loading |= bit;
+                }
+                continue;
+            }
+            let lane = usize::from(o.points[0][1]>7.5);
+            o.job = "cover";
+            o.points = &AWAY[lane..=lane];
+            o.watch = None;
+            o.pursue = None;
+            if short & bit == 0 {
+                // Keep a loaded wing on the near side of the outpost, out
+                // of the heavy's path to and from the only clear RFID edge.
+                if r.role=="infantry" && short & (1<<1)!=0 {o.points=&SUPPORT[1..2];}
+                if r.role=="heavy" {o.points=&AWAY[2..3];}
+                continue;
+            }
+            self.loading |= bit;
+            if !r.pending_ammo.is_empty() {
+                self.holding |= bit;
+                continue;
+            }
+            let bank = &e.teams[team];
+            let (kind,bought) = if r.role=="heavy" { ("42mm",bank.purchased_42) } else { ("17mm",bank.purchased_17) };
+            let price = &e.rules["economy"]["ammo"][kind];
+            let left = (price["team_purchase_cap"].as_u64().unwrap() as u32).saturating_sub(bought);
+            let batch = price["local_batch"].as_u64().unwrap() as u32;
+            let spare = bank.resources - keep;
+            let emergency = r.role=="infantry" && revive::emergency_reload(r.ammo,down,bank.resources,keep);
+            if left < batch || (if emergency {bank.resources} else {spare}) < price["local_cost"].as_f64().unwrap() { continue; }
+            let here = f.local(pos(r));
+            for owner in [other,team] {
+                let post = &e.positions[&format!("{owner}_outpost")];
+                if post.controller!=team || post.control!="full" {continue;}
+                let [x,y] = e.court.outposts[owner];
+                let dir = if owner=="red" {1.} else {-1.};
+                let card = f.local([x+if r.role=="heavy" {0.18*dir} else {0.},y-0.8*dir]);
+                if here[0] <= card[0]+1. && (owner==other || distance(here,card)<=3.5) {
+                    o.refill_at = Some(card);
+                    break;
+                }
+            }
+            // Leave the weapons free for nearby threats. Don't spend the
+            // remote disengagement window firing at a distant structure.
+            if o.refill_at.is_some() || left >= price["remote_batch"].as_u64().unwrap() as u32
+                && spare>=price["remote_cost"].as_f64().unwrap() && e.duration-f.t>6. {
+                self.holding |= bit;
+                o.defer_reload = r.ammo>0;
+            }
+        }
+        if self.holding!=0 { self.holding |= waiting & !short; }
+    }
+}
+
 /// One release per escort. Detours after release never recall the point.
 pub(super) struct Assault {
     pub(super) wing: u32,
@@ -10,7 +133,6 @@ pub(super) struct Assault {
     closing: Option<(f64,f64)>,
     save_gun: bool,
     save_wing: bool,
-    shop: Option<(u32,P)>,
 }
 
 impl Assault {
@@ -29,46 +151,19 @@ impl Assault {
         let h=*f.bots.iter().find(|r|r.role=="heavy")?;
         let w=*f.bots.iter().find(|r|r.slot==wing && r.role=="infantry")?;
         let mut a=old.filter(|a|a.wing==wing).unwrap_or(Self {
-            wing,formed:t,launched:None,closing:None,save_gun:false,save_wing:false,shop:None
+            wing,formed:t,launched:None,closing:None,save_gun:false,save_wing:false
         });
         let hx=f.local(pos(h))[0];
         let wx=f.local(pos(w))[0];
         let on=|r:&Robot|r.last_raw_zones.iter().any(|z|z.strip_suffix("_base")==Some(other));
         let (gun_in,wing_in)=(on(h),on(w));
-        // Budget one short stop on the approach, never a round trip home.
-        // Recheck ownership, stock, pending deliveries and buyback headroom.
-        a.shop=None;
-        if !wipe && a.launched.is_none() && t-a.formed<5. && hx<19. && wx<19.
-            && (h.ammo<6 || w.ammo<30) && e.duration-t>15. {
-            let bank=&e.teams[team];
-            let spare=bank.resources-revive::return_budget(e,team).0;
-            for (r,kind,bought,low) in [(h,"42mm",bank.purchased_42,6),(w,"17mm",bank.purchased_17,30)] {
-                if r.ammo>=low || !r.pending_ammo.is_empty() {continue;}
-                let p=&e.rules["economy"]["ammo"][kind];
-                if spare<p["local_cost"].as_f64().unwrap()
-                    || u64::from(bought)+p["local_batch"].as_u64().unwrap()>p["team_purchase_cap"].as_u64().unwrap() {continue;}
-                for owner in [other,team] {
-                    let post=&e.positions[&format!("{owner}_outpost")];
-                    if post.controller!=team || post.control!="full" {continue;}
-                    let [x,y]=e.court.outposts[owner];
-                    let direction=if owner=="red" {1.}else{-1.};
-                    let card=f.local([x+if r.role=="heavy" {0.18*direction}else{0.},y-0.8*direction]);
-                    let here=f.local(pos(r));
-                    if here[0]<=card[0]+1. && distance(here,card)<=3.5 {
-                        a.shop=Some((r.slot,card));
-                        break;
-                    }
-                }
-                if a.shop.is_some(){break;}
-            }
-        }
         let eta=|r:&Robot,index:usize|distance(f.local(pos(r)),SIEGE[index])/r.speed_reference_mps.max(0.5);
         let ahead=eta(h,lane)-eta(w,1-lane);
         // The wing may need the longer side ramp. Send it early when the
         // speeds are close. Never turn it back after it passes the gate.
         if a.launched.is_none() && (wx>=19. || gun_in || wing_in
-            || a.shop.is_none() && (t-a.formed>=12. || hx>=14.
-                && (wipe || hx>=17. || ahead<=1. && (w.ammo>=30 || hx>=15.5 || wx<hx)))) {
+            || (t-a.formed>=12. || hx>=14.
+                && (wipe || hx>=17. || ahead<=1.))) {
             a.launched=Some(t);
         }
         // A real detour can take longer than a burst. Renew the window
@@ -363,7 +458,8 @@ impl Side {
     // Keep two seats together through the post approach. The rear can
     // still recover the home card without cancelling both attackers.
     fn post_column(&self, f: Battlefield) -> Option<(u32,u32)> {
-        if f.mode!="auto" || f.t < 25. || f.danger || f.bypass || f.attackers>=2
+        let release = f.e.ai_difficulty(f.team).map_or(25., |d| [70., 40., 20., 16., 12.][d.index()]);
+        if f.mode!="auto" || f.t < release || f.danger || f.bypass || f.attackers>=2
             || self.battery.is_some() || f.push_post==Some(true) || f.work_threat.is_some()
             || f.captured && !f.open || f.e.runes[f.team].status=="activating" {
             return None;
@@ -392,7 +488,8 @@ impl Side {
                 && f.bots.iter().any(|m|m.slot!=point.slot && m.slot!=wing.slot && f.fighting(m)
                     && m.last_raw_zones.iter().any(|id|post.zones.contains(id))));
         if !same && (depth(wing).min(depth(point)) < 7. || distance(pos(wing),pos(point))>7.
-            || !f.secure && !guarded && self.recapture.is_none() || f.incoming && gun.is_none()) {return None;}
+            || !f.secure && !guarded && (self.recapture.is_none() || self.protect_lead)
+            || f.incoming && gun.is_none()) {return None;}
         if same && (depth(wing).min(depth(point))<5. || distance(pos(wing),pos(point))>10.) {return None;}
         Some((point.slot,wing.slot))
     }
@@ -405,9 +502,14 @@ impl Side {
         let lead=e.teams[team].control.unwrap_or(0).saturating_sub(e.teams[other].control.unwrap_or(0));
         // Bank a sustained advantage by shortening the supply line. Avoid
         // changing the whole team's orders on each scoring tick.
-        self.protect_lead=mode=="auto" && lead>=if self.protect_lead {10} else {32};
-        let rate=&e.rules["control"];
         let left=e.duration-t;
+        let protect_window = e.ai_difficulty(team)
+            .map_or(e.duration, |d| [e.duration, e.duration, 240., 120., 75.][d.index()]);
+        // Do not vacate a second post or give a lobber a free firing lane
+        // just because an early capture paid off. Shorten the line late.
+        self.protect_lead=mode=="auto" && (left<=protect_window || danger)
+            && lead>=if self.protect_lead {10} else {32};
+        let rate=&e.rules["control"];
         let capture=rate["capture_s"].as_f64().unwrap();
         let (home,away,base)=if team=="red" {("red_outpost","blue_outpost","blue_base")}
             else {("blue_outpost","red_outpost","red_base")};
@@ -425,11 +527,17 @@ impl Side {
         // One vehicle interrupts double-outpost scoring. Keep its partner
         // available for the other card and don't rotate through a capture.
         let rapid=e.ai_difficulty(team)==Some(crate::AiDifficulty::Infinity);
-        self.recapture=if mode=="auto" && !danger && !ours && (!self.must_finish
+        let contested = !field.secure || field.incoming;
+        let guard_card = (rapid && contested || e.ai_difficulty(team)==Some(crate::AiDifficulty::Final) && !field.secure) && !field.bypass && field.work_threat.is_none()
+            && bots.iter().filter(|r|field.fighting(r)).take(3).count()==3;
+        self.recapture=if mode=="auto" && !danger && (!ours || guard_card) && (!self.must_finish
             || left>45. && bots.iter().filter(|r|field.fighting(r)).count()>=3) {
-            bots.iter().copied().filter(|r|(r.role=="infantry" || rapid && r.role=="sentry") && field.fighting(r))
+            bots.iter().copied().filter(|r|(r.role=="infantry" || (rapid || guard_card) && r.role=="sentry") && field.fighting(r))
                 .min_by_key(|r|(rapid && self.finisher.is_some_and(|(wing,_)|wing==r.slot),
                     self.recapture!=Some(r.slot),
+                    rapid && !r.last_raw_zones.iter().any(|z|e.positions[home].zones.contains(z)),
+                    guard_card && r.role!="sentry" && bots.iter().any(|g| g.role=="sentry"
+                        && field.fighting(g) && distance(field.local(pos(g)),HOME[2])<5.),
                     (distance(field.local(pos(r)),HOME[2])*10.) as u32)).map(|r|r.slot)
         } else {None};
     }
@@ -586,6 +694,7 @@ impl Side {
                         (
                             field.disabled(r),
                             r.role!="infantry",
+                            e.ai_difficulty(team).is_some() && !self.sortie.released(r) && r.ammo<base_load(r),
                             column && field.local(pos(r))[0]<9.,
                             column && self.finisher.is_some_and(|(slot,_)|slot!=r.slot),
                             !self.post_pair.is_some_and(|(_,w)|w==r.slot),
@@ -633,6 +742,7 @@ impl Side {
             self.coordinate_line(field, &line, operation, lanes);
         }
         self.issue(field, &line, watch, orders);
+        self.sortie.plan(field, self.finisher, orders);
     }
     fn pick_focus(&mut self, field: Battlefield) -> Option<P> {
         let Battlefield {
@@ -1135,6 +1245,11 @@ impl Side {
         let group = &line.group;
         let vulnerable = away.controller != other || away.control != "full";
         self.formation.rapid = mode == "auto" && e.ai_difficulty(field.team)==Some(crate::AiDifficulty::Infinity);
+        // Less experienced crews wait for a second acknowledgement at
+        // rendezvous. Emergency returns and manual pushes remain immediate.
+        self.formation.regroup_delay = if mode=="auto" {
+            e.ai_difficulty(field.team).map_or(0., |d| [6., 3., 1., 0., 0.][d.index()])
+        } else {0.};
         self.formation.plan(
             t,
             group,
@@ -1487,6 +1602,27 @@ impl Side {
                     job=if points[0][0]>14. || job=="regroup" {"regroup"}else{"recover_post"};
                 }
             }
+            // Finish the last seconds of a real capture instead of chasing
+            // a retreating contact off the card. Enemies on the same post
+            // freeze progress, so a contested fight keeps its original orders.
+            if mode=="auto" && !danger && !bypass && self.battery.is_none()
+                && matches!(job,"push"|"capture"|"breach"|"screen"|"intercept"|"regroup"|"recover_post"|"support")
+                && r.role!="heavy" && field.fighting(r) {
+                if let Some(level)=e.ai_difficulty(team) {
+                    let threshold=[0.85,0.6,0.35,0.15,0.][level.index()];
+                    let away=&e.positions[&format!("{other}_outpost")];
+                    for (post,lanes) in [(home,HOME),(away,AWAY)] {
+                        if post.controller==team || post.progress<=0.
+                            || post.progress<threshold*e.rules["control"]["capture_s"].as_f64().unwrap()
+                            || post.active.iter().any(|s|s==other)
+                            || !r.last_raw_zones.iter().any(|id|post.zones.contains(id)) {continue;}
+                        let lane=(0..lanes.len()).min_by_key(|&i|(distance(local(pos(r)),lanes[i])*100.) as u32).unwrap();
+                        job="hold";
+                        points=&lanes[lane..=lane];
+                        break;
+                    }
+                }
+            }
             let visible = self.visible.remove(&r.slot).unwrap_or_default();
             let pursue = if field.push_post.is_none()
                 && self.battery.is_none()
@@ -1555,8 +1691,7 @@ impl Side {
                     save_for_heavy: self.battery.is_some() && r.role == "infantry",
                     defer_reload: job=="siege" && r.role=="infantry" && self.assault.as_ref()
                         .is_some_and(|a|a.wing==r.slot && a.save_wing && r.ammo>0),
-                    refill_at: self.assault.as_ref().and_then(|a|a.shop)
-                        .filter(|(slot,_)|*slot==r.slot && matches!(job,"siege"|"cover")).map(|(_,p)|p),
+                    refill_at: None,
                     captain: self.captain,
                 },
             );
@@ -1631,6 +1766,81 @@ mod tests {
     }
 
     #[test]
+    fn base_run_requires_delivered_loads_at_every_level() {
+        use crate::AiDifficulty::*;
+        for level in [Group,Top16,Top8,Final,Infinity] {
+            for (team,other) in [("red","blue"),("blue","red")] {
+                let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
+                e.set_ai_difficulty(level);
+                e.tick=4000;
+                e.teams.get_mut(team).unwrap().resources=1200.;
+                e.bases.get_mut(other).unwrap().armor_open=true;
+                let away=format!("{other}_outpost");
+                let post=e.positions.get_mut(&away).unwrap();
+                post.controller=team.into();
+                post.control="full".into();
+                let gun=format!("{team}-1");
+                let wing=format!("{team}-4");
+                let (hi,wi)=(e.source_index[&gun],e.source_index[&wing]);
+                let (x,y)=(17.,7.);
+                for (i,p) in [(hi,[x,y]),(wi,[x,5.4])] {
+                    let [x,y]=to_local(&e,team,p);
+                    e.robots[i].x=x;
+                    e.robots[i].y=y;
+                }
+                e.robots[hi].launcher="installed".into();
+                let seats=|r:&Robot|r.team==team && matches!(r.slot,1|4);
+                let mut c=Commander::default();
+                for (h,w) in [(19,100),(20,99),(19,99)] {
+                    e.robots[hi].ammo=h;
+                    e.robots[wi].ammo=w;
+                    c.plan(&e,seats,|_|false);
+                    for id in [&gun,&wing] {
+                        assert_eq!(c.orders[id].job,"cover","{team} {level:?} {h} {w}");
+                        if *id==wing && w>=100 && h<20 {
+                            assert_eq!(c.orders[id].points,&SUPPORT[1..2]);
+                        } else {
+                            assert!(AWAY.contains(&c.orders[id].points[0]));
+                        }
+                    }
+                    e.tick+=300; // A time-out must never substitute for loaded rounds.
+                }
+                let now=e.time();
+                for i in [hi,wi] {e.robots[i].zone_contacts.insert(away.clone(),now);}
+                let empty=||serde_json::json!({(team):{"1":{},"4":{}}});
+                let mut orders=empty();
+                c.reconcile_spending(&e,&mut orders,seats);
+                for (slot,n) in [("1",1),("4",10)] {
+                    assert_eq!(orders[team][slot]["buy_ammo"],serde_json::json!({"amount":n,"remote":false}));
+                }
+                e.robots[hi].ammo=20;
+                e.robots[wi].pending_ammo.push((now+6.,100));
+                c.plan(&e,seats,|_|false);
+                assert_eq!(c.orders[&gun].job,"cover");
+                let mut held=empty();
+                c.reconcile_spending(&e,&mut held,seats);
+                assert_eq!(held,empty());
+                e.robots[wi].pending_ammo.clear();
+                e.robots[wi].ammo=100;
+                c.plan(&e,seats,|_|false);
+                for (h,w) in [(20,100),(19,99),(8,56)] {
+                    e.robots[hi].ammo=h;
+                    e.robots[wi].ammo=w;
+                    c.plan(&e,seats,|_|false);
+                    assert_eq!(c.orders[&gun].job,"siege");
+                    assert!(SIEGE.contains(&c.orders[&wing].points[0]));
+                    assert!(c.orders[&wing].refill_at.is_none());
+                }
+                e.robots[hi].alive=false;
+                c.plan(&e,seats,|_|false);
+                e.robots[hi].alive=true;
+                c.plan(&e,seats,|_|false);
+                assert_ne!(c.orders[&gun].job,"siege");
+            }
+        }
+    }
+
+    #[test]
     fn assault_refills_before_release_and_keeps_an_advanced_wing() {
         for (team,other) in [("red","blue"),("blue","red")] {
             let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
@@ -1671,6 +1881,11 @@ mod tests {
             set(&mut e,wi,stop,56);
             set(&mut e,hi,[17.,7.],8);
             c.plan(&e,seats,|_|false);
+            assert_eq!(c.orders[&wing].job,"cover");
+            assert_eq!(c.orders[&gun].job,"cover");
+            set(&mut e,wi,stop,106);
+            set(&mut e,hi,[17.,7.],20);
+            c.plan(&e,seats,|_|false);
             assert_eq!(c.orders[&wing].job,"siege");
             assert_eq!(c.orders[&wing].refill_at,None);
             // Do not recall the wing when the gun backs up around debris.
@@ -1708,7 +1923,7 @@ mod tests {
         post.controller="red".into();
         post.control="full".into();
         for r in e.robots.iter_mut().filter(|r|r.team=="red") {
-            r.ammo=30;
+            r.ammo=if r.role=="infantry" {100} else {30};
             r.x=if r.slot==7 {10.6} else {17.};
             r.y=7.3;
             if r.slot==1 {r.launcher="installed".into();}
@@ -1803,6 +2018,27 @@ mod tests {
             e.positions.get_mut(&format!("{team}_base")).unwrap().active.push(other.into());
             plan(&mut side,&e,&mut orders);
             assert!(side.finisher.is_none() && side.post_pair.is_none());
+        }
+    }
+
+    #[test]
+    fn early_lead_keeps_a_forward_pair_and_covers_the_contested_card() {
+        let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",None,None,true).unwrap();
+        e.set_ai_difficulty(crate::AiDifficulty::Infinity);
+        e.teams.get_mut("red").unwrap().control=Some(40);
+        e.positions.get_mut("red_outpost").unwrap().control="temporary".into();
+        for r in &mut e.robots {
+            r.ammo=100;
+            if r.team=="red" { r.x=10.8; r.y=7.65; }
+        }
+        let mut side=Side::default();
+        for (tick,hold) in [(1800,false),(7900,true)] {
+            e.tick=tick;
+            let cars:Vec<_>=e.robots.iter().filter(|r|r.team=="red" && r.role!="aerial").collect();
+            let f=Battlefield::assess(&side,&e,"red","blue",&cars,"auto",&|_|false);
+            side.score_plan(f);
+            assert_eq!(side.protect_lead,hold);
+            assert_eq!(side.recapture,Some(7));
         }
     }
 

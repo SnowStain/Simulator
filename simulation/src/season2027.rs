@@ -2203,14 +2203,17 @@ impl Engine {
                     let rel = [dr.vx - plate_v[0], dr.vy - plate_v[1], dr.vz - plate_v[2]];
                     let approach = -(rel[0] * normal[0] + rel[1] * normal[1] + rel[2] * normal[2]);
                     if approach <= 0. { continue; }
-                    let dt = physics::PHYSICS_DT;
+                    // The calibrated contact pulse is independent of how often the
+                    // world is stepped. A coarser review must not spread the same
+                    // impulse over a whole 25 ms frame and suppress valid strikes.
+                    let dt = 1.0 / 120.0;
                     let peak_n = mass * approach * (1. + restitution) / dt;
                     if peak_n <= threshold { continue; }
                     let compression = penetration.min(approach * dt);
                     let patch_mm = 1000. * AerialImpact::patch_radius(&plate, u, v, radius, compression);
                     if patch_mm <= 0. { continue; }
 
-                    // The solver supplies a one-step mean load. The guard relaxes over
+                    // The peak is the mean over the impact pulse. The guard relaxes over
                     // its diameter divided by the normal speed lost to deformation.
                     // F(t) = F0 exp(-t/tau), patch area scales with compression (F/F0).
                     // Integrate F*A analytically until the force or disk falls below cut-off.
@@ -3205,7 +3208,7 @@ impl Engine {
     }
     pub(super) fn public_rule_summary_2027(&self) -> Value {
         json!({"season":"2027","source":self.rules["source"],"construction_source":self.rules["construction"]["source"],
-            "physical_design_revision":"construction-2027-v1","physics_hz":120,"adaptations":self.rules["adaptations"],
+            "physical_design_revision":"construction-2027-v1","physics_hz":physics::PHYSICS_HZ,"adaptations":self.rules["adaptations"],
             "match":self.rules["match"],"profile_defaults":self.rules["profiles"]["defaults"],
             "assembly":{"unlock_times_s":self.rules["assembly"]["unlock_times_s"]},
             "terrain_geometry":{

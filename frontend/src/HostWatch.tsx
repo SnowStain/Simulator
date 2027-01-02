@@ -1,5 +1,5 @@
 import {HomeButton} from './player/MenuBar';
-import {difficultyName,type AiDifficulty} from './player/aiDifficulty';
+import {difficultyName,type DifficultySetting} from './player/aiDifficulty';
 import {useCallback,useEffect,useRef,useState,type CSSProperties} from 'react';
 import {CourtScene} from './CourtScene';
 import {WatchScore,BroadcastDirector} from './broadcast';
@@ -25,7 +25,7 @@ import {SoulAudio} from './media';
 import type {ServerState,MatchEvent} from './types';
 
 const noop=()=>{};
-export default function HostWatch({audio,match,onExit,onHome,thresholds,difficulty}:{audio?:SoulAudio;onHome?:()=>void;match:string;onExit?:()=>void;thresholds?:number[];difficulty?:AiDifficulty}){
+export default function HostWatch({audio,match,onExit,onHome,thresholds,difficulty}:{audio?:SoulAudio;onHome?:()=>void;match:string;onExit?:()=>void;thresholds?:number[];difficulty?:DifficultySetting}){
   const [mode,setMode]=useState<CameraMode>('ghost'),[focus,setFocus]=useState('');
   const [frame,setFrame]=useState<Frame>(),[online,setOnline]=useState(false),[ready,setReady]=useState(false);
   const [ended,setEnded]=useState('');

@@ -66,12 +66,12 @@ fn run(state: &mut Option<Training>, mut request: Value) -> Result<Value, String
         engine.configure_sentries_2027(request.get("sentry_modes"), None)?;
         if !engine.is_rmul() && engine.season == 2027 && request["guide"] != true {
             if let Some(raw) = request.get("ai_difficulty") {
-                engine.set_ai_difficulty(serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?);
+                engine.set_team_difficulty(rmuc_sim::TeamDifficulty::parse(raw)?);
             }
         }
         let mut frame = engine.snapshot();
-        if let Some(level) = engine.ai_difficulty("red") {
-            frame["ai_difficulty"] = json!(level);
+        if let (Some(red),Some(blue)) = (engine.ai_difficulty("red"),engine.ai_difficulty("blue")) {
+            frame["ai_difficulty"] = rmuc_sim::TeamDifficulty {red,blue}.value();
             frame["ai_difficulty_version"] = json!(rmuc_sim::AI_DIFFICULTY_VERSION);
         }
         let mut commander=rmuc_sim::uc_command::Commander::with_modes(&engine,&request["modes"]);

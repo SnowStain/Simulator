@@ -10,7 +10,7 @@ import {clock,roleTitle,sides,teamTitle} from './player/formation';
 import {request} from './player/transport';
 import {ArmorPicker} from './player/ArmorPicker';
 import {DifficultyPicker} from './player/DifficultyPicker';
-import type {AiDifficulty} from './player/aiDifficulty';
+import type {DifficultySetting} from './player/aiDifficulty';
 import {CompetitionPicker} from './player/CompetitionPicker';
 import {SEASON_MAPS,PLAYER_TEAM_NAMES,competitionTitle,RMUL_MAP,formatControl,type TeamId} from './types';
 import {secondsLeft,type Live,type Panel,type Unit} from './hostTypes';
@@ -157,7 +157,7 @@ function Host(){
     catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
   }
-  async function changeDifficulty(ai_difficulty:AiDifficulty){
+  async function changeDifficulty(ai_difficulty:DifficultySetting){
     if(!panel||panel.busy||panel.self_service||cloudDesk||panel.difficulty_revision===undefined)return;
     setBusy(true);setError('');
     try{setPanel(await request<Panel>('/api/host/difficulty',{ai_difficulty,difficulty_revision:panel.difficulty_revision}));}
@@ -206,7 +206,7 @@ function Host(){
         </div>:<div><small>其他电脑打开玩家地址</small>
           <div className="url"><code>{panel.url}</code><button onClick={copy}>{copied?'已复制':'复制'}</button></div>
         </div>}
-        {panel.map!==RMUL_MAP&&<DifficultyPicker value={panel.ai_difficulty} room onChange={changeDifficulty}
+        {panel.map!==RMUL_MAP&&<DifficultyPicker teams={panel.team_difficulty} value={panel.ai_difficulty} room onChange={changeDifficulty}
           disabled={cloudDesk||!!panel.self_service||panel.busy||busy||offline||panel.difficulty_revision===undefined}/>}
         {!panel.busy&&!panel.self_service&&<div className="host-mechanisms">
           {panel.armor_style&&<ArmorPicker value={panel.armor_style} disabled={busy||offline} onChange={changeArmor}/>}

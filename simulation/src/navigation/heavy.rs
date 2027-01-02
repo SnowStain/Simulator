@@ -849,6 +849,8 @@ impl View<'_> {
             local(self.a,self.team,card)
         } else { self.post() };
         let siege=self.order.job=="siege" && !refill;
+        self.state.nav.paired_attack=siege && list(&self.o["robots"]).iter().any(|m|m["role"]=="infantry"
+            && yes(&m["alive"]) && dist(self.p,xy(m))<5.);
         let depth=local(self.a,self.team,self.p)[0];
         if siege && depth<21. && self.state.nav.crossing.is_none() {
             let s=&mut self.state;
@@ -907,7 +909,7 @@ impl View<'_> {
             self.state.goal=Some(goal);
             merge(&mut out,brake(n(&r["heading"])));
         } else {
-            let mut motion=self.drive(goal, if refill { 0.12 } else if siege { 0.23 } else { 0.5 });
+            let mut motion=self.drive(goal, if refill || self.order.refill_at.is_some() { 0.12 } else if siege { 0.23 } else { 0.5 });
             merge(&mut motion,out);
             out=motion;
         }

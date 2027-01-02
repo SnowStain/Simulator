@@ -1,4 +1,4 @@
-//! Physical hardware: SI units, Z-up, six fixed 120 Hz substeps per game tick.
+//! Physical hardware: SI units, Z-up, six fixed substeps per tick in the game.
 use super::*;
 use rapier3d::na as nalgebra;
 use rapier3d::na::{Quaternion, UnitQuaternion};
@@ -7,7 +7,9 @@ use rapier3d::prelude::*;
 #[path = "private_mounts.rs"]
 pub(crate) mod private_mounts;
 
-pub const PHYSICS_DT: f64 = 1.0 / 120.0;
+pub const SUBSTEPS: usize = if cfg!(feature = "uc-review-40hz") { 2 } else { 6 };
+pub const PHYSICS_HZ: usize = SUBSTEPS * 20;
+pub const PHYSICS_DT: f64 = 1.0 / PHYSICS_HZ as f64;
 
 impl Engine {
     pub fn mechanism_observation(&self, team:&str, slots:Option<&[u32]>) -> Value {

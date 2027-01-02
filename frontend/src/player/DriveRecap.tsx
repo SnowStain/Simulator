@@ -3,10 +3,10 @@ import {ControlScore} from '../ControlScore';
 import {verdict} from '../matchStats';
 import {competitionTitle,isLeague,PLAYER_TEAM_NAMES,type Frame,type Robot,type TeamId,type Season} from '../types';
 import {clock} from './formation';
-import {difficultyName,type AiDifficulty} from './aiDifficulty';
+import {difficultyName,type DifficultySetting} from './aiDifficulty';
 
 export function DriveRecap({frame,robot,config,error,result,children}:{
-  frame:Frame;robot?:Robot;config:{season:Season;map?:string;team:TeamId;slot:number;spectate?:boolean;ai_difficulty?:AiDifficulty};
+  frame:Frame;robot?:Robot;config:{season:Season;map?:string;team:TeamId;slot:number;spectate?:boolean;ai_difficulty?:DifficultySetting};
   error?:string|null;result:string;children:ReactNode
 }){
   return <div className="drive-recap"><div>

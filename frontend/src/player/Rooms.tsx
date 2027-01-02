@@ -1,15 +1,15 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,Check,ChevronLeft,LockKeyhole,Plus,Settings2,Users} from 'lucide-react';
 import {RMUL_MAP} from '../types';
-import {defaultDifficulty,difficultyName,type RoomDifficulty} from './aiDifficulty';
+import {defaultDifficulty,difficultyName,type DifficultySetting,type RoomDifficulty} from './aiDifficulty';
 import {DifficultyPicker} from './DifficultyPicker';
 import './rooms.css';
 
 export type Channel=RoomDifficulty&{id:string;name:string;locked:boolean;busy:boolean;league:boolean;players:number;watching:number;reserved:boolean;mine?:boolean;code?:string};
-type Props={supportsDifficulty:boolean;rooms?:Channel[];channel?:Channel;pending:boolean;error:string;send:(body:object)=>Promise<boolean>};
+type Props={supportsDifficulty:boolean;supportsTeams?:boolean;rooms?:Channel[];channel?:Channel;pending:boolean;error:string;send:(body:object)=>Promise<boolean>};
 
-export function Rooms({supportsDifficulty,rooms,channel,pending,error,send}:Props){
-  const [difficulty,setDifficulty]=useState(defaultDifficulty);
+export function Rooms({supportsDifficulty,supportsTeams,rooms,channel,pending,error,send}:Props){
+  const [difficulty,setDifficulty]=useState<DifficultySetting>(defaultDifficulty);
   const [edit,setEdit]=useState(false),[name,setName]=useState(channel?.name??''),[locked,setLocked]=useState(channel?.locked??false);
   const [league,setLeague]=useState(false),[selected,setSelected]=useState(''),[code,setCode]=useState('');
   const target=rooms?.find(r=>r.id===selected);
@@ -37,7 +37,7 @@ export function Rooms({supportsDifficulty,rooms,channel,pending,error,send}:Prop
     <h3>{channel?<Settings2 size={18}/>:<Plus size={18}/>}{channel?'房间设置':'创建房间'}</h3>
     <label>房间名<input autoFocus={!!channel} disabled={pending} required maxLength={24} placeholder="输入房间名" value={name} onChange={e=>setName(e.target.value)}/></label>
     {!channel&&<div className="room-mode" role="group" aria-label="比赛模式">{['RMUC  5V5','RMUL  3V3'].map((t,i)=><button key={t} disabled={pending} type="button" aria-pressed={league===!!i} onClick={()=>setLeague(!!i)}>{t}</button>)}</div>}
-    {!channel&&!league&&<DifficultyPicker value={supportsDifficulty?difficulty:undefined} disabled={pending} onChange={setDifficulty}/>}
+    {!channel&&!league&&<DifficultyPicker teams={supportsTeams} value={supportsDifficulty?difficulty:undefined} disabled={pending} onChange={setDifficulty}/>}
     <label className="room-check"><input type="checkbox" disabled={pending} checked={locked} onChange={e=>setLocked(e.target.checked)}/>需要邀请码</label>
     <small>{locked?'系统生成六位数字，房主可查看并分享。':'大厅里的玩家可以直接加入。'}</small>
     <button className="room-go" disabled={pending||!name.trim()||(!channel&&full)}>{channel?'保存设置':full?'房间已满':'创建房间'}{channel?<Check size={16}/>:<ArrowRight size={16}/>}</button>

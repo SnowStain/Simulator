@@ -717,6 +717,7 @@ pub(super) struct Nav {
     until: f64,
     left: bool,
     approaching: bool,
+    pub paired_attack: bool,
 }
 fn stop() -> V {
     json!({"move":[0.,0.]})
@@ -1018,6 +1019,32 @@ impl Nav {
         if new || tunnel && self.reroute(r, t, near) {
             let traffic = tunnel.then_some((r, near, t - self.blocked.unwrap_or(t) >= 2.4));
             let mut path = f.route(start, goal, self.avoid(t), false, traffic).1;
+            // A balance escort leaving the outer post card has its own road
+            // exit. Avoid joining the gun's queue at the lip of the steps.
+            if self.paired_attack && new && self.avoid(t).is_none() {
+                if let Some(&(end, StepsDown)) = path.iter().find(|(_,k)|*k==StepsDown) {
+                    if let Some((_,lanes))=f.stair_lanes.iter().find(|(x,_)|*x==end[0]) {
+                        if start[1]<lanes[0]-1. || start[1]>lanes[1]+1. {
+                            let side=f.route(start,goal,Some(end),false,traffic).1;
+                            if !side.is_empty(){path=side;}
+                        }
+                    }
+                }
+                if let Some(i)=path.iter().position(|(_,k)|*k==Drop).filter(|&i|i>0 && r["role"]=="heavy") {
+                    let a=path[i-1].0;
+                    let b=path[i].0;
+                    if let Some(&(_,lanes))=f.stair_lanes.iter().find(|(x,_)|*x==b[0]) {
+                        let low=if b[0]>a[0] {lanes[0]} else {lanes[1]};
+                        let y=low-(b[0]-a[0]).signum()*(stair_span(r)-0.04);
+                        let (p,q)=([a[0],y],[b[0],y]);
+                        if f.valid(p) && f.valid(q) && f.clear(start,p,1,true)
+                            && !occupied(r,p,q,near,false) && f.walls.iter().all(|w| !w.blocks(p,q)) {
+                            path[i-1].0=p;
+                            path[i].0=q;
+                        }
+                    }
+                }
+            }
             if path.is_empty() {
                 // Reversing to yield can put the workbench between us and
                 // every graph node. Rejoin only across a clear rack apron.

@@ -79,7 +79,7 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
         (0.0084, 0.0032)
     };
     let drag = 0.5 * 1.225 * 0.47 * PI * radius * radius / mass;
-    let dt = 1. / 120.;
+    let dt = 1. / rmuc_sim::PHYSICS_HZ as f64;
     let mut flight=0.;
     let [vx,vy]=vel(r);
     let lateral=(vy*delta[0]-vx*delta[1])/d;
@@ -102,7 +102,7 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
             speed * c * correction.cos() + inherited,
             speed * s + n(&r["vz"]),
         );
-        for tick in 0..540 {
+        for tick in 0..rmuc_sim::PHYSICS_HZ * 9 / 2 {
             let v = vx.hypot(vz);
             let ax = -drag * v * vx;
             let az = -9.81 - drag * v * vz;

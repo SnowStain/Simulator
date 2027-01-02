@@ -38,7 +38,7 @@ type Lobby=RoomDifficulty&{armor_style?:import('../types').ArmorStyle;rooms?:Cha
     watching:number;limit:number;live?:Live;grant?:string;sequence?:number};
   watch_match?:string;watch_free?:number;
   match?:{match_id:string;sequence:number;players:LanPlayer[];ai_difficulty?:RoomDifficulty['ai_difficulty']}};
-type Props={supportsDifficulty:boolean;armorPreference:ReactNode;audio:import('../media').SoulAudio;mainMenu:()=>Promise<void>;lobbyHome:{current:(()=>void)|null};crew:Crew;applyCrew:(next:Crew)=>void;catalog:Catalog;cloud?:'browser'|'client';sound:boolean;onSound:()=>void;settings:ReactNode;onHistory:()=>void;onHome:()=>void;
+type Props={supportsDifficulty:boolean;supportsTeams:boolean;armorPreference:ReactNode;audio:import('../media').SoulAudio;mainMenu:()=>Promise<void>;lobbyHome:{current:(()=>void)|null};crew:Crew;applyCrew:(next:Crew)=>void;catalog:Catalog;cloud?:'browser'|'client';sound:boolean;onSound:()=>void;settings:ReactNode;onHistory:()=>void;onHome:()=>void;
   play:(session:{config:Formation;connection:DriverConnection})=>void};
 const same=(a:LanPlayer|null,b:LanPlayer)=>a?.team===b.team&&a.slot===b.slot;
 
@@ -58,7 +58,7 @@ function Portrait({url,team,slot,matrix}:{matrix:boolean;url:string;team:TeamId;
   return <span className="lan-unit">{src&&<img src={src} alt=""/>}</span>;
 }
 
-export default function LanLobby({supportsDifficulty,armorPreference,audio,mainMenu,lobbyHome,crew,applyCrew,catalog,cloud,sound,onSound,settings,onHistory,onHome,play}:Props){
+export default function LanLobby({supportsDifficulty,supportsTeams,armorPreference,audio,mainMenu,lobbyHome,crew,applyCrew,catalog,cloud,sound,onSound,settings,onHistory,onHome,play}:Props){
   const {location}=playerWindow();
   const [room,setRoom]=useState<Lobby>(),[name,setName]=useState(''),[error,setError]=useState(''),[offline,setOffline]=useState(false);
   const [pending,setPending]=useState(false);
@@ -298,12 +298,12 @@ export default function LanLobby({supportsDifficulty,armorPreference,audio,mainM
         <button data-sound="none" aria-label={sound?'关闭声音':'开启声音'} onClick={onSound}>{sound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button>
       </div>
     </header>
-    {(room?.rooms||room?.channel)&&<Rooms supportsDifficulty={supportsDifficulty} key={room.channel?.id??'list'} rooms={room.rooms} channel={room.channel} pending={pending} error={offline?'连接中断，正在重试':error} send={directory}/>}
+    {(room?.rooms||room?.channel)&&<Rooms supportsTeams={supportsTeams} supportsDifficulty={supportsDifficulty} key={room.channel?.id??'list'} rooms={room.rooms} channel={room.channel} pending={pending} error={offline?'连接中断，正在重试':error} send={directory}/>}
     {!room?.rooms&&<>
     <div className="lan-title"><div><small>{rules.label}</small><h1>选择机位</h1>
       <CompetitionPicker league={league} disabled={!!room?.channel||!empty||disabled} onChange={setPickLeague}/></div>
       <section className="lan-match-settings" aria-label="比赛设置">
-      {!league&&<DifficultyPicker room value={room.ai_difficulty}
+      {!league&&<DifficultyPicker room teams={room.team_difficulty} value={room.ai_difficulty}
         disabled={disabled||room.dedicated||!(creation?.owner??me?.host)||room.difficulty_revision===undefined}
         onChange={ai_difficulty=>void sync('difficulty',{ai_difficulty})}/>}
       {room?.armor_style&&<ArmorPicker value={room.armor_style}

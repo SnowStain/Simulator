@@ -6,7 +6,9 @@ const path=require('node:path');
 const {setTimeout:delay}=require('node:timers/promises');
 const lineup=require('../player/catalog.json').health.seasons['2027'].default_lineup;
 const exe=path.resolve(process.env.CARGO_TARGET_DIR||'player/target','release',process.platform==='win32'?'artinx-player.exe':'artinx-player');
-const bad=['top4','Top16',false,2,null,{group:null},['final']];
+const mixed={red:'infinity',blue:'top8'};
+const bad=['top4','Top16',false,2,null,{group:null},['final'],{red:'group'},{blue:'final'},
+  {...mixed,blue:'top4'},{...mixed,extra:1},[mixed.red,mixed.blue]];
 
 async function serve(mode,check){
   const cwd=require('./test_directory.cjs')('difficulty-');
@@ -24,6 +26,7 @@ async function serve(mode,check){
       return response.json();
     }
     assert.equal((await api('health')).ai_difficulty_version,1);
+    assert.equal((await api('health')).team_difficulty,true);
     await check(api,url);
     console.log(mode,'AI difficulty OK');
   }finally{
@@ -32,15 +35,15 @@ async function serve(mode,check){
 }
 
 function level(state,value){
-  assert.equal(state.ai_difficulty,value);
+  assert.deepEqual(state.ai_difficulty,value);
   assert.equal(state.ai_difficulty_version,1);
 }
 async function solo(api){
   const config={team:'red',slot:7,season:'2027',lineup};
   for(const ai_difficulty of bad)await api('drive/start',{...config,ai_difficulty},409);
-  for(const ai_difficulty of ['group','top16','top8','final','infinity',undefined]){
+  for(const ai_difficulty of ['group','top16','top8','final','infinity',mixed,{red:'group',blue:'final'},undefined]){
     const expected=ai_difficulty??'top16';
-    const result=await api('drive/start',{...config,ai_difficulty,spectate:ai_difficulty==='final'});
+    const result=await api('drive/start',{...config,ai_difficulty,spectate:ai_difficulty==='final'||ai_difficulty===mixed});
     level(result,expected);
     const {match_id,player_id}=result;
     await api('drive/control',{match_id,player_id,command:'stop',sequence:1});
@@ -90,30 +93,34 @@ async function lan(api,url){
   await api('lan/start',{...host,difficulty_revision:0},409);
   await api('lan/leave',host);
   level(await api('lan/state',guest),'top8');
-  await api('lan/difficulty',{...guest,ai_difficulty:'infinity',difficulty_revision:1});
+  const split=await api('lan/difficulty',{...guest,ai_difficulty:mixed,difficulty_revision:1});
+  level(split,mixed);
+  assert.equal(split.difficulty_revision,2);
+  assert(split.players.every(p=>!p.ready));
+  level(await api('lan/room'),mixed);
   await api('lan/ready',{...guest,ready:true,difficulty_revision:2});
   const {match}=await api('lan/start',{...guest,difficulty_revision:2,ai_difficulty:'group'});
-  level(match,'infinity');
-  level((await api('lan/state',guest)).match,'infinity');
-  level(await watch(url,match.match_id),'infinity');
+  level(match,mixed);
+  level((await api('lan/state',guest)).match,mixed);
+  level(await watch(url,match.match_id),mixed);
   await api('lan/difficulty',{...guest,...edit,difficulty_revision:2},409);
 }
 
 async function dedicated(api){
   await api('host/map',{map:'rmul2027'});
   assert.equal((await api('lan/room')).ai_difficulty,undefined);
-  const edit={ai_difficulty:'group',difficulty_revision:0};
+  const edit={ai_difficulty:mixed,difficulty_revision:0};
   await api('host/difficulty',edit,409);
   await api('host/map',{map:'rmuc2027'});
   const {player_id}=await api('lan/join',{team:'red',slot:7,model:lineup[7],name:'test'});
   await api('lan/difficulty',{...edit,player_id},409);
   await api('lan/ready',{player_id,ready:true});
-  level(await api('host/difficulty',edit),'group');
+  level(await api('host/difficulty',edit),mixed);
   assert.equal((await api('host/state')).ready,0);
   await api('lan/ready',{player_id,ready:true,difficulty_revision:1});
   await api('host/start',{difficulty_revision:0},409);
-  level(await api('host/start',{difficulty_revision:1}),'group');
-  level((await api('lan/state',{player_id})).match,'group');
+  level(await api('host/start',{difficulty_revision:1}),mixed);
+  level((await api('lan/state',{player_id})).match,mixed);
   await api('host/difficulty',{...edit,difficulty_revision:1},409);
 }
 (async()=>{

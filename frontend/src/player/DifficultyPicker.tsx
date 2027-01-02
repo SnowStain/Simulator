@@ -1,7 +1,8 @@
 import {Infinity as InfinityIcon,ChevronDown,RotateCcw,X,Zap} from 'lucide-react';
 import {useId,useLayoutEffect,useRef,useState,type CSSProperties,type PointerEvent} from 'react';
 import {createPortal} from 'react-dom';
-import {aiLevels,defaultDifficulty,difficultyName,isAiDifficulty,type AiDifficulty} from './aiDifficulty';
+import {aiLevels,changeLevel,defaultDifficulty,difficultyName,difficultyPair,isAiDifficulty,isDifficultyPair,
+  type AiDifficulty,type DifficultyScope,type DifficultySetting} from './aiDifficulty';
 import {tr} from './options';
 import './difficultyPicker.css';
 
@@ -15,15 +16,23 @@ function hint(level:AiDifficulty){
   }
 }
 
-type Props={value?:AiDifficulty;disabled:boolean;room?:boolean;onChange:(level:AiDifficulty)=>void};
+type Props={value?:DifficultySetting;teams?:boolean;disabled:boolean;room?:boolean;onChange:(level:DifficultySetting)=>void};
+const shortName=(level:AiDifficulty)=>level==='group'?tr('小组赛','小組賽','Group','予選'):difficultyName(level);
+function scopeName(scope:DifficultyScope){
+  return scope==='both'?tr('双方','雙方','Both','両方'):scope==='red'?tr('红方','紅方','Red','赤'):tr('蓝方','藍方','Blue','青');
+}
 const last=aiLevels.length-1;
 const regular=aiLevels.slice(0,last),final=regular.length-1;
 const limit=(n:number)=>Math.min(last,Math.max(0,n));
 const holdMs=2000;
 
-function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'room'>&{
-  value:AiDifficulty;close:()=>void;title:string
+function LevelSlider({value:setting,onChange,room,teams,close,title}:Pick<Props,'onChange'|'room'|'teams'>&{
+  value:DifficultySetting;close:()=>void;title:string
 }){
+  const pair=difficultyPair(setting);
+  const [scope,setScope]=useState<DifficultyScope>(pair.red===pair.blue?'both':'red');
+  const merging=scope==='both'&&pair.red!==pair.blue;
+  const value=scope==='blue'?pair.blue:merging&&pair.red==='infinity'?pair.blue:pair.red;
   const rail=useRef<HTMLDivElement>(null);
   const special=useRef<HTMLButtonElement>(null);
   const drag=useRef<{id:number;left:number;width:number;offset:number;extra:number;special:boolean;since:number|null}|null>(null);
@@ -92,7 +101,7 @@ function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'ro
   function select(next:AiDifficulty){
     cancel();
     setConfirm(false);
-    if(next!==value)onChange(next);
+    if(merging||next!==value)onChange(changeLevel(setting,scope,next));
   }
   function start(e:PointerEvent<HTMLElement>){
     if(!e.isPrimary||e.button!==0||drag.current||!rail.current||!special.current)return;
@@ -115,15 +124,21 @@ function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'ro
   }}>
     <header inert={confirm}>
       <span className="ai-level-caption"><Zap size={17} aria-hidden/>{title}</span>
-      <h2 key={selected}>{difficultyName(selected)}</h2>
-      <div className="ai-level-actions"><button type="button" className="ai-level-reset" disabled={value===defaultDifficulty}
+      <h2 key={selected}>{merging&&preview===null?tr('统一设置','統一設定','Set both','一括設定'):difficultyName(selected)}</h2>
+      <div className="ai-level-actions"><button type="button" className="ai-level-reset" disabled={!merging&&value===defaultDifficulty}
         title={tr('恢复默认难度','恢復預設難度','Reset difficulty','既定の難易度に戻す')+' · '+difficultyName(defaultDifficulty)}
         onClick={()=>select(defaultDifficulty)}><RotateCcw size={19} aria-hidden/></button>
         <button type="button" className="ai-level-close" aria-label={tr('关闭','關閉','Close','閉じる')} onClick={close}><X size={20}/></button></div>
     </header>
+    {teams&&<div className="ai-level-teams" role="group" inert={confirm} aria-label={tr('设置对象','設定對象','Apply to','対象')}>
+      {(['both','red','blue'] as const).map(side=><button key={side} type="button" data-side={side}
+        aria-pressed={scope===side} onClick={()=>{cancel();setScope(side);}}>
+        <span>{scopeName(side)}</span>{side!=='both'&&<b>{shortName(pair[side])}</b>}
+      </button>)}
+    </div>}
     <p id={description} className="ai-level-hint" aria-live="polite"><span key={selected}>{charging
       ?tr('拉住 2 秒，解锁无限','拉住 2 秒，解鎖無限','Hold for 2 seconds to unlock Infinity','2 秒間押し続けると無限を解放')
-      :hint(selected)}</span></p>
+      :merging&&preview===null?tr('选一档，同时应用到红蓝双方','選一檔，同時套用到紅藍雙方','Choose a level for both teams','両チームに設定する難易度を選択'):hint(selected)}</span></p>
     <div className="ai-level-controls" inert={confirm} data-charging={charging}
       onPointerMove={e=>{const n=point(e);if(n!==null&&(!drag.current?.special||n<final+.5))setPreview(n);}}
       onPointerUp={e=>{
@@ -135,7 +150,7 @@ function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'ro
       }}
       onLostPointerCapture={e=>{if(drag.current?.id===e.pointerId)cancel();}}
       onPointerCancel={e=>{if(drag.current?.id===e.pointerId)cancel();}}>
-      <div className="ai-level-track" role="slider" tabIndex={0} aria-label={title}
+      <div className="ai-level-track" role="slider" tabIndex={0} aria-label={teams?scopeName(scope)+' · '+title:title}
         aria-valuemin={1} aria-valuemax={aiLevels.length} aria-valuenow={Math.round(position)+1}
         aria-valuetext={difficultyName(selected)} aria-describedby={description}
         data-dragging={preview!==null} style={{'--merge':merge,'--stretch':Math.min(merge/.115,(1-merge)/.885),
@@ -165,7 +180,7 @@ function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'ro
       <div className="ai-level-stops">
         {regular.map((level,i)=><button key={level} type="button" data-ai-level={level}
           style={{left:i/final*100+'%'}} aria-pressed={selected===level} aria-label={difficultyName(level)}
-          onClick={()=>select(level)}>{level==='group'?tr('小组赛','小組賽','Group','予選'):difficultyName(level)}</button>)}
+          onClick={()=>select(level)}>{shortName(level)}</button>)}
       </div>
     </div>
     {confirm&&<div className="ai-level-confirm" role="alertdialog" aria-labelledby={description+'-ask'}>
@@ -173,17 +188,17 @@ function LevelSlider({value,onChange,room,close,title}:Pick<Props,'onChange'|'ro
       <button type="button" autoFocus onClick={()=>setConfirm(false)}>{tr('取消','取消','Cancel','キャンセル')}</button>
       <button type="button" className="ai-level-unlock" onClick={()=>select('infinity')}>{tr('解锁无限','解鎖無限','Unlock Infinity','無限を解放')}</button>
     </div>}
-    <p className="ai-level-note">{room?tr('双方 AI 同档。更改后所有玩家需重新准备。','雙方 AI 同檔。更改後所有玩家需重新準備。','Both teams use this level. Players must ready up again after a change.','両チーム共通。変更後は全員が再度準備する必要があります。'):
-      tr('双方 AI 使用同一档难度，开赛后锁定。','雙方 AI 使用同一檔難度，開賽後鎖定。','Applies to both teams. Locked when the match starts.','両チーム共通。試合開始後の変更はできません。')}</p>
+    <p className="ai-level-note">{room?tr('房主更改后，所有玩家需重新准备。','房主更改後，所有玩家需重新準備。','Everyone must ready up again after a change.','変更後は全員が再度準備する必要があります。'):
+      tr('难度仅影响 AI，开赛后锁定。','難度僅影響 AI，開賽後鎖定。','Only affects AI. Locked at match start.','AI のみ対象。試合開始後の変更はできません。')}</p>
   </section>;
 }
 
-export function DifficultyPicker({value,disabled,room,onChange}:Props){
+export function DifficultyPicker({value,disabled,room,teams,onChange}:Props){
   const dialog=useRef<HTMLDialogElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
   const [opened,setOpened]=useState(false);
   const noun=tr('难度','難度','difficulty','難易度'),title='AI '+noun;
-  const available=isAiDifficulty(value);
+  const available=isAiDifficulty(value)||isDifficultyPair(value);
   const label=available?difficultyName(value):tr('需更新服务端','需更新服務端','Update server','サーバー更新が必要');
   const readOnly=disabled||!available;
   useLayoutEffect(()=>{
@@ -215,13 +230,16 @@ export function DifficultyPicker({value,disabled,room,onChange}:Props){
     };
   },[opened,readOnly]);
   return <>
-    <button ref={trigger} className="ai-level-trigger" data-level={value} type="button" disabled={readOnly} aria-haspopup="dialog"
-      aria-label={title+' · '+label} title={available?hint(value):label} onClick={()=>setOpened(true)}>
-      <span>AI<span> {noun}</span></span><b>{label}</b>{!readOnly&&<ChevronDown size={15} aria-hidden/>}
+    <button ref={trigger} className="ai-level-trigger" data-level={isDifficultyPair(value)?'split':value} type="button" disabled={readOnly} aria-haspopup="dialog"
+      aria-label={title+' · '+label} title={isAiDifficulty(value)?hint(value):label} onClick={()=>setOpened(true)}>
+      <span>AI{!isDifficultyPair(value)&&<span> {noun}</span>}</span>
+      {isDifficultyPair(value)?<b className="ai-level-split">{(['red','blue'] as const).map(side=>
+        <span key={side} data-side={side}>{scopeName(side)} {shortName(value[side])}</span>)}</b>:<b>{label}</b>}
+      {!readOnly&&<ChevronDown size={15} aria-hidden/>}
     </button>
     {opened&&!readOnly&&typeof document!=='undefined'&&createPortal(<dialog ref={dialog} className="ai-level-sheet" aria-label={title}
       onClose={()=>setOpened(false)} onClick={event=>{if(event.target===dialog.current)dialog.current?.close();}}>
-      <LevelSlider value={value} room={room} title={title} close={()=>dialog.current?.close()} onChange={onChange}/>
+      <LevelSlider value={value} teams={teams||isDifficultyPair(value)} room={room} title={title} close={()=>dialog.current?.close()} onChange={onChange}/>
     </dialog>,document.body)}
   </>;
 }
