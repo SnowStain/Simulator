@@ -825,10 +825,14 @@ test('vision samples the plate surface through a moving intervening mesh, includ
     quaternion:[0,0,0,1],chassis_size_m:[.5,.5,.5],armor_center_z_m:.3};
   const court={width:28,height:15,terrain:[],obstacles:[]};
   const block=visionObstacles(rigs,'red-3');
-  for(const [cover,expected] of [[0,true],[.49,true],[.5,true],[.51,false],[1,false],[0,true]]){
+  // The box includes its edge. Exactly half coverage here blocks the centre
+  // ray, unlike the open boundary in aiming.test.cjs. Both checks must pass.
+  for(const [cover,expected] of [[0,true],[.49,true],[.4999,true],[.5,false],[.51,false],[1,false],[0,true]]){
     wall.position.set(2,.3,-.1+(cover-.5)*.135/2);wall.updateMatrixWorld();
     const lens={eye:[0,0,.3],muzzle:[0,0,.3],forward:[1,0,0],up:[0,0,1],
       blocked:block({vision:v(0,.3,0)},0,0)};
+    const center=[4,0,.3];
+    assert.equal(lens.blocked(center,target.id,()=>true,center,0,0,0),cover>=.5,'centre ray '+cover);
     const hit=lockTarget({alive:true,team:'red'},[target],court,lens,{},target.id);
     assert.equal(!!hit,expected,'covered '+cover);
   }

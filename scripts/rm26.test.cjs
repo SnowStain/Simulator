@@ -290,7 +290,16 @@ for(const [index,slot] of slots.entries())test('RM26 '+slot+' geometry, motion, 
       }
       for(const o of [bore,eye,aim]){
         const from=point(o).add(new T.Vector3(.003,0,0))
-        const hit=new T.Raycaster(from,new T.Vector3(1,0,0),0,.5).intersectObject(root,true)[0]
+        const hits=new T.Raycaster(from,new T.Vector3(1,0,0),0,.5).intersectObject(root,true)
+        if(o===aim){
+          const guard=get('HikAcrylic5mm')
+          const window=hits.filter(h=>guard.getObjectById(h.object.id))
+          assert.ok(window.length>0,slot+' missing camera window at '+j)
+          for(const {object} of window){
+            assert.ok(object.userData.clearOpticalWindow && object.material.transparent && !object.material.depthWrite)
+          }
+        }
+        const hit=hits.find(h=>o!==aim||!get('HikAcrylic5mm').getObjectById(h.object.id))
         if(slot===2776&&j===60&&o!==eye)assert.equal(hit?.object.parent.name,'MagazineFrontWall')
         else assert.ok(!hit,slot+' '+o.name+' behind '+hit?.object.name+' at '+j)
       }
