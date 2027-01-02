@@ -383,7 +383,7 @@ impl Gateway {
                     return file(format!("scripts{path}"), req).await
                 }
                 "/api/health" => {
-                    let mut h = DATA["health"].clone();
+                    let mut h = health();
                     h["lan"] = json!(true);
                     h["cloud"] = json!(true);
                     return Json(h).into_response();
@@ -407,6 +407,7 @@ impl Gateway {
                     | "/api/lan/leave"
                     | "/api/lan/ready"
                     | "/api/lan/armor"
+                    | "/api/lan/difficulty"
                     | "/api/lan/start"
                     | "/api/lan/desk"
                     | "/api/lan/ruling"
@@ -564,6 +565,9 @@ struct Desk {
 }
 #[derive(Default)]
 pub(super) struct Lobby {
+    // A slot is reserved by an observer desk or occupied by a live socket.
+    // Weak references release it on every exit path, including cancellation.
+    streams: Vec<(Option<String>, std::sync::Weak<()>)>,
     number: u64,
     creator: Option<String>,
     open: bool,
@@ -605,7 +609,27 @@ impl Lobby {
         }
     }
     pub(super) fn watching(&self) -> usize {
-        self.desks.values().filter(|d| d.role == "observer").count()
+        let reserved = self.desks.values().filter(|d| d.role == "observer").count();
+        reserved + self.streams.iter().filter(|(key, token)| {
+            token.strong_count() > 0 && !self.reserved(key.as_deref())
+        }).count()
+    }
+    fn reserved(&self, key: Option<&str>) -> bool {
+        key.and_then(|id| self.desks.get(id)).is_some_and(|d| d.role == "observer")
+    }
+    pub(super) fn streaming(&self) -> bool {
+        self.streams.iter().any(|(_, token)| token.strong_count() > 0)
+    }
+    pub(super) fn watch(&mut self, key: Option<&str>) -> Option<Arc<()>> {
+        self.streams.retain(|(_, token)| token.strong_count() > 0);
+        if key.is_some() && self.streams.iter().any(|(k, _)| k.as_deref() == key)
+            || !self.reserved(key) && self.watching() >= WATCH_LIMIT
+        {
+            return None;
+        }
+        let token = Arc::new(());
+        self.streams.push((key.map(str::to_owned), Arc::downgrade(&token)));
+        Some(token)
     }
     fn referee(&self) -> Option<&Desk> {
         self.desks.values().find(|d| d.role == "referee")
@@ -669,7 +693,9 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
     let desk = path == "lan/desk";
     let role = q["role"].as_str().unwrap_or_default();
     let join = path == "lan/join" || desk && matches!(role, "observer" | "referee");
-    if (join || desk) && q["room_number"] != r.cloud.number {
+    let check_number = join || desk
+        || matches!(path, "lan/ready" | "lan/start") && q.get("room_number").is_some();
+    if check_number && q["room_number"] != r.cloud.number {
         return Err("房间已更换，请刷新后重试".into());
     }
     if join {
@@ -702,7 +728,13 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
         return Ok(result);
     }
     if free { r.matrix_armor = false; }
-    let joined = if path == "lan/armor" {
+    let joined = if path == "lan/difficulty" {
+        if !owner || free || q["room_number"] != r.cloud.number {
+            return Err("仅当前房主可以选择 AI 难度".into());
+        }
+        r.choose_difficulty(q)?;
+        None
+    } else if path == "lan/armor" {
         if !owner || free || q["room_number"] != r.cloud.number {
             return Err("仅当前房主可以选择装甲板".into());
         }
@@ -712,6 +744,7 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
         match role {
             "leave" => r.cloud.leave(id),
             "start" if owner => {
+                r.check_difficulty(q)?;
                 if r.players.is_empty() || r.players.iter().any(|p| !p.ready) {
                     return Err("请等待所有玩家准备".into());
                 }
@@ -727,7 +760,7 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
                         return Err("裁判席未开放或已有人".into());
                     }
                     r.cloud.open = false;
-                } else if r.cloud.watching() >= app.watchers.available_permits() {
+                } else if r.cloud.watching() >= WATCH_LIMIT {
                     return Err("观战席已满".into());
                 }
                 let name = q["name"].as_str().unwrap_or_default().trim();
@@ -801,18 +834,18 @@ fn lobby(app: &Shared, id: &str, path: &str, q: &V) -> Result<V, String> {
         json!({"name":desk.name,"role":desk.role,"host":state.creator.as_ref()==Some(key),
                "ping":desk.ping.summary(now)})
     }).collect());
-    let watching = (4 - app.watchers.available_permits() + state.watching()).min(4);
+    let watching = state.watching();
     let pos = state
         .queue
         .iter()
         .position(|(k, _)| k == id)
         .map_or(0, |i| i + 1);
-    v["watch_free"] = json!(4 - watching);
+    v["watch_free"] = json!(WATCH_LIMIT - watching);
     v["creation"] = json!({"number":state.number,"free":free,"count":state.queue.len(),"position":pos,
         "seconds":state.claim.as_ref().map_or(0,|(_,t)|45u64.saturating_sub(t.elapsed().as_secs())),
         "creator":state.creator.as_ref().and_then(|k|state.desks.get(k)).map(|d|&d.name),
         "owner":state.creator.as_deref().map_or(mine==Some(0),|k|k==id),
-        "role":d.map(|d|&d.role),"referee":state.referee().map(|d|&d.name),"referee_open":state.open,"watching":watching,"limit":4});
+        "role":d.map(|d|&d.role),"referee":state.referee().map(|d|&d.name),"referee_open":state.open,"watching":watching,"limit":WATCH_LIMIT});
     if let Some(d) = d.filter(|d| d.role == "referee" && r.busy) {
         v["creation"]["live"] = panel::summary(app, r)["match"].take();
         v["creation"]["grant"] = json!(d.grant);

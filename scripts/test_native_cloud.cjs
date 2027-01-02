@@ -1,9 +1,9 @@
 const fs=require('node:fs'),cp=require('node:child_process'),path=require('node:path'),assert=require('node:assert/strict'),net=require('node:net');
 const root=process.cwd(),dir=require('./test_directory.cjs')('tls-');
 const ip=process.argv[2],openssl=process.argv[3]||'openssl';
-const exe=path.resolve('player/target/release/artinx-player.exe');
+const exe=path.resolve(process.env.CARGO_TARGET_DIR||'player/target','release/artinx-player.exe');
 process.chdir(dir);
-fs.mkdirSync("scripts");fs.mkdirSync("frontend");fs.symlinkSync(path.join(root,"frontend/dist"),"frontend/dist","junction");
+fs.mkdirSync("scripts");fs.mkdirSync("frontend");fs.symlinkSync(path.resolve(root,process.env.DRIVE_DIST||"frontend/dist"),"frontend/dist","junction");
 const ssl=s=>cp.execFileSync(openssl,s.split(' '),{windowsHide:true,stdio:'pipe'});
 for(const name of ['server','ca']) ssl('req -x509 -newkey rsa:2048 -nodes -keyout '+name+'.key -out '+name+'.crt -days 1 -subj /CN='+name+(name==='server'?' -addext subjectAltName=IP:'+ip+' -addext basicConstraints=critical,CA:FALSE':''));
 ssl('req -newkey rsa:2048 -nodes -keyout client.key -out client.csr -subj /CN=test');
@@ -27,11 +27,11 @@ function web(route,{cookie,form,body,headers={}}={}){
 }
 fs.writeFileSync('room',code);fs.writeFileSync('room.artinx','ARTINX-ROOM-2\n'+fs.readFileSync('client.crt')+fs.readFileSync('client.key'));
 let kids=[];
-function start(args){const c=cp.spawn(exe,args,{stdio:['ignore','pipe','inherit'],windowsHide:true,env:{...process.env,ARTINX_ROOM_IP:ip,CREDENTIALS_DIRECTORY:dir,ARTINX_HOST_NETWORKS:ip+"/32"}});kids.push(c);return c}
+function start(args){const c=cp.spawn(exe,args,{stdio:['ignore','pipe','inherit'],windowsHide:true,env:{...process.env,RMUC_USER_DATA:dir,ARTINX_ROOM_IP:ip,CREDENTIALS_DIRECTORY:dir,ARTINX_HOST_NETWORKS:ip+"/32"}});kids.push(c);return c}
 async function run(){
 const port=await new Promise(resolve=>{const srv=net.createServer();srv.listen(0,ip,()=>{const p=srv.address().port;srv.close(()=>resolve(p))})});
 fs.writeFileSync('scripts/cloud-address.txt','https://'+ip+':'+port+'/');
-start(['--room','--port',String(port)]);
+const server=start(['--room','--port',String(port)]);
 const local=start(['--port','0']);
 const url=await new Promise((resolve,reject)=>{local.once('exit',reject);local.stdout.once('data',d=>resolve(String(d).trim().split(' ').pop()))});
 console.log(url);
@@ -57,9 +57,12 @@ const cookie=guest.cookie;
 assert.equal((await web('/api/host/login',{form:{username:'test',password:'wrong'}})).status,403);
 assert((await web('/',{cookie})).value.includes('game-resources'));
 assert((await web('/',{cookie,headers:{'sec-ch-ua-mobile':'?1'}})).value.includes('/phone/assets/'));
-assert.equal(JSON.parse((await web('/api/health',{cookie})).value).cloud,true);
+const health=JSON.parse((await web('/api/health',{cookie})).value);
+assert.equal(health.cloud,true);
+assert.equal(health.ai_difficulty_version,1);
 const config=JSON.parse((await web('/api/lan/client',{cookie})).value);
 assert.equal(config.health.cloud_client,true);
+assert.equal(config.health.ai_difficulty_version,1);
 assert.equal(config.build,fs.readFileSync('frontend/dist/build.txt','utf8').trim());
 assert.equal((await web('/api/local/hosting',{cookie})).status,403);
 const deniedPanel=await web('/api/host/state',{cookie});
@@ -99,7 +102,20 @@ for(let pass=0;pass<10;pass++)await Promise.all(owners.map(async({user},i)=>{
 console.log('10 isolated rooms, 100 polls ms',Date.now()-startTime);
 await Promise.all(owners.map(({user,id})=>state(user,{directory:'exit',id})));
 assert.equal(JSON.parse((await state(cookie)).value).rooms.length,0);
-const room=JSON.parse((await state(cookie,{directory:'create',name:'Training',locked:true})).value).channel;
+if(process.argv.includes('--full-room')){
+ const fullRoom=require('./test_full_room.cjs');
+ const connect=async()=>{
+   const r=await post(url+'api/local/cloud/connect',{});
+   assert.equal(r.status,200);
+   return 'http://127.0.0.1:'+(await r.json()).port+'/';
+ };
+ await fullRoom({connect,pid:server.pid});
+ return;
+}
+assert.equal((await state(cookie,{directory:'create',name:'Training',ai_difficulty:'top4'})).status,409);
+const room=JSON.parse((await state(cookie,{directory:'create',name:'Training',locked:true,ai_difficulty:'group'})).value).channel;
+assert.equal(room.ai_difficulty,'group');
+assert.equal(JSON.parse((await state(users[0])).value).rooms[0].ai_difficulty,'group');
 const desk=await web('/api/lan/desk',{cookie,body:{role:'referee',room_number:0,create:true}});
 assert.equal(JSON.parse(desk.value).creation.owner,true);
 const bridge='http://127.0.0.1:' +entry.port+'/api/';
@@ -113,8 +129,24 @@ assert.equal((await web('/api/lan/armor',{cookie,body:armor})).status,200);
 assert.equal((await (await post(bridge+'lan/state',{player_id:join.player_id})).json()).armor_style,'matrix');
 assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true})).status,200);
 const panel='http://127.0.0.1:'+port+'/api/host/';
+const level=process.argv.includes('--infinity')?'infinity':'top8';
+const difficulty={room_number:1,channel_id:room.id,difficulty_revision:0,ai_difficulty:level};
+assert.equal((await post(bridge+'lan/difficulty',{...difficulty,player_id:join.player_id})).status,409);
+assert.equal((await post(panel+'difficulty',difficulty)).status,409);
+assert.equal((await web('/api/lan/difficulty',{cookie,body:{...difficulty,channel_id:first.id}})).status,409);
+assert.equal((await web('/api/lan/difficulty',{cookie,body:{...difficulty,room_number:0}})).status,409);
+const changed=JSON.parse((await web('/api/lan/difficulty',{cookie,body:difficulty})).value);
+assert.equal(changed.difficulty_revision,1);
+assert.equal(changed.players[0].ready,false);
+assert.equal(changed.channel.ai_difficulty,level);
+assert.equal(JSON.parse((await state(users[0])).value).rooms[0].ai_difficulty,level);
+assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,room_number:0,difficulty_revision:1})).status,409);
+assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,difficulty_revision:0})).status,409);
+assert.equal((await post(bridge+'lan/ready',{player_id:join.player_id,ready:true,difficulty_revision:1})).status,200);
 assert.equal((await post(bridge+'lan/start',{player_id:join.player_id})).status,409);
-assert.equal((await web('/api/lan/desk',{cookie,body:{role:'start',room_number:1,create:false}})).status,200);
+const startDesk={role:'start',room_number:1,create:false,difficulty_revision:1,channel_id:room.id};
+assert.equal((await web('/api/lan/desk',{cookie,body:{...startDesk,difficulty_revision:0}})).status,409);
+assert.equal((await web('/api/lan/desk',{cookie,body:startDesk})).status,200);
 assert.equal((await fetch(panel+'state')).status,200);
 const st=await(await post(bridge+'lan/state',{player_id:join.player_id})).json();assert(st.match);
 const ws=new WebSocket(bridge.replace('http:','ws:')+'drive/ws');
@@ -135,6 +167,9 @@ async function waitFor(predicate,ms=8000){
 }
 await waitFor(()=>true);
 assert.equal(last.metadata.armor_style,'matrix');
+assert.equal(last.metadata.ai_difficulty,level);
+assert.equal(last.metadata.ai_difficulty_version,1);
+assert.equal((await web('/api/lan/difficulty',{cookie,body:{...difficulty,difficulty_revision:1,ai_difficulty:'final'}})).status,409);
 assert.equal((await web('/api/lan/armor',{cookie,body:{...armor,armor_style:'classic'}})).status,409);
 assert.deepEqual(last.frame.player_seats,[['blue',7,null]]);
 if(process.argv.includes('--settlement')){
@@ -163,8 +198,9 @@ if(process.argv.includes('--settlement')){
  assert.equal(after.channel.id,room.id);
  assert.equal(after.you.name,'test');
  assert.equal(after.players[0].ready,false);
- assert.equal((await post(bridge+'lan/ready',{player_id,ready:true})).status,200);
- assert.equal((await web('/api/lan/desk',{cookie,body:{role:'start',room_number:1,create:false}})).status,200);
+ assert.equal(after.ai_difficulty,level);
+ assert.equal((await post(bridge+'lan/ready',{player_id,ready:true,difficulty_revision:1})).status,200);
+ assert.equal((await web('/api/lan/desk',{cookie,body:startDesk})).status,200);
  const again=await (await post(bridge+'lan/state',{player_id})).json();
  assert.notEqual(again.match.match_id,match_id);
  console.log('Cloud settlement, retained invitation, host desk, driver and rematch OK');

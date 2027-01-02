@@ -6,7 +6,8 @@ import {useFrame} from '@react-three/fiber';
 import {Html} from '@react-three/drei';
 import * as THREE from 'three';
 import type {MatchEvent,RenderFeed,Robot,TeamId} from './types';
-import {unitsOnBoard,baseProtected,outpostHolder} from './types';
+import {levelArt,shownLevel} from './levelArt';
+import {frameSeason,isLeague,unitsOnBoard,baseProtected,outpostHolder} from './types';
 import {liveAlpha,robotWorld,screenFit,toWorld} from './world';
 import {heavyOreProgress,mechanismProgress,type MechanismKind,type OreProgress} from './mechanismProgress';
 import {LED_COLORS} from './teamMaterials';
@@ -105,16 +106,34 @@ const fitReadout:PlateFit=(node,camera,viewport)=>{
 };
 
 const barVertex='varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}';
-// Broadcast robot plate: [number box][segmented health][rank chevrons], after the rulebook overlay.
-const plateFragment=`uniform vec3 uColor;uniform float uHp,uTrail,uSegments,uFlash,uRespawn,uDead,uFocus,uTime,uLevel;varying vec2 vUv;
-float chevron(vec2 q,float y0){float d=abs(q.x-.5);float yc=y0+.2*(1.-d/.34);return step(d,.34)*(1.-smoothstep(.055,.085,abs(q.y-yc)));}
+// Draw the same badge as the team card, only on level changes.
+function levelTexture(){
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=96;
+  const ctx=canvas.getContext('2d')!;
+  ctx.scale(3,3);
+  const texture=new THREE.CanvasTexture(canvas);
+  let previous=-1;
+  return {texture,update(level:number){
+    if(level===previous)return;
+    previous=level;
+    ctx.clearRect(0,0,32,32);
+    for(const {d,fill} of levelArt[level]){
+      ctx.fillStyle=fill;
+      ctx.fill(new Path2D(d));
+    }
+    texture.needsUpdate=true;
+  }};
+}
+const plateFragment=`uniform vec3 uColor;uniform float uHp,uTrail,uSegments,uFlash,uRespawn,uDead,uFocus,uTime;uniform sampler2D uBadge;varying vec2 vUv;
 void main(){
   float A=${ASPECT};vec2 p=vUv*vec2(A,1.);float e=.07;
   vec3 c=vec3(.035,.05,.065);float a=.86;
   bool edge=p.x<e||p.y<e||p.x>A-e||p.y>1.-e;
   if(p.x<1.){c=uDead>.5?vec3(.12,.13,.14):vec3(.07,.09,.11);if(p.x>1.-e*.6)c=vec3(.2,.24,.27);}
-  else if(p.x>A-1.){vec2 q=vec2(p.x-(A-1.),p.y);float n=uLevel>=10.?3.:ceil(uLevel/3.);float g=0.;for(int i=0;i<3;i++){if(float(i)<n)g=max(g,chevron(q,.16+float(i)*.22));}
-    c=mix(vec3(.06,.07,.08),uLevel>=10.?vec3(1.,.86,.42):vec3(.95,.72,.3),g);}
+  else if(p.x>A-1.){
+    vec4 badge=texture2D(uBadge,vec2(p.x-(A-1.),p.y));
+    c=mix(vec3(.06,.07,.08),badge.rgb,badge.a);}
   else{float x=(p.x-1.-e)/(A-2.-2.*e),y=(p.y-e*2.)/(1.-e*4.);
     if(y<0.||y>1.)c=vec3(.03,.04,.05);
     else{c=vec3(.1,.12,.14);
@@ -191,15 +210,16 @@ export function RobotHud({id,team,feed,focus,onSelect}:{id:string;team:TeamId;fe
   const digit=useMemo(()=>textTexture(id.split('-')[1],{weight:900,size:96,italic:true,width:0,pad:16}),[id]);
   const digitMaterial=useMemo(()=>overlayMaterial(digit.texture),[digit]);
   const ammo=useMemo(()=>{const canvas=document.createElement('canvas');canvas.width=256;canvas.height=64;const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;return {canvas,texture,material:overlayMaterial(texture)};},[]);
+  const badge=useMemo(levelTexture,[]);
   const plate=useMemo(()=>new THREE.ShaderMaterial({vertexShader:barVertex,fragmentShader:plateFragment,transparent:true,depthTest:false,depthWrite:false,
-    uniforms:{uColor:{value:new THREE.Color(LED_COLORS[team]).convertLinearToSRGB()},uHp:{value:1},uTrail:{value:1},uSegments:{value:3},uFlash:{value:0},uRespawn:{value:0},uDead:{value:0},uFocus:{value:0},uTime:{value:0},uLevel:{value:1}}}),[team]);
-  useEffect(()=>()=>{digit.texture.dispose();digitMaterial.dispose();ammo.texture.dispose();ammo.material.dispose();buffs.texture.dispose();buffs.material.dispose();plate.dispose();},[digit,digitMaterial,ammo,buffs,plate]);
+    uniforms:{uColor:{value:new THREE.Color(LED_COLORS[team]).convertLinearToSRGB()},uHp:{value:1},uTrail:{value:1},uSegments:{value:3},uFlash:{value:0},uRespawn:{value:0},uDead:{value:0},uFocus:{value:0},uTime:{value:0},uBadge:{value:badge.texture}}}),[team,badge]);
+  useEffect(()=>()=>{digit.texture.dispose();digitMaterial.dispose();ammo.texture.dispose();ammo.material.dispose();buffs.texture.dispose();buffs.material.dispose();badge.texture.dispose();plate.dispose();},[digit,digitMaterial,ammo,buffs,badge,plate]);
   useFrame(({clock},dt)=>{
     const f=feed.current.frame,r=f?.robots.find(r=>r.id===id),g=root.current;if(!g)return;g.visible=!!r;if(!r||!f)return;
     robotWorld(feed.current,r,liveAlpha(feed.current),g.position).y+=r.role==='aerial'?.62:1.0;
     const s=state.current,hasHp=r.max_hp>0,hp=hasHp?THREE.MathUtils.clamp(r.hp/r.max_hp,0,1):r.support_active?1:0;damp(s,hp,dt,feed.current);
     const u=plate.uniforms;u.uHp.value=s.hp;u.uTrail.value=s.trail;u.uFlash.value=s.flash;u.uSegments.value=hasHp?Math.max(1,Math.round(r.max_hp/50)):1;
-    u.uDead.value=r.alive||!hasHp?0:1;u.uRespawn.value=r.respawn_required>0?Math.min(1,r.respawn_progress/r.respawn_required):0;u.uFocus.value=focus?1:0;u.uTime.value=f.time;u.uLevel.value=r.level||1;
+    u.uDead.value=r.alive||!hasHp?0:1;u.uRespawn.value=r.respawn_required>0?Math.min(1,r.respawn_progress/r.respawn_required):0;u.uFocus.value=focus?1:0;u.uTime.value=f.time;badge.update(isLeague(f)?0:shownLevel(r,frameSeason(f)));
     digitMaterial.color.copy(r.alive||!hasHp?WHITE:DEAD);
     const text=ammoLabel(r,shown.current,clock.elapsedTime);
     if(text!==undefined){const ctx=ammo.canvas.getContext('2d')!;ctx.clearRect(0,0,256,64);if(text){ctx.font=`700 40px ${FONT}`;ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=8;ctx.strokeStyle='rgba(5,9,13,.85)';ctx.strokeText(text,10,34);ctx.fillStyle='#d3dde4';ctx.fillText(text,10,34);}ammo.texture.needsUpdate=true;}

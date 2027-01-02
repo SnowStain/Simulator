@@ -73,22 +73,54 @@ vec3 runePanel(vec3 base){
   // Work in panel millimetres so the fringe never spreads across unlit
   // arms. Fade the narrow highlights as the camera loses the line detail.
   float detail=1.0-smoothstep(2.0,7.0,pixel);
-  vec3 lens=mix(uTeam*1.4,vec3(1.55),.105*core*detail);
-  vec3 spill=uTeam*(.24*scatter*detail);
+  float centre=mix(.045,.19*core,detail);
+  vec3 lens=mix(uTeam*1.85,vec3(1.6),centre);
+  vec3 spill=uTeam*(.29*scatter*detail);
   return mix(base+spill*relief,lens*relief,on);
+}
+`;
+
+// Light returned by the metal lips in rotor space, in metres. This stays
+// on the CAD even at an oblique angle. The lens halo is applied separately.
+const metalSpill=`
+uniform vec3 uStates[5],uTeam;
+uniform float uProgress,uLogo;
+varying vec3 vRotor;
+vec3 bezelLight(){
+  float r=length(vRotor.yz);
+  float badge=length(vec2(max(0.,r-.038),vRotor.x-.13583));
+  float spill=uLogo*.16*exp2(-47.*badge);
+  if(r>.12&&vRotor.x>-.055){
+    float stepAngle=6.28318530718/5.;
+    float k=floor(atan(vRotor.z,vRotor.y)/stepAngle+.5);
+    vec2 axis=vec2(cos(k*stepAngle),sin(k*stepAngle));
+    vec2 arm=vec2(dot(vRotor.yz,axis),dot(vRotor.yz,vec2(-axis.y,axis.x)));
+    vec3 s=uStates[int(mod(k,5.))];
+    float disk=length(arm-vec2(.7,0.));
+    float edge=length(vec2(max(disk-.15,0.),vRotor.x));
+    float ring=(.18*s.x+.12*s.y)*exp2(-38.*edge);
+    float rail=s.z>.5?.886:s.y>.5||s.x>.5?.505:.175+.33*uProgress;
+    float gain=s.x>.5?.07:(s.y+s.z+uProgress>0.?.135:0.);
+    float lateral=s.x>.5?.03:.107;
+    vec2 gap=max(vec2(0.),vec2(max(.175-arm.x,arm.x-rail),abs(arm.y)-lateral));
+    float strip=length(vec3(gap,vRotor.x-.0111));
+    float rim=s.z*exp2(-48.*abs(disk-.184))*.12;
+    spill+=(ring+gain*exp2(-40.*strip)+rim)*smoothstep(-.055,0.,vRotor.x);
+  }
+  return uTeam*spill;
 }
 `;
 
 export function batchRuneLamps(rotor:THREE.Object3D,teamColor:string){
   const states=Array.from({length:5},()=>new THREE.Vector3());
   const phase={value:0},progress={value:0},logo={value:0};
+  const sources={uStates:{value:states},uTeam:{value:new THREE.Color(teamColor)},uProgress:progress,uLogo:logo};
   const material=new THREE.MeshStandardMaterial({
     name:'RuneLamps',color:'#47484a',roughness:.65,metalness:.02,side:THREE.DoubleSide,toneMapped:false
   });
   material.customProgramCacheKey=()=> 'rune-display';
   material.onBeforeCompile=shader=>{
-    Object.assign(shader.uniforms,{uStates:{value:states},uPhase:phase,uTeam:{value:new THREE.Color(teamColor)},
-      uProgress:progress,uLogo:logo});
+    Object.assign(shader.uniforms,sources,{uPhase:phase});
     shader.vertexShader=`
       attribute vec4 aPanel;
       uniform vec3 uStates[5];
@@ -135,6 +167,20 @@ export function batchRuneLamps(rotor:THREE.Object3D,teamColor:string){
   });
   for(const mesh of replaced)mesh.visible=false;
   const restoreMetal=rigidSurface(rotor,metal,'RuneMetalBatch',true);
+  const bezel=rotor.getObjectByName('RuneMetalBatch') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>|undefined;
+  // The original STEP material can be shared by both teams and other LODs.
+  const finish=bezel?.material.clone();
+  if(bezel&&finish){
+    bezel.material=finish;
+    finish.customProgramCacheKey=()=> 'rune-bezel';
+    finish.onBeforeCompile=shader=>{
+      Object.assign(shader.uniforms,sources);
+      shader.vertexShader='varying vec3 vRotor;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvRotor=position;');
+      shader.fragmentShader=metalSpill+shader.fragmentShader.replace('#include <opaque_fragment>',
+        'outgoingLight+=bezelLight();\n#include <opaque_fragment>');
+    };
+  }
   rotor.add(batch);
 
   return {
@@ -150,6 +196,7 @@ export function batchRuneLamps(rotor:THREE.Object3D,teamColor:string){
     },
     dispose(){
       restoreMetal?.();
+      finish?.dispose();
       for(const mesh of replaced)mesh.visible=true;
       batch.removeFromParent();
       geometry.dispose();

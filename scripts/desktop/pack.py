@@ -26,7 +26,7 @@ def put(name,data,mode=0o100644):
     info.external_attr=mode<<16
     z.writestr(info,data,compress_type=zipfile.ZIP_DEFLATED,compresslevel=1)
 def resources(prefix,source,base):
-    put(prefix+'app/package.json',json.dumps(dict(name='artinx-soul',productName='ARTINX-Soul',version='1.4.0',main='main.cjs')))
+    put(prefix+'app/package.json',json.dumps(dict(name='artinx-soul',productName='ARTINX-Soul',version='1.4.1',main='main.cjs')))
     put(prefix+'app/icon.png',icon)
     put(prefix+'app/main.cjs',(src/'main.cjs').read_bytes())
     put(prefix+'app/2711.webp',(root/'website/media/2711.webp').read_bytes())
@@ -81,7 +81,7 @@ else:
             if name=='Info.plist':
                 p=plistlib.loads(b)
                 p.pop('ElectronAsarIntegrity',None)
-                p.update(CFBundleName='ARTINX-Soul',CFBundleDisplayName='ARTINX-Soul',CFBundleIdentifier='org.artinx.soul',CFBundleShortVersionString='1.4.0',CFBundleVersion='25',NSLocalNetworkUsageDescription='发现和加入本地 ARTINX-Soul 房间或主持对局。')
+                p.update(CFBundleName='ARTINX-Soul',CFBundleDisplayName='ARTINX-Soul',CFBundleIdentifier='org.artinx.soul',CFBundleShortVersionString='1.4.1',CFBundleVersion='26',NSLocalNetworkUsageDescription='发现和加入本地 ARTINX-Soul 房间或主持对局。')
                 b=plistlib.dumps(p)
             if name=='Resources/electron.icns':
                 Image.open(BytesIO(png(1024))).save(d/'app.icns')

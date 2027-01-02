@@ -59,7 +59,7 @@ export function setFieldSurface(m:THREE.MeshStandardMaterial):FieldSurface|undef
       // each solid writes depth, so the lit face never shadows itself.
       m.shadowSide=THREE.BackSide;
       m.color.setScalar(.68);m.roughness=.81;return 'powder';
-    case 'RedFieldPaint':case 'BlueFieldPaint':case 'WhiteFieldPaint':
+    case 'RedFieldPaint':case 'BlueFieldPaint':case 'WhiteFieldPaint':case 'WarningAmber':
     case 'PadEnamel_red':case 'PadEnamel_blue':return 'solid';
   }
 }

@@ -2,10 +2,8 @@ import * as THREE from 'three';
 import type {Frame,MatchEvent,TeamId} from './types';
 import {LED_COLORS} from './teamMaterials';
 
-export const dartTargets={
-  outpost:'前哨站',fixed:'基地固定',random_fixed:'基地随机固定',
-  random_moving:'基地随机移动',terminal_moving:'基地末端移动',
-} as const;
+import {dartTargets} from './matchNotices';
+export {dartTargets};
 export type DartTarget=keyof typeof dartTargets;
 export const isGuidedDart=(target:DartTarget)=>target==='random_moving'||target==='terminal_moving';
 export function selectDartModel(slot:THREE.Object3D,target:DartTarget){
@@ -30,7 +28,7 @@ export type DartState={
   gate:number;phase_left:number;remaining:number;credits:number;hits:number;
   target:DartTarget;can_switch:boolean;window:number;blocked_until:number;
   offset:number;settled:boolean;flights:Flight[];blind_until:number;
-  pause_until:number;base_disabled_until:number;outpost_disabled_until:number;
+  blind_target?:DartTarget|null;pause_until:number;base_disabled_until:number;outpost_disabled_until:number;
 };
 
 // Display timeline only. The referee owns the gate, release and flight times.

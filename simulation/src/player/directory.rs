@@ -25,8 +25,9 @@ impl Entry {
         let r = self.app.room.lock().unwrap();
         let mut row = json!({"id":self.id,"name":self.name,"locked":self.code.is_some(),
             "busy":r.busy,"league":r.league,"players":r.players.len(),
-            "watching":(4-self.app.watchers.available_permits()+r.cloud.watching()).min(4),
+            "watching":r.cloud.watching(),
             "reserved":r.players.is_empty() && !r.cloud.has_creator() && !r.busy});
+        r.write_lobby_difficulty(&mut row);
         if key == self.owner {
             row["mine"] = json!(true);
             row["code"] = json!(self.code);
@@ -125,6 +126,11 @@ impl Directory {
             ""
         };
         let current = self.find(key);
+        if let Some(channel) = q.get("channel_id") {
+            if !current.is_some_and(|i| channel == &self.rooms[i].id) {
+                return Err("房间已切换，请刷新后重试".into());
+            }
+        }
         let now = Instant::now();
         let member = || Member {
             seen: now,
@@ -140,11 +146,11 @@ impl Directory {
                     directory: Default::default(),
                     url: root.url.clone(),
                     instance: Uuid::new_v4().as_u128() as u64,
-                    watchers: Arc::new(tokio::sync::Semaphore::new(4)),
                     room: Mutex::new(Room {
                         lan: true,
                         dedicated: true,
                         league,
+                        ai_difficulty: initial_difficulty(league, q)?,
                         ..Default::default()
                     }),
                     tx: watch::channel(None).0,

@@ -2,18 +2,14 @@ import {useEffect,useMemo,useRef,type MutableRefObject} from 'react';
 import {useFrame} from '@react-three/fiber';
 import {Html} from '@react-three/drei';
 import * as THREE from 'three';
-import {fortressCapture} from './fortressAlert';
+import {fortressCapture,fortressOutline} from './fortressAlert';
 import {terrainHeight} from './terrain';
 import {LED_COLORS} from './teamMaterials';
 import type {Court,RenderFeed,TeamId} from './types';
 
-// One continuous strip from the slope to the vertical curtain. Both share the
-// exact outer row, including the short returns at the ends of the white paint.
+// The ground ticks, curtain and sparks share one continuous hexagonal rim.
 function captureMesh(court:Court,zone:Court['zones'][number]){
- const outline=zone.polygon?.length?zone.polygon:Array.from({length:64},(_,i)=>{
-  const a=i*Math.PI/32;
-  return [zone.x+zone.radius*Math.cos(a),zone.y+zone.radius*Math.sin(a)];
- });
+ const outline=fortressOutline(zone);
  const lengths=outline.map(([x,y],i)=>{
   const next=outline[(i+1)%outline.length];
   return Math.hypot(x-next[0],y-next[1]);

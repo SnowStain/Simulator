@@ -6,20 +6,33 @@ import type {Court,Frame,Robot,Structure,TeamId} from './types';
 import type {VisionPose} from './scope';
 import {terrainHeight} from './terrain';
 import {runeOperator} from './pilotRune';
+import {sensorWidth,sensorHeight,pixelPitch} from './hikOptics';
 
-// The independent vision camera covers 60 degrees on each axis.
 export const LOCK_RANGE=12;
-const HALF_FRAME=Math.tan(Math.PI/6);
 type Point=[number,number,number];
 const dot=(a:number[],b:number[])=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-function projection({eye,forward:f,up:u}:VisionPose){
+function projection({eye,forward:f,up:u,focalMm}:VisionPose){
+  // Legacy callers without a sensor provide a symmetric aperture.
+  const horizontal=focalMm?sensorWidth*pixelPitch/(2*focalMm):Math.tan(Math.PI/6);
+  const vertical=focalMm?sensorHeight*pixelPitch/(2*focalMm):horizontal;
   const right=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
   return (point:Point)=>{
     const d=[point[0]-eye[0],point[1]-eye[1],point[2]-eye[2]];
-    const depth=dot(d,f),limit=depth*HALF_FRAME+1e-9;
+    const depth=dot(d,f);
     const x=dot(d,right),y=dot(d,u);
-    return depth>0&&Math.abs(x)<=limit&&Math.abs(y)<=limit?Math.atan2(Math.hypot(x,y),depth):null;
+    return depth>0&&Math.abs(x)<=depth*horizontal+1e-9&&Math.abs(y)<=depth*vertical+1e-9?Math.atan2(Math.hypot(x,y),depth):null;
   };
+}
+// Keep sub-pixel visibility and actual range. Quantise the two observed
+// coordinates once, before lead and drop compensation, as in vision.rs.
+export function measuredPoint({eye,forward:f,up:u,focalMm}:VisionPose,point:Point):Point{
+  if(!focalMm)return point;
+  const right=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
+  const d=point.map((x,i)=>x-eye[i]),pitch=dot(d,f)*pixelPitch/focalMm;
+  if(pitch<=0)return point;
+  const error=(x:number)=>Math.sign(x)*Math.round(Math.abs(x)/pitch)*pitch-x;
+  const x=error(dot(d,right)),y=error(dot(d,u));
+  return point.map((v,i)=>v+x*right[i]+y*u[i]) as Point;
 }
 // Target retention: a lock that is still visible and still close to the reticle is kept until another
 // plate is clearly better, so a spinning or partly covered chassis never makes the lock flicker
@@ -255,6 +268,7 @@ export function plateSight(court:Court,vision:VisionPose){
           rendered??=sightCorridor(court,eye,p,Math.hypot(width,height));
           return !sightBlocked(court,eye,p,0,rendered);
         };
+        if(!drawn(point)||vision.blocked?.(point,c.id,drawn,point,c.plate!.face,0,0))continue;
         c.exposure=plateExposure(court,eye,point,normal,width,height,
           (p,u,v)=>project(p)!==null&&!vision.blocked?.(p,c.id,drawn,point,c.plate!.face,u,v));
         if(c.exposure<.5)continue;
@@ -263,7 +277,9 @@ export function plateSight(court:Court,vision:VisionPose){
         break;
       }
     }
-    return pickPlate(eligible,keep);
+    const lock=pickPlate(eligible,keep);
+    if(lock?.plate)lock.plate.point=measuredPoint(vision,lock.plate.point);
+    return lock;
   }
   return {consider,resolve};
 }

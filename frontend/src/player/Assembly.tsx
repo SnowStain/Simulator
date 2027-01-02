@@ -2,6 +2,8 @@ import {equip,equipped} from './garage';
 import type {Rig} from './privateRig';
 import {modelTeam,rigLabel} from './lineupNames';
 import {GimbalPicker} from './GimbalPicker';
+import {DifficultyPicker} from './DifficultyPicker';
+import type {AiDifficulty} from './aiDifficulty';
 import {stageHint} from './StageControls';
 import {touch} from '../mobile/device';
 import {tr} from './options';
@@ -12,10 +14,11 @@ import {PLAYER_TEAM_NAMES,RMUL_MAP,type TeamId} from '../types';
 
 const icons={ai:Bot,idle:PauseCircle,off:CircleSlash};
 type Props=BrowseProps&{
+  difficulty?:AiDifficulty;setDifficulty:(level:AiDifficulty)=>void;
   team:TeamId;setEditing:(side:TeamId|undefined)=>void;catalog:Catalog;plan:Plan;setPlan:(plan:Plan)=>void;
   focus:number;spectate:boolean;setSpectate:(value:boolean)=>void;start:()=>void;
 };
-export function Assembly({matrix,catalog,plan,setPlan,focus,pending,preview,setPreview,sound,start,spectate,setSpectate,team,setEditing}:Props){
+export function Assembly({matrix,catalog,plan,setPlan,focus,pending,preview,setPreview,sound,start,spectate,setSpectate,team,setEditing,difficulty,setDifficulty}:Props){
   const labels={ai:tr('AI 接管','AI 接管','AI','AI操作'),idle:tr('原地待机','原地待機','Idle','待機'),off:tr('不上场','不上場','Off','不参加')};
   const {season,squads}=plan,teams=squads[season],squad=teams[team],pilot=teams[plan.team];
   const {lineup,skins}=squad,rules=catalog.seasons[season],model=catalog.models[lineup[focus]];
@@ -143,6 +146,7 @@ export function Assembly({matrix,catalog,plan,setPlan,focus,pending,preview,setP
         <Gamepad2 size={21} key={plan.team+pilot.seat}/><span>{teamTitle(plan.team)} {pilot.seat} 号</span>
         <span>{roleTitle(catalog.models[pilot.lineup[pilot.seat]])}</span>
       </button>}
+      {!league&&<DifficultyPicker disabled={pending} value={difficulty} onChange={setDifficulty}/>}
       <button className="bay-action" onClick={()=>start()} disabled={pending}>{tr('开始比赛','開始比賽','Start match','試合開始')}<kbd>ENTER</kbd><ArrowRight size={21}/></button>
     </footer>
   </>;

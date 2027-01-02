@@ -19,6 +19,7 @@ struct PlateTrack {
     motion:[f64;4],
     last_yaw:Option<f64>,
     planned:Option<usize>,
+    immediate:bool,
 }
 impl PlateTrack {
     fn update(&mut self,id:&str,time:f64,motion:[f64;4]){
@@ -33,7 +34,7 @@ impl PlateTrack {
     }
     fn predict(&self,p:[f64;3],center:[f64;3],flight:f64)->[f64;3] {
         let [vx,vy,vz,omega]=self.motion;
-        let t=flight+0.050;
+        let t=flight+if self.immediate {0.}else{rmuc_sim::DT};
         let (s,c)=(omega*t).sin_cos();
         let dx=p[0]-center[0];let dy=p[1]-center[1];
         [center[0]+vx*t+c*dx-s*dy,center[1]+vy*t+s*dx+c*dy,p[2]+vz*t]
@@ -41,7 +42,7 @@ impl PlateTrack {
     // Signed incidence at impact. Negative is the incoming side for either spin direction.
     fn phase(&self,normal:f64,center:[f64;3],eye:[f64;2],flight:f64)->f64 {
         let [vx,vy,_,w]=self.motion;
-        let t=flight+0.050;
+        let t=flight+if self.immediate {0.}else{rmuc_sim::DT};
         let bearing=(eye[1]-center[1]-vy*t).atan2(eye[0]-center[0]-vx*t);
         wrap(normal+w*t-bearing).to_degrees()*w.signum()
     }
@@ -146,12 +147,16 @@ impl Pilot {
             }
             if let Some((id, face)) = &self.assist {
                 if let Some(p) = engine.assist_plate(r["id"].as_str().unwrap(), id, *face) {
+                    a["plate_lock"]=json!({"id":id,"face":face});
                     let [x,y]=xy(r);
                     let d=(p[0]-x).hypot(p[1]-y);
                     let target=engine.robots.iter().find(|t|t.id==*id);
                     let center=target.map_or(p,|t|[t.x,t.y,t.z]);
                     self.track.update(id,engine.time(),target.map_or([0.;4],|t|
                         [t.vx,t.vy,t.vz,t.angular_velocity[2]]));
+                    // These mounts can fire on the very first physics step,
+                    // which also advances the projectile. No extra frame of lead.
+                    self.track.immediate=r["model_slot"]==305 || r["model_slot"]==2771;
                     // Iterate with the game's drag, barrel offset and inherited velocity.
                     let mut flight=d/speed;
                     let mut result=None;
@@ -164,7 +169,8 @@ impl Pilot {
                         let (_,_,ok,dt)=super::weapon::timed_solution(r,[seed[0],seed[1],seed[2]+p[2]-center[2]],speed);
                         if ok {flight=dt;}
                         let index=self.track.incoming(&layout,center,[x,y],flight);
-                        observed=layout[index].0;
+                        let datum=layout[*face].0;
+                        observed=std::array::from_fn(|k|layout[index].0[k]+p[k]-datum[k]);
                         planned_normal=Some(layout[index].1);
                     } else {self.track.planned=None;}
                     for _ in 0..4 {
@@ -183,6 +189,9 @@ impl Pilot {
                         });
                         a["aim"]=json!(yaw);
                         a["pitch"]=json!(pitch);
+                        if self.track.immediate {
+                            a["assist_range"]=json!(d);
+                        }
                         if !self.track.ready(d,n(&r["aim"]),yaw)||!window{a["fire"]=json!(false);}
                     }else{
                         self.track.last_yaw=None;
@@ -302,7 +311,7 @@ fn tdt_detector_edges_follow_the_rotated_head() {
     let eye_y=8.-0.040+0.176+0.155;
     let eye_z=3.+0.078+0.056+0.052+0.076+0.1-0.029;
     let [x,y,z]=e.robots[1].armor_hit_centers_m.unwrap()[3];
-    for (h,v,inside) in [(29.99_f64,29.99_f64,false),(29.99,0.,true),(-30.01,0.,false),(0.,30.01,false),(0.,-30.01,false)] {
+    for (h,v,inside) in [(17.24_f64,13.10_f64,false),(17.24,0.,true),(-17.26,0.,false),(0.,13.12,false),(0.,-13.12,false)] {
         e.robots[1].x=6.+2.*h.to_radians().tan()-x;
         e.robots[1].y=eye_y+2.-y;
         e.robots[1].z=eye_z+2.*v.to_radians().tan()-z;
@@ -363,5 +372,58 @@ fn spin_forecast_hands_off_before_visibility_without_reversing_on_jitter(){
         }
         track.update("blue-4",0.05,[0.;4]);
         assert_eq!(track.planned,None);
+    }
+}
+
+#[test]
+#[ignore = "full field, run with cargo test --release --bin rmuc-sim balance_head_drill -- --ignored --nocapture"]
+fn balance_head_drill() {
+    use rmuc_sim::Deployment;
+    for detailed in [false,true] {
+        for (model,slot,head) in [(305,3,"balance-three"),(2771,7,"dogleg-three")] {
+            for three in [false,true] {
+                for mode in ["static","forward","strafe","target"] {
+                    let teams=[("red".into(),vec![Deployment{slot,model}]),
+                               ("blue".into(),vec![Deployment{slot:3,model:2736}])];
+                    let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",Some(teams.into()),None,true).unwrap();
+                    let key=model.to_string();
+                    if three {
+                        e.configure_gimbals(&json!({"red":{(key.clone()):{"id":head,"friction_wheels":3}}}));
+                    }
+                    let id=format!("red-{slot}");
+                    e.apply_training_scenario(&json!({"robots":{
+                        (id.clone()):{"x":3.,"y":2.,"heading":0.,"ammo":300},
+                        "blue-3":{"x":8.,"y":2.,"heading":0.}
+                    }})).unwrap();
+                    e=e.with_player_mechanisms(detailed);
+                    assert_eq!(e.robots[0].friction_wheels==Some(3),three);
+                    let mut pilot=Pilot::default();
+                    let (mut shots,mut hits)=(0,0);
+                    // Half a second of settling and another half for rounds in flight.
+                    for k in 0..105 {
+                        let f=e.dynamic_snapshot();
+                        let drive=|name:&str,v:f64| if mode!=name {0.}else if k%40<20 {v}else{-v};
+                        pilot.send(&json!({"assist":"blue-3","action":{
+                            "aim":0.,"pitch":0.,"assist_face":2,"fire":(10..95).contains(&k),
+                            "move":[drive("forward",0.55),drive("strafe",0.45)],"brake":true
+                        }}),&json!(model));
+                        let a=pilot.sample(&f,&f["robots"][0],&e,&e.robot_models[&key]).0;
+                        // Refill the training target only. Keep armour timing,
+                        // heat, spread, movement and collision queries live.
+                        e.robots[1].hp=e.robots[1].max_hp;
+                        let old=e.robots[0].last_shot_time;
+                        e.advance(&json!({"player_drive":true,"red":{(slot.to_string()):a},
+                            "blue":{"3":{"move":[0.,drive("target",0.35)],"brake":true}}}));
+                        if e.robots[0].last_shot_time!=old {shots+=1;}
+                        if e.robots[1].hp<e.robots[1].max_hp {hits+=1;}
+                    }
+                    println!("{model} three={three} detailed={detailed} {mode} {hits}/{shots}");
+                    assert!(shots>0&&hits>0);
+                    if mode=="static" {assert_eq!(hits,shots);}
+                    if detailed&&mode=="forward"&&model==305 {assert!(hits>=6);}
+                    if detailed&&mode=="target"&&model==2771 {assert!(hits>=18);}
+                }
+            }
+        }
     }
 }

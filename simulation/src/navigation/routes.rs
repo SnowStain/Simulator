@@ -65,6 +65,13 @@ pub(super) fn zone(a: &V, id: &str) -> P {
         .find(|z| z["id"] == id)
         .expect("zone in measured court"))
 }
+// The centre of the outpost is a solid column. Approach the wide edge
+// facing the central card, with room for the heavy's collision radius.
+pub(super) fn post_shop(a: &V, owner: &str) -> P {
+    let mut p=point(&a["outposts"][owner]);
+    p[1]+=if owner=="red" {-0.8} else {0.8};
+    p
+}
 fn unit(a: P, b: P) -> P {
     let [x, y] = sub(b, a);
     let d = len([x, y]);
@@ -111,6 +118,7 @@ const TURNS: [P; 16] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Leg {
     Drop,
+    DoglegDown,
     StepsDown,
     Road,
     Steps,
@@ -201,9 +209,11 @@ pub(super) struct Field {
     samples: Samples,
     bumps: Vec<[P; 2]>,
     links: Vec<(P, P, Leg)>,
+    stair_lanes: Vec<(f64, [f64; 2])>,
     edges: Vec<Vec<(usize, f64, Leg)>>,
     approach: bool,
     approach_costs: Option<(P, bool, Vec<f64>)>,
+    rack_exit: Option<P>,
     width: f64,
     radius: f64,
     pub tunnel: Option<TunnelFit>,
@@ -259,7 +269,9 @@ impl Field {
             .collect();
         let mut nodes: Vec<P> = list(&a["navigation"]["nodes"]).iter().map(point).collect();
         let mut links = vec![];
+        let mut stair_lanes = vec![];
         let mut turns = vec![];
+        let mut rack_exit = None;
         if approach {
             // Public waypoints plus short detours around the wall ends at the rack.
             for &[cx, cy, w, h, c, s] in &boxes {
@@ -276,6 +288,18 @@ impl Field {
                 }
             }
         } else {
+            // Reserve a turn one chassis diameter out from our pickup zone.
+            // Keep it off the main graph so inbound routes stay unchanged.
+            if r["role"] == "heavy" {
+                if let Some(rack) = list(&a["field_geometry"]["fixtures"])
+                    .iter()
+                    .find(|f| f["kind"] == "resource" && f["team"] == r["team"])
+                {
+                    let team = r["team"].as_str().unwrap();
+                    let center = zone(a, &format!("{team}_resource"));
+                    rack_exit = Some(plus(center, -2. * radius, point(&rack["pick_dir"])));
+                }
+            }
             for side in ["red", "blue"] {
                 let p = |x, y| local(a, side, [x, y]);
                 nodes.extend(TURNS.map(|[x, y]| p(x, y)));
@@ -285,6 +309,7 @@ impl Field {
                         let back = match k {
                             Tunnel | FarRoof => k,
                             Steps if super::pilot::balance_pilot(&r["model_slot"]) => StepsDown,
+                            Steps if r["model_slot"] == 2771 => DoglegDown,
                             _ => Drop,
                         };
                         links.push((y, x, back));
@@ -298,6 +323,24 @@ impl Field {
                 {
                     let y = if jumper { 7.72 } else { 7.08 };
                     link(p(8.13, y), p(10.76, y), Steps);
+                    // The bottom tread flares out towards the deck. Use the
+                    // narrow end of its measured polygon for parallel runs.
+                    let id = format!("central_{side}_band");
+                    if let Some(band) = terrain.iter().find(|v| v["id"] == id) {
+                        let face = p(9.18, y)[0];
+                        let mut limits = [f64::INFINITY, f64::NEG_INFINITY];
+                        for [x, y] in list(&band["polygon"]).iter().map(point) {
+                            if (x - face).abs() < 0.001 {
+                                limits = [limits[0].min(y), limits[1].max(y)];
+                            }
+                        }
+                        // Include the 305's outboard wheels and the residual
+                        // heading error allowed by traverse before launch.
+                        let margin = stair_span(r);
+                        if limits[1] - limits[0] > 2. * margin {
+                            stair_lanes.push((p(8.13, y)[0], [limits[0] + margin, limits[1] - margin]));
+                        }
+                    }
                     link(p(8.25, 11.82), p(8.25, 13.65), Road);
                 }
                 if jumper {
@@ -364,8 +407,10 @@ impl Field {
             samples: Samples::default(),
             bumps,
             links,
+            stair_lanes,
             approach,
             approach_costs: None,
+            rack_exit,
             width: n(&a["width"]),
             radius,
             tunnel,
@@ -491,6 +536,21 @@ impl Field {
                 let axis = unit(a, b);
                 let delta = sub(start, a);
                 let along = dot(delta, axis);
+                // A respawn can leave the chassis off axis on the first
+                // tread. Rejoin the measured strip instead of searching
+                // for a flat route across a 20 cm step.
+                let uphill=k==Steps && (1.05..1.85).contains(&along);
+                if (matches!(k,StepsDown|Drop) || uphill) && dist(b,goal)<dist(a,goal)
+                    && along>0.38 && along<dist(a,b)-0.38 && (start[1]-a[1]).abs()>=0.4 {
+                    let foot=if uphill {a[0]}else{b[0]};
+                    if let Some(&(_,lanes))=self.stair_lanes.iter().find(|(x,_)|*x==foot) {
+                        let y=start[1].clamp(lanes[0],lanes[1]);
+                        let end=[b[0],y];
+                        if (start[1]-y).abs()<=0.5 && self.walls.iter().all(|w|!w.blocks(start,end)) {
+                            return Some((dist(end,goal),k,[a[0],y],end));
+                        }
+                    }
+                }
                 (along > 0.38
                     && along < dist(a, b) - 0.38
                     && cross(delta, axis).abs() < if matches!(k, Tunnel | FarRoof) { 0.23 } else { 0.4 })
@@ -617,7 +677,13 @@ impl Field {
         (best[i], path)
     }
 }
+fn stair_span(r: &V) -> f64 {
+    (0.5 * n(&r["chassis_size_m"][1])).max(0.24) + 0.04
+}
 fn occupied(r: &V, a: P, b: P, near: &[&V], tunnel: bool) -> bool {
+    occupied_span(r, a, b, near, tunnel, n(&r["radius"]))
+}
+fn occupied_span(r: &V, a: P, b: P, near: &[&V], tunnel: bool, span: f64) -> bool {
     let axis = unit(a, b);
     near.iter().any(|m| {
         if r["id"] == m["id"] || m["role"] == "aerial" {
@@ -627,7 +693,7 @@ fn occupied(r: &V, a: P, b: P, near: &[&V], tunnel: bool) -> bool {
         let along = dot(delta, axis);
         along > (if tunnel { -0.35 } else { 0.18 })
             && along < dist(a, b) + 0.35
-            && cross(delta, axis).abs() < n(&r["radius"]) + n(&m["radius"])
+            && cross(delta, axis).abs() < span + n(&m["radius"])
             && (!yes(&m["alive"]) || dot(vel(m), axis) < 0.15)
     })
 }
@@ -643,6 +709,9 @@ pub(super) struct Nav {
     jumped: Option<f64>,
     avoid: Option<(P, f64)>,
     blocked: Option<f64>,
+    stair_wait: Option<f64>,
+    sidestep: Option<P>,
+    shifted_stair: bool,
     recheck: f64,
     back: P,
     until: f64,
@@ -653,6 +722,19 @@ fn stop() -> V {
     json!({"move":[0.,0.]})
 }
 impl Nav {
+    // Export only remaining waypoints, including the current crossing.
+    pub fn preview(&self,goal:P)->Vec<P>{
+        let mut points=vec![];
+        if let Some(p)=self.sidestep {points.push(p);}
+        if let Some((_,a,b))=self.crossing {points.push(if self.reverse {a}else{b});}
+        if goal==self.goal {
+            for &(p,_) in &self.path {
+                if points.last()!=Some(&p){points.push(p);}
+            }
+        }
+        if points.last()!=Some(&goal){points.push(goal);}
+        points
+    }
     pub fn committed(&self, t: f64) -> bool {
         self.approaching || t < self.until
     }
@@ -660,6 +742,8 @@ impl Nav {
         self.avoid.filter(|x| t < x.1).map(|x| x.0)
     }
     fn enter(&mut self, link: (Leg, P, P), t: f64) {
+        self.sidestep=None;
+        self.shifted_stair=false;
         self.crossing = Some(link);
         self.since = t;
         self.best = Some(0.);
@@ -703,8 +787,13 @@ impl Nav {
         }
         let sign = if self.reverse { -1. } else { 1. };
         let balance = k == Tunnel && r["model_slot"] == 2735;
+        let on_step=k==Steps && super::pilot::balance_pilot(&r["model_slot"]) && (1.05..1.85).contains(&along);
         let mut heading = u[1].atan2(u[0]);
-        if balance || k == FarRoof {
+        if k == DoglegDown {
+            // On the second drop a nose-first 2771 pitches over its front
+            // rollers. Use the omni drive to lower one side at a time.
+            heading += std::f64::consts::FRAC_PI_2;
+        } else if balance || k == FarRoof || on_step || k==StepsDown && drift.abs()>0.18 && along>0.63 {
             heading -= sign * drift.atan2(gap.max(0.5));
         }
         let error = wrap(heading - n(&r["heading"])).abs();
@@ -714,10 +803,14 @@ impl Nav {
         }
         // On a step edge a heavy chassis can lose the traction needed to
         // turn in place. Keep steering while rolling off the edge.
-        let rolling_drop = k == Drop && r["role"] == "heavy" && along >= 0.25;
+        // A 2771 stopped astride the lip can lose yaw traction. Creep
+        // sideways onto the tread while still steering to the side-on pose.
+        let release_sentry=k==DoglegDown && !self.reverse && along>0.45 && t-self.since>=0.4;
+        let rolling_drop = release_sentry || k == Drop && r["role"] == "heavy" && along >= 0.25
+            || k==StepsDown && along>0.63 && error<PI/8.;
         // A loaded 2712 pitches against the riser and cannot scrub its
         // front tyres sideways. Keep the heading loop active while rolling.
-        let rolling_step = matches!(k, Steps | Road) && r["model_slot"] == 2712
+        let rolling_step = matches!(k, Steps | Road) && (r["model_slot"] == 2712 || self.shifted_stair || on_step)
             && (self.reverse || error < PI / 8.) && along >= 0.25;
         if k == Tunnel && n(&r["transform_progress"]) < 0.999
             || !(self.reverse && k == Tunnel) && !rolling_drop && !rolling_step && (along < 0.25 || k != Tunnel) && error > 0.12 && grounded
@@ -760,7 +853,11 @@ impl Nav {
             0.45
         } else if k == Tunnel {
             0.76
-        } else if matches!(k, Drop | StepsDown) {
+        } else if release_sentry && error>0.12 {
+            0.25
+        } else if k==Drop && self.shifted_stair {
+            0.85
+        } else if matches!(k, Drop | DoglegDown | StepsDown) {
             0.54
         } else {
             0.85
@@ -856,8 +953,46 @@ impl Nav {
         self.blocked = None;
         false
     }
+    // A wreck can be on the bottom tread after a respawn or after the
+    // approach check. Strafe clear, then finish the crossing in the new
+    // lane. Preserve the climb command for a return up the opposite stair.
+    fn change_stair_lane(&mut self, f:&Field, r:&V, t:f64, near:&[&V])->Option<V> {
+        let (kind,a,b)=self.crossing?;
+        if !matches!(kind,Drop|Steps) || r["role"]!="heavy" || self.reverse || !yes(&r["grounded"]) {return None;}
+        let start=xy(r);
+        if self.sidestep.is_none() {
+            let wait=if self.shifted_stair {1.25} else {0.4};
+            if t-self.since<wait || (start[0]-b[0]).abs()<0.6 || (start[0]-a[0]).abs()<0.45 {return None;}
+            let &(_,lanes)=f.stair_lanes.iter().find(|(x,_)|*x==b[0] || *x==a[0])?;
+            let span=stair_span(r);
+            let y=lanes.into_iter().filter(|&y| {
+                let side=[start[0],y];
+                let end=[b[0],y];
+                (start[1]-y).abs()>0.25 && f.valid(side) && f.valid(end)
+                    && !occupied_span(r,start,side,near,false,span)
+                    && !occupied_span(r,side,end,near,false,span)
+                    && f.walls.iter().all(|w| !w.blocks(start,side) && !w.blocks(side,end))
+            }).max_by(|x,y|(x-start[1]).abs().total_cmp(&(y-start[1]).abs()))?;
+            self.sidestep=Some([start[0],y]);
+            self.since=t;
+            self.path.clear();
+        }
+        let side=self.sidestep?;
+        let error=side[1]-start[1];
+        if error.abs()<0.07 || t-self.since>1.6 {
+            self.sidestep=None;
+            if error.abs()<0.15 {
+                self.enter((kind,[a[0],side[1]],[b[0],side[1]]),t);
+                self.shifted_stair=true;
+            }
+            return None;
+        }
+        let dx=(b[0]-a[0]).signum();
+        Some(json!({"move":[0.,(error*1.6).clamp(-0.6,0.6)],"heading":0_f64.atan2(dx),"power":200}))
+    }
     pub fn drive(&mut self, f: &mut Field, r: &V, goal: P, t: f64, near: &[&V]) -> V {
         self.approaching = false;
+        if let Some(out)=self.change_stair_lane(f,r,t,near) {return out;}
         if let Some(out) = self.traverse(r, t, f.tunnel, near) {
             return out;
         }
@@ -872,6 +1007,7 @@ impl Nav {
         let new = self.path.is_empty() || self.goal != goal;
         if new {
             self.blocked = None;
+            self.stair_wait = None;
             if let Some(link) = f.resume(start, goal).filter(|link| self.avoid(t) != Some(link.2)) {
                 self.enter(link, t);
                 self.path.clear();
@@ -881,9 +1017,21 @@ impl Nav {
         let tunnel = f.tunnel.is_some();
         if new || tunnel && self.reroute(r, t, near) {
             let traffic = tunnel.then_some((r, near, t - self.blocked.unwrap_or(t) >= 2.4));
-            let path = f.route(start, goal, self.avoid(t), false, traffic).1;
+            let mut path = f.route(start, goal, self.avoid(t), false, traffic).1;
             if path.is_empty() {
-                return stop();
+                // Reversing to yield can put the workbench between us and
+                // every graph node. Rejoin only across a clear rack apron.
+                let Some(turn) = f.rack_exit else { return stop() };
+                if dist(start, turn) > 4. * f.radius || !f.valid(turn)
+                    || !f.clear(start, turn, 1, true)
+                {
+                    return stop();
+                }
+                path = f.route(turn, goal, self.avoid(t), false, traffic).1;
+                if path.is_empty() {
+                    return stop();
+                }
+                path.insert(0, (turn, Drive));
             }
             if new || self.path.first() != path.first() {
                 self.since = t;
@@ -899,7 +1047,58 @@ impl Nav {
             let gap = dist(start, target);
             if k != Drive {
                 self.approaching = matches!(k, Tunnel | Highland | FarRoof) && gap < 1.1;
-                if gap < 0.85 && occupied(r, target, next, near, k == Tunnel) {
+                let stair = f.stair_lanes.iter()
+                    .find(|(x, _)| *x == target[0] || *x == next[0]).map(|&(_, lanes)| lanes);
+                if let Some(lanes) = stair {
+                    // Keep the same run-up and the same jump/drop command.
+                    // Only shift the two ends together, never cut diagonally
+                    // through the riser or through a wall at either end.
+                    let span = stair_span(r);
+                    if gap < 0.85 && occupied_span(r, target, next, near, false, span) {
+                        self.approaching = true;
+                        // On descent the tread widens towards the deck. The
+                        // chassis may roll off the bevel at the bottom, with
+                        // its centre still inside the narrow edge. Keep the
+                        // full footprint for climbs and for the jump landing.
+                        let shoulder = (k==StepsDown || k==Drop && r["role"]=="heavy").then(|| {
+                            let offset=if k==StepsDown {0.12} else {span-0.04};
+                            [lanes[0]-offset,lanes[1]+offset]
+                        });
+                        let clearance=f.radius+0.06;
+                        // A two-wheel run-up can drift while braking. Leave
+                        // landing room inside the bevel when traffic allows.
+                        let inset=(k==Steps && super::pilot::balance_pilot(&r["model_slot"]))
+                            .then(||[lanes[0]+0.14,lanes[1]-0.14]);
+                        let lane = inset.into_iter().flatten().chain(lanes).map(|y|(y,span))
+                            .chain(shoulder.into_iter().flatten().map(|y|(y,clearance)))
+                            .find_map(|(y,width)| {
+                                let (a, b) = ([target[0], y], [next[0], y]);
+                                let rejoin=self.path.get(2).is_some_and(|&(p, leg)| leg!=Drive || !f.clear(b,p,0,true));
+                                (!occupied_span(r, a, b, near, false, width)
+                                    && f.valid(a) && f.valid(b) && f.clear(start, a, 1, true)
+                                    && f.walls.iter().all(|w| !w.blocks(a, b))
+                                    && (!rejoin || f.clear(b,next,0,true) && !occupied(r,b,next,near,false)))
+                                    .then_some((a, b, rejoin))
+                            });
+                        if let Some((a, b, rejoin)) = lane {
+                            self.path[0].0 = a;
+                            self.path[1].0 = b;
+                            if rejoin {
+                                self.path.insert(2,(next, Drive));
+                            }
+                            self.best = None;
+                            self.stair_wait = None;
+                            break;
+                        }
+                        // A teammate may only be crossing the exit laterally.
+                        if t - *self.stair_wait.get_or_insert(t) >= 0.6 {
+                            self.avoid = Some((next, t + 2.4));
+                            self.path.clear();
+                        }
+                        return stop();
+                    }
+                    self.stair_wait = None;
+                } else if gap < 0.85 && occupied(r, target, next, near, k == Tunnel) {
                     if k == Tunnel && t - *self.blocked.get_or_insert(t) >= 2.4 {
                         self.avoid = Some((next, t + 18.));
                         self.path.clear();
@@ -974,6 +1173,225 @@ impl Nav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displaced_balance_can_rejoin_the_lower_tread() {
+        use rmuc_sim::{Deployment, Engine};
+        let e=Engine::new_with_terrain(42,420.,"rmuc2027",Some([
+            ("red".into(),vec![Deployment{slot:4,model:305}]),
+            ("blue".into(),vec![Deployment{slot:3,model:2735}]),
+        ].into()),None,true).unwrap();
+        let court=json!(e.court);
+        for unit in &e.robots {
+            let mut r=json!(unit);
+            let start=local(&court,&unit.team,[9.79,6.60]);
+            r["x"]=json!(start[0]);
+            r["y"]=json!(start[1]);
+            let mut field=Field::new(&court,&r,None);
+            let mut nav=Nav::default();
+            nav.drive(&mut field,&r,local(&court,&unit.team,[1.65,13.45]),268.,&[]);
+            let (kind,_,end)=nav.crossing.unwrap();
+            assert_eq!(kind,StepsDown);
+            let end=local(&court,&unit.team,end);
+            assert!(end[0]<9.18 && end[1]>6.64 && end[1]<8.06);
+            // A car displaced on the upper tread must not be sent downhill
+            // when it wants the outpost shop on this same deck.
+            let upper=local(&court,&unit.team,[10.18,6.69]);
+            assert!(!matches!(field.resume(upper,post_shop(&court,&unit.team)),Some((StepsDown,_,_))));
+            let lip=local(&court,&unit.team,[9.3945,6.6364]);
+            let goal=local(&court,&unit.team,[12.25,4.85]);
+            let (kind,a,b)=field.resume(lip,goal).unwrap();
+            assert_eq!(kind,Steps);
+            assert_eq!(a[1],b[1]);
+        }
+    }
+
+    #[test]
+    fn balance_finishes_the_upper_step_from_an_offset_landing() {
+        use super::super::Scheduler;
+        use rmuc_sim::{Deployment,Engine};
+        let teams=["red","blue"].map(|team|(team.into(),vec![Deployment{slot:3,model:305}]));
+        let mut e=Engine::new_with_terrain(42,420.,"rmuc2027",Some(teams.into()),None,true).unwrap();
+        let court=json!(e.court);
+        let mut poses=json!({});
+        for team in ["red","blue"] {
+            let [x,y]=local(&court,team,[9.3945,6.6364]);
+            poses[format!("{team}-3")]=json!({"x":x,"y":y,"heading":if team=="red"{0.}else{PI}});
+        }
+        e.apply_training_scenario(&json!({"robots":poses})).unwrap();
+        let mut s=Scheduler::default();
+        s.setup(&e,&json!({"interval":2,"seats":[],"orders":{}})).unwrap();
+        let mut climbed=[false;2];
+        for _ in 0..60 {
+            let mut cmd=json!({"player_drive":true,"player_field":true});
+            for team in ["red","blue"] {
+                let goal=local(&court,team,[12.25,4.85]);
+                let route=s.route(&e,&json!({"id":format!("{team}-3"),"goal":goal})).unwrap();
+                cmd[team]["3"]=route["motion"].clone();
+            }
+            for _ in 0..2 {
+                e.advance(&cmd);
+                for i in 0..2 {
+                    let r=&e.robots[i];
+                    climbed[i]|=r.grounded && r.upright>0.97 && r.z>0.3 && local(&court,&r.team,[r.x,r.y])[0]>10.3;
+                }
+            }
+            if climbed==[true,true] {
+                println!("Both 305s cleared the offset landing at {} s",e.time());
+                return;
+            }
+        }
+        panic!("offset landing {climbed:?} {:?}",e.robots.iter().map(|r|[r.x,r.y,r.z]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn stair_obstruction_keeps_a_clear_parallel_crossing() {
+        use rmuc_sim::{Deployment, Engine};
+        let e = Engine::new_with_terrain(42, 420., "rmuc2027", Some([
+            ("red".into(), vec![Deployment { slot: 3, model: 305 }, Deployment { slot: 4, model: 305 },
+                                Deployment { slot: 7, model: 2773 }]),
+            ("blue".into(), vec![Deployment { slot: 1, model: 2711 }, Deployment { slot: 7, model: 2771 }]),
+        ].into()), None, true).unwrap();
+        let court = json!(e.court);
+        let robot = |id: &str, [x, y]: P| {
+            let mut r = json!(e.robots.iter().find(|r| r.id == id).unwrap());
+            r["x"] = json!(x);
+            r["y"] = json!(y);
+            r
+        };
+        // Recorded approaches at 239.5, 245.0 and 95.0 seconds. The sentry
+        // on the blue stair is a wreck, the red sentry is holding the deck.
+        for (id, start, guard, block, goal, k) in [
+            ("red-3", [8.162, 8.044], "red-7", [10.702, 7.580], [10.76, 7.72], Steps),
+            ("red-4", [8.378, 7.965], "red-7", [10.703, 7.579], [10.76, 7.72], Steps),
+            ("blue-1", [16.809, 7.493], "blue-7", [18.529, 7.990], local(&court, "blue", [8.13, 7.08]), Drop),
+        ] {
+            let r = robot(id, start);
+            let mut other = robot(guard, block);
+            other["alive"] = json!(k == Steps);
+            let mut field = Field::new(&court, &r, None);
+            let mut nav = Nav::default();
+            let action = nav.drive(&mut field, &r, goal, 1., &[&other]);
+            assert!(nav.avoid(1.).is_none() && nav.path.len() >= 2, "{id} {:?}", nav.path);
+            let (a, b) = (nav.path[0].0, nav.path[1].0);
+            assert_eq!(nav.path[1].1, k);
+            assert_eq!(a[1], b[1]);
+            assert!((a[1] - block[1]).abs() >= stair_span(&r) + n(&other["radius"]), "{id} {a:?} {b:?}");
+            assert!(len(point(&action["move"])) > 0.);
+            let at_entry = robot(id, a);
+            nav.drive(&mut field, &at_entry, goal, 2., &[&other]);
+            assert_eq!(nav.crossing, Some((k, a, b)));
+
+            // No lane fits beside a central obstruction. A short hold
+            // must not blacklist the exit when this teammate moves away.
+            other["y"] = json!(7.5);
+            let mut waiting = Nav::default();
+            assert_eq!(waiting.drive(&mut field, &r, goal, 3., &[&other]), stop());
+            assert!(waiting.avoid(3.).is_none());
+            let resumed = waiting.drive(&mut field, &r, goal, 3.2, &[]);
+            assert!(len(point(&resumed["move"])) > 0.);
+            assert_eq!(waiting.path[1].1, k);
+            assert_eq!(waiting.path[1].0, goal);
+        }
+    }
+
+    #[test]
+    fn stair_obstruction_balance_climbs_beside_stationary_sentry() {
+        use super::super::Scheduler;
+        use rmuc_sim::{Deployment, Engine};
+        let teams = ["red", "blue"].map(|team| (team.to_owned(), vec![
+            Deployment { slot: 3, model: 305 }, Deployment { slot: 7, model: 2773 },
+        ]));
+        let mut e = Engine::new_with_terrain(42, 420., "rmuc2027", Some(teams.into()), None, true).unwrap();
+        let mut poses = json!({});
+        let court = json!(e.court);
+        for team in ["red", "blue"] {
+            for (slot, p, yaw) in [(3, [8.162, 8.044], 2.08), (7, [10.702, 7.580], -1.80)] {
+                let [x,y] = local(&court, team, p);
+                poses[format!("{team}-{slot}")] = json!({"x":x,"y":y,"heading":if team=="red" {yaw} else {wrap(PI+yaw)}});
+            }
+        }
+        e.apply_training_scenario(&json!({"robots":poses})).unwrap();
+        let mut scheduler = Scheduler::default();
+        scheduler.setup(&e, &json!({"interval":2,"seats":[],"orders":{}})).unwrap();
+        let mut jumps = [0; 2];
+        let mut rises = [0; 2];
+        for _ in 0..90 {
+            let mut cmd = json!({"player_drive":true,"player_field":true});
+            for team in ["red", "blue"] {
+                let goal = local(&court, team, [11.40, 6.80]);
+                let route = scheduler.route(&e, &json!({"id":format!("{team}-3"),"goal":goal})).unwrap();
+                cmd[team]["3"] = route["motion"].clone();
+                cmd[team]["7"] = json!({"move":[0.,0.],"brake":true});
+            }
+            for _ in 0..2 {
+                e.advance(&cmd);
+                for event in &e.events {
+                    let i = match event["robot"].as_str() {
+                        Some("red-3") => 0,
+                        Some("blue-3") => 1,
+                        _ => continue,
+                    };
+                    if event["type"] == "jump" && event["strength"] == 0.25 { jumps[i] += 1; }
+                    if event["type"] == "step_climb" { rises[i] += 1; }
+                }
+                for r in &e.robots {
+                    let p = local(&court, &r.team, [r.x, r.y]);
+                    if r.slot == 3 {
+                        assert!((6.4..8.5).contains(&p[1]), "{} detoured at {} {p:?}", r.id, e.time());
+                    } else {
+                        assert!(dist(p, [10.702, 7.580]) < 0.10, "{} pushed aside {p:?}", r.id);
+                    }
+                }
+            }
+            if e.robots.iter().filter(|r| r.slot==3).all(|r| {
+                let p = local(&court, &r.team, [r.x, r.y]);
+                r.grounded && r.upright > 0.97 && dist(p, [11.40, 6.80]) < 0.3
+            }) {
+                assert_eq!(jumps, [1, 1]);
+                assert_eq!(rises, [1, 1]);
+                println!("Both 305s passed the occupied stair in {} s", e.time());
+                return;
+            }
+        }
+        panic!("No crossing, jumps {jumps:?}, rises {rises:?}, positions {:?}",
+            e.robots.iter().map(|r| (&r.id, r.x, r.y, r.z)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn loaded_heavy_can_route_out_of_resource_corner() {
+        let e = rmuc_sim::Engine::new_with_terrain(42, 420., "rmuc2027", None, None, true).unwrap();
+        let a = json!(e.court);
+        for team in ["red", "blue"] {
+            let heavy = e.robots.iter().find(|r| r.team == team && r.role == "heavy").unwrap();
+            let mut r = json!(heavy);
+            let mut f = Field::new(&a, &r, None);
+            let goal = plus(
+                zone(&a, &format!("{team}_assembly")),
+                -0.10,
+                point(&a["assembly_frames"][team]["x_axis"]),
+            );
+            // Recorded pickup, end of reverse and final resting position.
+            // Keep the old exit in the avoidance list during the replan.
+            for start in [[1.194, 14.345], [1.16785731, 14.37567205]] {
+                let mut nav = Nav::default();
+                let rack = local(&a, team, [1.39895377, 14.09792905]);
+                r["x"] = json!(rack[0]);
+                r["y"] = json!(rack[1]);
+                nav.drive(&mut f, &r, goal, 105.2, &[]);
+                nav.drive(&mut f, &r, goal, 107.7, &[]);
+                assert!(nav.avoid(108.4).is_some());
+                let p = local(&a, team, start);
+                r["x"] = json!(p[0]);
+                r["y"] = json!(p[1]);
+                let action = nav.drive(&mut f, &r, goal, 108.4, &[]);
+                let away = if team == "red" { 1. } else { -1. };
+                assert!(point(&action["move"])[0] * away > 0., "{team} {p:?} {action}");
+                assert_eq!(nav.path.last(), Some(&(goal, Drive)));
+                assert!(f.clear(p, nav.path[0].0, 0, true));
+            }
+        }
+    }
 
     #[test]
     fn jump_before_the_next_decision_would_be_too_close() {
@@ -1388,7 +1806,7 @@ impl Field {
         }
         None
     }
-    pub fn approach_move(&mut self, r: &V, goal: P) -> P {
+    pub fn approach_move(&mut self, r: &V, goal: P, corner:&mut Option<P>) -> P {
         let start = xy(r);
         let speed = len(vel(r));
         if speed > 0.35 && dist(start, goal) < 0.35 + speed * speed / 6. {
@@ -1397,6 +1815,7 @@ impl Field {
         let Some(p) = self.approach_corner(start, goal) else {
             return [0.; 2];
         };
+        if p!=goal {*corner=Some(p);}
         let delta = sub(p, start);
         let d = len(delta);
         if d < 1e-6 {

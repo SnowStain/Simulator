@@ -11,7 +11,7 @@ import {touch} from '../mobile/device';
 import {PlayerPing} from './Latency';
 import './battleReport.css';
 
-type Props={spectate?:boolean;frame:Frame;robot:Robot;images:Record<string,string>;pin:string|null};
+type Props={history?:import('../OperatorHud').OperatorJournal['history'];recent?:import('../OperatorHud').OperatorJournal['recent'];spectate?:boolean;frame:Frame;robot:Robot;images:Record<string,string>;pin:string|null};
 const hotkeys:Record<string,number>={Digit1:1,Digit3:3,Digit4:4,Digit7:7};
 const editable='input,textarea,select,[contenteditable="true"]';
 
@@ -19,13 +19,26 @@ const editable='input,textarea,select,[contenteditable="true"]';
 // PlayerMatch unmounts this overlay while the P menu owns Tab.
 export function BattleReport(props:Props&{onPin:(id:string|null)=>void}){
   const [held,setHeld]=useState(false);
+  // Keep the visible page anchored while fresh messages continue to arrive.
+  const [end,setEnd]=useState<number|null>(null);
   const latest=useRef(props),showing=useRef(false);
   useLayoutEffect(()=>{latest.current=props;});
   useLayoutEffect(()=>{
-    const close=()=>{if(showing.current){showing.current=false;setHeld(false);}};
+    const close=()=>{if(showing.current){showing.current=false;setHeld(false);setEnd(null);}};
     const down=(e:KeyboardEvent)=>{
       if(document.querySelector('dialog[open]:not(.pilot-guide)')||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||
           (e.target as Element)?.closest?.(latest.current.spectate?'textarea,input:not([type=range]),[contenteditable=true]':editable))return;
+      if(showing.current&&(e.code==='PageUp'||e.code==='PageDown')){
+        const length=latest.current.history?.length??0;
+        if(length<=6)return;
+        e.preventDefault();e.stopImmediatePropagation();
+        setEnd(prev=>{
+          const edge=Math.min(prev??length,length);
+          if(e.code==='PageUp')return edge>6?edge-6:edge;
+          return edge+6>=length?null:edge+6;
+        });
+        return;
+      }
       if(latest.current.spectate&&e.code!=='Tab')return;
       if(e.code!=='Tab'&&!(showing.current&&hotkeys[e.code]))return;
       if(document.hidden){close();return;}
@@ -55,7 +68,11 @@ export function BattleReport(props:Props&{onPin:(id:string|null)=>void}){
       document.removeEventListener('visibilitychange',close);
     };
   },[]);
-  return held?<ReportView {...props}/>:null;
+  if(!held)return null;
+  const history=props.history;
+  const edge=Math.min(end??Infinity,history?.length??0);
+  const recent=history?history.slice(Math.max(0,edge-6),edge).reverse():props.recent;
+  return <ReportView {...props} recent={recent}/>;
 }
 
 function ally(frame:Frame,r:Robot):RadarContact{
@@ -118,7 +135,7 @@ function Side({spectate,team,radar,frame,robot,images,pin}:Props&{team:TeamId;ra
       const image=images[r.id]??images[r.model_asset+'|'+team];
       return <div key={r.id} className="br-grid br-row" data-you={!spectate&&robot.id===r.id} data-focus={focused}>
         <div className="br-id">{number(r)}{image&&<img src={image} alt=""/>}
-          <span>{ROLE_NAMES[r.role]}{badge(r)}<small>{spectate?'':robot.id===r.id?'当前机位':own?(league?'我方':'Lv. '+r.level):focused?'已关注':row?.point?'按 '+r.slot+' 关注':'—'}</small></span>
+          <span>{ROLE_NAMES[r.role]}{badge(r)}<small>{!league&&own&&r.role==='heavy'?(spectate||robot.id!==r.id?'':'当前机位 · ')+'Lv. '+r.level:spectate?'':robot.id===r.id?'当前机位':own?(league?'我方':'Lv. '+r.level):focused?'已关注':row?.point?'按 '+r.slot+' 关注':'—'}</small></span>
         </div>
         <div><b>{row?Math.max(0,Math.ceil(row.hp)):'—'}</b>{own&&<small> / {r.max_hp}</small>}</div>
         <div><b>{row?.ammo??'—'}</b></div>
@@ -169,8 +186,10 @@ export function ReportView(props:Props){
   const radar=readRadar(frame,robot.team);
   return <div className="battle-report" role="region" aria-label="双方战况">
     <div className="br-board">
-      <div className="br-head"><h2>双方战况</h2><time>{clock(frame.remaining)}</time><span>{touch?'松开战况收起':<>松开 <kbd>Tab</kbd> 收起</>}</span></div>
+      <div className="br-head"><h2>双方战况</h2><time>{clock(frame.remaining)}</time><span>{touch?'松开战况收起':<>{(props.history?.length??0)>6&&'PgUp / PgDn 翻阅战况　'}松开 <kbd>Tab</kbd> 收起</>}</span></div>
       <div className="br-pair"><Side {...props} team="red" radar={radar}/><Side {...props} team="blue" radar={radar}/></div>
+      {!!props.recent?.length&&<div className="br-recent" aria-label="最近战况">{props.recent.map(row=>
+        <span key={row.key} className={row.tone}><time>{row.stamp}</time>{row.text}</span>)}</div>}
       {isLeague(frame)?<div className="br-foot">
         <span>每占一处，对方每秒扣 1 点。己方每阵亡一台扣 10 点。</span>
         <span>高地防御 +25%　·　3 秒内穿过己方隧道，冷却 ×1.5，持续 60 秒</span>

@@ -1,5 +1,6 @@
 import {HomeButton,MenuBar} from './MenuBar';
 import {tr} from './options';
+import {difficultyName} from './aiDifficulty';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,Download} from 'lucide-react';
 import {CourtScene} from '../CourtScene';
@@ -24,13 +25,17 @@ import './history.css';
 
 const noop=()=>{};
 const replayUrl=(id:string)=>'/api/replays/'+encodeURIComponent(id);
-type Playback={id:string;frames:Frame[]};
+type Playback={id:string;frames:Frame[];difficulty?:string};
 type Props={lan?:boolean;onHome:()=>void;onBattle:()=>void;audio:SoulAudio;sound:boolean};
 
 function ReplayView({data,audio,close,onHome}:{onHome:()=>void;data:Playback;audio:SoulAudio;close:()=>void}){
   const {frames,id}=data;
   const calls=useMemo(()=>replayKillCalls(frames),[frames]);
-  const director=useMemo(()=>new BroadcastDirector('match'),[frames]);
+  const director=useMemo(()=>{
+    const feed=new BroadcastDirector('match');
+    feed.events(frames[0].events??[],frames[0],calls[0]);
+    return feed;
+  },[frames,calls]);
   const [playing,setPlaying]=useState(true),[speed,setSpeed]=useState(1);
   const canvas=useRef<HTMLCanvasElement|null>(null);
   const [ready,setReady]=useState(false);
@@ -42,10 +47,10 @@ function ReplayView({data,audio,close,onHome}:{onHome:()=>void;data:Playback;aud
   const end=frames.length-1;
   function seek(i:number){
     setPlaying(false);
-    director.reset();
-    // Only the most recent six seconds can still display a streak followed by a wipe.
-    let start=i;
-    while(start>0&&frames[i].time-frames[start-1].time<=6)start--;
+    // A burst of notices can outlive the six-second kill ribbon. Preserve the
+    // complete queue on forward seeks and rebuild it from the start on rewind.
+    let start=Math.floor(position.current)+1;
+    if(i<start){director.reset();start=0;}
     for(let j=start;j<=i;j++)director.events(frames[j].events??[],frames[j],calls[j]);
     position.current=i;
     setIndex(i);
@@ -86,13 +91,14 @@ function ReplayView({data,audio,close,onHome}:{onHome:()=>void;data:Playback;aud
     <div className="viewport" id="viewport">
       <CourtScene matchId={id} frame={frames[index]} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:setFocus} onCanvas={mount} onRender={noop}/>
       <WatchScore frame={frames[index]} director={director} fpvId={lens.pilot}/>
-      {ready&&<WatchControls side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frames[index]} mode={mode} setMode={setMode} focus={focus} setFocus={setFocus}/>}
+      {ready&&<WatchControls history={director.history} side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frames[index]} mode={mode} setMode={setMode} focus={focus} setFocus={setFocus}/>}
     </div>
     <div className="soul-transport">
       <HomeButton onHome={onHome}/>
       <button data-sound="back" onClick={close}><ArrowLeft size={15}/>{tr('比赛记录','比賽紀錄','Matches','試合記録')}</button>
       <button onClick={()=>{if(index===end)seek(0);setPlaying(!playing);}}>{playing?tr('暂停','暫停','Pause','一時停止'):index===end?tr('重播','重播','Restart','最初から'):tr('播放','播放','Play','再生')}</button>
       <time>{frames[index].time.toFixed(1)} / {frames[end].time.toFixed(1)} s</time>
+      {data.difficulty&&<small>AI {data.difficulty}</small>}
       <input aria-label="回放进度" type="range" min="0" max={end} value={index} onChange={e=>seek(Number(e.target.value))}/>
       <select aria-label="倍速" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[.25,.5,1,2,4].map(s=><option key={s} value={s}>{s}×</option>)}</select>
       {touch&&<Hold label="战况" code="Tab"/>}
@@ -146,7 +152,7 @@ export default function HistoryPage({lan,onHome,onBattle,audio,sound}:Props){
         applyPlayerModels(frame);
         return frame;
       });
-      setPlayback({id,frames});
+      setPlayback({id,frames,difficulty:data.metadata.map===SEASON_MAPS['2027']?difficultyName(data.metadata.ai_difficulty):undefined});
     }catch(e){setError((e as Error).message);audio.disableMatch();}
     finally{setLoading(false);}
   }

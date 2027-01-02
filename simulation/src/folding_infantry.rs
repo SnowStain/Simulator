@@ -136,7 +136,7 @@ pub(crate) fn assist_lens(r:&Robot)->(Vector<f64>,UnitQuaternion<f64>) {
     }
     if slot==2735 {
         let (pivot,head,_,_)=infantry_frame(r);
-        return (pivot+head*vector![0.1094,-0.050,0.03665],head);
+        return (pivot+head*vector![0.1454,-0.05365,0.03665],head);
     }
     let (pivot,head)=head_frame(r);
     let offset=match slot {

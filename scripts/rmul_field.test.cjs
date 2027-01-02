@@ -6,6 +6,38 @@ const {bindFieldBake,readFieldBake}=require('../frontend/src/fieldBake.ts');
 const {terrainHeight,pointInPolygon}=require('../frontend/src/terrain.ts');
 const {TEAM_COLORS}=require('../frontend/src/types.ts');
 
+test('league boundaries are non-emitting floor paint with live ownership and contested colours',()=>{
+  const field=createLeagueField(court);
+  try{
+    const {bounds,colors}=field.markings;
+    assert.equal(field.root.children.length,2);
+    for(const mesh of field.root.children){
+      assert.ok(mesh.receiveShadow&&mesh.material.isMeshStandardMaterial);
+      assert.equal(mesh.material.emissive.getHex(),0);
+    }
+    assert.equal(bounds.length,3);
+    for(const {x,y,z,w} of bounds){
+      assert.equal(y,terrainHeight(court,x+court.width/2,z+court.height/2));
+      assert.equal(w,x===0?1.5:.6);
+      for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+        const ray=new T.Raycaster(new T.Vector3(x+dx*(w-.009),.8,z+dz*(w-.009)),new T.Vector3(0,-1,0));
+        const hit=ray.intersectObject(field.root.children[0])[0];
+        assert.ok(Math.abs(hit.point.y-y)<.0005);
+      }
+    }
+    const i=bounds.findIndex(v=>v.x===0&&v.z===0);
+    assert.ok(i>=0);
+    const neutral=colors[i].clone(),original=colors.map(c=>c.clone());
+    for(const state of [{owner:'red'},{owner:'blue'},{contested:true},undefined]){
+      field.update({central:state});
+      const c=new T.Color(leagueZoneTint('central',state));
+      assert.ok(colors[i].equals(c));
+      assert.ok(colors.every((c,j)=>j===i||c.equals(original[j])));
+    }
+    assert.ok(neutral.equals(colors[i]));
+  }finally{field.dispose();}
+});
+
 test('RMUL 2027 figures 3-5 to 3-10: mirrored supply, dock, control and tunnel cards',()=>{
   assert.deepEqual([court.width,court.height,court.floor_slope_deg],[12,8,0]);
   const card=id=>court.zones.find(z=>z.id===id);

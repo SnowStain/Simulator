@@ -20,74 +20,16 @@ fn rotate(q: &V, [a, b, c]: XYZ) -> XYZ {
         c + w * t + x * v - y * u,
     ]
 }
-pub(super) fn target_point(r: &V, e: &V, origin: P, drone: bool, post: bool) -> XYZ {
-    let [x, y] = origin;
-    let z = n(&e["z"]);
-    if drone {
-        return [x, y, z];
-    }
-    let mut best = None;
-    let mut score = |p: XYZ, normal: XYZ| {
-        let d = [
-            n(&r["x"]) - p[0],
-            n(&r["y"]) - p[1],
-            n(&r["z"]) + r["muzzle_height_m"].as_f64().unwrap_or(0.45) - p[2],
-        ];
-        let s = normal.iter().zip(d).map(|(u, v)| u * v).sum::<f64>()
-            / d.iter().map(|u| u * u).sum::<f64>().sqrt().max(0.001);
-        if best.is_none_or(|(old, _)| s > old) {
-            best = Some((s, p));
-        }
-    };
-    let plates: Vec<_> = list(&e["armor_plates"])
-        .iter()
-        .filter(|p| r["role"] == "heavy" || !yes(&p["heavy_only"]))
-        .collect();
-    let weak = yes(&e["armor_open"]) && !post && plates.iter().any(|p| yes(&p["weakspot"]));
-    if !plates.is_empty() {
-        for p in plates {
-            if !weak || yes(&p["weakspot"]) {
-                score(xyz(&p["center"]), xyz(&p["normal"]));
-            }
-        }
-    } else if e["chassis_size_m"].is_array() && e["quaternion"].is_array() {
-        let q = &e["quaternion"];
-        for i in 0..4usize {
-            let (ny, nx) = (i as f64 * PI / 2.).sin_cos();
-            let mut d = n(&e["chassis_size_m"][i % 2]) / 2. - 0.032;
-            let mut h = e["armor_center_z_m"].as_f64().unwrap_or(0.265);
-            if i % 2 == 1 {
-                h = e["armor_side_center_z_m"].as_f64().unwrap_or(h);
-                if e["armor_side_hit_center_m"].is_array() {
-                    [d, h] = point(&e["armor_side_hit_center_m"]);
-                }
-            }
-            let center = &e["armor_hit_centers_m"][i];
-            let [a, b, c] = rotate(
-                q,
-                if center.is_array() {
-                    xyz(center)
-                } else {
-                    [nx * d, ny * d, h]
-                },
-            );
-            let (s, k) = (PI / 12.).sin_cos();
-            let n = &e["armor_hit_normals"][i];
-            score([x + a, y + b, z + c], rotate(q, if n.is_array() { xyz(n) } else { [nx * k, ny * k, s] }));
-        }
-    }
-    let h = if post {
-        1.05
-    } else if e.get("armor_open").is_some() {
-        if yes(&e["armor_open"]) {
-            0.225
-        } else {
-            1.043
-        }
-    } else {
-        e["armor_center_z_m"].as_f64().unwrap_or(0.5)
-    };
-    best.map_or([x, y, z + h], |(_, p)| p)
+// Only a measured plate can enter the ballistic solver. Apply motion
+// compensation to that same face, never to an inferred chassis centre.
+fn measurement<'a>(o:&'a V,id:&str)->Option<(&'a V,XYZ)> {
+    let lock=o["plates"].get(id)?;
+    Some((lock,xyz(&lock["point"])))
+}
+fn lead<'a>(o:&'a V,e:&V,flight:f64)->Option<(&'a V,XYZ)> {
+    let (lock,[x,y,z])=measurement(o,e["id"].as_str()?)?;
+    let [x,y]=plus([x,y],flight,vel(e));
+    Some((lock,[x,y,z]))
 }
 pub(super) fn solve(r: &V, point: XYZ, speed: f64) -> (f64, f64, bool) {
     let (yaw,pitch,ok,_)=timed_solution(r,point,speed);
@@ -97,6 +39,7 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
     let q = &r["quaternion"];
     let dual = !r["dual_launcher"].is_null();
     let single = r["model_slot"] == 2711;
+    let balance_head = r["model_slot"] == 305 || r["model_slot"] == 2771;
     let (origin, base, reach) = if single {
         let [dx, dy, dz] = rotate(q, rmuc_sim::H01_PIVOT);
         (plus(xy(r), 1., [dx, dy]), n(&r["z"]) + dz, 0.)
@@ -112,6 +55,11 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
         };
         let k = 0.087 / len(axis).hypot(az).max(1e-8);
         (plus(pivot, k, axis), n(&r["z"]) + dz + az * k, 0.304)
+    } else if balance_head {
+        // Match physics::muzzle on the leaning chassis. The pivot translates
+        // sideways too, even when the gimbal holds a fixed world direction.
+        let [dx,dy,dz]=rotate(q,[0.,0.,n(&r["muzzle_height_m"])]);
+        (plus(xy(r),1.,[dx,dy]),n(&r["z"])+dz,n(&r["muzzle_reach_m"]))
     } else {
         (
             xy(r),
@@ -122,7 +70,7 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
     let delta = sub([x, y], origin);
     let d = len(delta);
     let [u, v] = plus(delta, -d / speed, vel(r));
-    let aim = v.atan2(u);
+    let mut aim = v.atan2(u);
     let d = d.max(0.01);
     let inherited = dot(vel(r), delta.map(|x| x / d));
     let (radius, mass) = if r["role"] == "heavy" {
@@ -133,6 +81,8 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
     let drag = 0.5 * 1.225 * 0.47 * PI * radius * radius / mass;
     let dt = 1. / 120.;
     let mut flight=0.;
+    let [vx,vy]=vel(r);
+    let lateral=(vy*delta[0]-vx*delta[1])/d;
     let mut reaches = |angle: f64| {
         let (s, c) = angle.sin_cos();
         let (forward, rise) = if single {
@@ -140,10 +90,16 @@ pub(super) fn timed_solution(r: &V, [x, y, z]: XYZ, speed: f64) -> (f64, f64, bo
         } else {
             (reach * c + if dual { 0.090 * (-s).max(0.) } else { 0. }, reach * s)
         };
+        // Cancel lateral carry over free flight only. The barrel itself
+        // has no inherited velocity. Drag scales both horizontal axes alike.
+        let correction=if balance_head {
+            (-lateral*(1.-forward/d)/(speed*c)).clamp(-1.,1.).asin()
+        }else{0.};
+        if balance_head { aim=delta[1].atan2(delta[0])+correction; }
         let (mut x, mut h, mut vx, mut vz) = (
-            forward,
+            forward*correction.cos(),
             base + rise,
-            speed * c + inherited,
+            speed * c * correction.cos() + inherited,
             speed * s + n(&r["vz"]),
         );
         for tick in 0..540 {
@@ -190,45 +146,40 @@ pub(super) fn track(
     speed: f64,
     other: &str,
     cap: f64,
+    reserve: u32,
+    crossfire_interval: Option<f64>,
+    suppress: bool,
 ) -> bool {
     let team = r["team"].as_str().unwrap();
     let base = &o["bases"][other];
     let d = |e: &V| dist(xy(r), xy(e));
-    let score = |e: &V| if d(e) <= 3.2 { d(e) } else {
-        (d(e) + 2. * n(&e["hp"]) / n(&e["max_hp"])
-            - if focus.is_some() && e["id"].as_str()==focus { 3. } else { 0. }).max(3.21)
-    };
-    let mut target = enemies
-        .iter()
-        .copied()
-        .filter(|e| d(e) <= 9.5)
-        .min_by(|x, y| score(x).total_cmp(&score(y)))
-        .map(|e| target_point(r, e, plus(xy(e), d(e) / speed, vel(e)), false, false));
-    if target.is_none() {
-        target = list(&o["enemy_drones"])
-            .iter()
-            .find(|e| e["state"] == "flying" && len(vel(e)) < 2.5 && d(e) < 5.)
-            .map(|e| target_point(r, e, xy(e), true, false));
-    }
+    let mut target = enemies.iter().copied()
+        .find(|e| focus.is_some() && e["id"].as_str()==focus && d(e)<=9.5)
+        .and_then(|e|lead(o,e,d(e)/speed));
     let structure = target.is_none();
+    let on_base = r["role"]=="infantry" && structure && focus.is_some_and(|id|
+        id.strip_suffix("_base")==Some(other) && list(&r["last_raw_zones"]).iter().any(|z|z==id));
     // Save the final sentry burst for a robot entering the card.
-    if target.is_none() && n(&r["ammo"]) > 18.
+    // A tall outpost in the same lane can keep the low gun completely
+    // outside the detector. Keep searching instead of acquiring a building.
+    if !suppress && target.is_none() && (on_base && n(&r["ammo"])>0. || n(&r["ammo"]) > 18.
         && (r["role"]!="sentry" || n(&r["ammo"])>35. || n(&o["remaining"])<20.)
-        && (r["role"] != "infantry" || n(&r["ammo"]) >= 30. || n(&o["remaining"]) < 30.) {
+        && (r["role"] != "infantry" || n(&r["ammo"]) >= 30. || n(&o["remaining"]) < 30.)) {
         let p = &o["positions"][format!("{other}_outpost")];
-        if (p["controller"] != other || p["control"] != "full") && d(base) <= 9. {
-            target = Some(target_point(r, base, xy(base), false, false));
-        } else {
+        if focus==Some(format!("{other}_base").as_str()) && (p["controller"] != other || p["control"] != "full") && d(base) <= 9. {
+            target = measurement(o,&format!("{other}_base"));
+        }
+        if target.is_none() {
             for side in [other, team] {
                 let e = &o["outposts"][side];
-                if e["owner"] != team && n(&e["hp"]) > 0. && d(e) <= 7. {
-                    target = Some(target_point(r, e, xy(e), false, true));
-                    break;
+                if focus==Some(format!("{side}_outpost").as_str()) && e["owner"] != team && n(&e["hp"]) > 0. && d(e) <= 7. {
+                    target = measurement(o,&format!("{side}_outpost"));
+                    if target.is_some() {break;}
                 }
             }
         }
     }
-    let Some(p) = target else {
+    let Some((lock,p)) = target else {
         let [x, y] = sub(
             if dist(xy(r), goal) > 1. {
                 goal
@@ -241,6 +192,7 @@ pub(super) fn track(
         return false;
     };
     let (aim, pitch, reachable) = solve(r, p, speed);
+    out["plate_lock"]=json!({"id":lock["id"],"face":lock["face"]});
     let progress = n(&r["transform_progress"]);
     let locked = [
         "weak",
@@ -256,18 +208,20 @@ pub(super) fn track(
     let paced = if r["role"] == "infantry" {
         let remaining = n(&o["remaining"]);
         let seats = list(&o["robots"]).iter().filter(|m| m["role"] == "infantry" && !yes(&m["red_card"])).count().max(1);
-        let rounds = n(&r["ammo"]) + (cap - n(&o["teams"][team]["purchased_17"])) / seats as f64;
+        let rounds = n(&r["ammo"]) + reserve as f64 + (cap - n(&o["teams"][team]["purchased_17"])) / seats as f64;
         let interval = if remaining < 30. { 0. } else {
             (remaining / rounds.max(1.)).min(3.) * if structure { 1.25 } else { 0.65 }
         };
-        let interval = if remaining >= 30. && n(&r["ammo"]) <= 15. { interval.max(1.2) } else { interval };
-        n(&o["time"]) - n(&r["last_shot_time"]) >= interval
+        let interval = if remaining >= 30. && n(&r["ammo"]) + reserve as f64 <= 15. { interval.max(1.2) } else { interval };
+        let interval = if structure {interval} else {interval.min(crossfire_interval.unwrap_or(interval))};
+        let priority = on_base || suppress && !structure && focus.is_some() && lock["id"].as_str()==focus;
+        (priority || n(&o["time"]) - n(&r["last_shot_time"]) >= interval)
             && wrap(aim - n(&r["aim"])).abs() < 0.04
             && (pitch - n(&r["pitch"])).abs() < 0.035
     } else { true };
     let fire = paced && !(progress > 0. && progress < 1.)
         && !locked
-        && n(&r["ammo"]) > 0.
+        && (n(&r["ammo"]) > 0. || reserve>0)
         && n(&r["heat"]) + 20. <= n(&r["max_heat"])
         && reachable
         && wrap(aim - n(&r["aim"])).abs() < 0.085
@@ -281,52 +235,26 @@ pub(super) fn track(
     true
 }
 
-pub(super) fn heavy(o: &V, r: &V, speed: f64, other: &str, vulnerable: bool, focus: Option<&str>, out: &mut V) {
+pub(super) fn heavy(o: &V, r: &V, speed: f64, other: &str, vulnerable: bool, focus: Option<&str>, suppress: bool, out: &mut V) {
     let d = |e: &V| dist(xy(r), xy(e));
-    let mut targets: Vec<_> = list(&o["enemies"])
-        .iter()
-        .filter(|e| {
-            yes(&e["alive"]) && yes(&e["targetable"]) && !yes(&e["invulnerable"]) && d(e) <= 12.
-        })
-        .collect();
-    let score=|e:&V| if d(e)>3.2 && focus.is_some() && e["id"].as_str()==focus {
-        (d(e)-3.).max(3.21)
-    } else {d(e)};
-    targets.sort_by(|a, b| {
-        score(a).total_cmp(&score(b))
-            .then(n(&a["hp"]).total_cmp(&n(&b["hp"])))
-    });
-    let mut solution = None;
-    for e in targets {
-        if solve(r, target_point(r, e, xy(e), false, false), speed).2 {
-            solution = Some(solve(
-                r,
-                target_point(r, e, plus(xy(e), d(e) / speed, vel(e)), false, false),
-                speed,
-            ));
-            break;
-        }
+    let targets=list(&o["enemies"]).iter().filter(|e|focus.is_some() && e["id"].as_str()==focus
+        && yes(&e["alive"]) && yes(&e["targetable"]) && !yes(&e["invulnerable"]) && d(e)<=12.);
+    let try_solve=|(lock,point)| {
+        let (aim,pitch,ok)=solve(r,point,speed);
+        ok.then_some((lock,aim,pitch))
+    };
+    let mut solution=targets.into_iter()
+        .filter_map(|e|lead(o,e,d(e)/speed)).find_map(try_solve);
+    if !suppress && solution.is_none() {
+        solution=[other,r["team"].as_str().unwrap()].into_iter()
+            .filter(|side|focus==Some(format!("{side}_outpost").as_str()))
+            .filter_map(|side|measurement(o,&format!("{side}_outpost"))).find_map(try_solve);
     }
-    if solution.is_none() {
-        for side in [other, r["team"].as_str().unwrap()] {
-            let e = &o["outposts"][side];
-            if n(&e["hp"]) > 0. && e["owner"] != r["team"] {
-                let s = solve(r, target_point(r, e, xy(e), false, true), speed);
-                if s.2 {
-                    solution = Some(s);
-                }
-                break;
-            }
-        }
+    if !suppress && solution.is_none() && vulnerable && focus==Some(format!("{other}_base").as_str()) {
+        solution=measurement(o,&format!("{other}_base")).and_then(try_solve);
     }
-    if solution.is_none() && vulnerable {
-        let e = &o["bases"][other];
-        let s = solve(r, target_point(r, e, xy(e), false, false), speed);
-        if s.2 {
-            solution = Some(s);
-        }
-    }
-    if let Some((aim, pitch, _)) = solution {
+    if let Some((lock,aim,pitch)) = solution {
+        out["plate_lock"]=json!({"id":lock["id"],"face":lock["face"]});
         let locked = [
             "weak",
             "overheated",

@@ -310,7 +310,18 @@ async fn relay(mut ws: WebSocket, dest: Arc<Upstream>, path: String) -> ResultNe
     loop {
         tokio::select! {
         msg=ws.recv()=>match msg{Some(Ok(Message::Text(s)))=>other.send(Remote::Text(s.to_string().into())).await?,Some(Ok(Message::Ping(_)|Message::Pong(_)))=>(),_=>break},
-        msg=other.next()=>match msg{Some(Ok(Remote::Text(s)))=>ws.send(Message::Text(s.to_string().into())).await?,Some(Ok(Remote::Binary(data)))=>ws.send(Message::Binary(data)).await?,Some(Ok(Remote::Ping(_)|Remote::Pong(_)))=>(),_=>break}
+        msg=other.next()=>match msg{
+            Some(Ok(Remote::Text(s)))=>ws.send(Message::Text(s.to_string().into())).await?,
+            Some(Ok(Remote::Binary(data)))=>ws.send(Message::Binary(data)).await?,
+            Some(Ok(Remote::Ping(_)|Remote::Pong(_)))=>(),
+            Some(Ok(Remote::Close(Some(frame))))=>{
+                ws.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code:frame.code.into(),reason:frame.reason.to_string().into(),
+                }))).await?;
+                break;
+            }
+            _=>break
+        }
         }
     }
     Ok(())
@@ -438,6 +449,7 @@ async fn forward(
             "lan/join"
                 | "lan/ready"
                 | "lan/armor"
+                | "lan/difficulty"
                 | "lan/leave"
                 | "lan/state"
                 | "lan/start"
@@ -608,7 +620,7 @@ pub fn discover() {
             let std::net::IpAddr::V4(ip) = from.ip() else {
                 continue;
             };
-            if !ip.is_private() || len != n + 13 || &buf[..n] != PROTOCOL.as_bytes() {
+            if !ip.is_private() || !(n + 13..=n + 14).contains(&len) || &buf[..n] != PROTOCOL.as_bytes() {
                 continue;
             }
             let port = u16::from_be_bytes([buf[n], buf[n + 1]]);
@@ -621,16 +633,32 @@ pub fn discover() {
             {
                 continue;
             }
-            let instance = buf[n + 5..len]
+            let instance = buf[n + 5..n + 13]
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
+            let mut row = json!({"instance":instance,"ip":ip,"port":port,"busy":flag&1!=0,"dedicated":flag&2!=0,"used":used,"capacity":capacity});
+            if len == n + 14 {
+                let levels = [AiDifficulty::Group, AiDifficulty::Top16, AiDifficulty::Top8, AiDifficulty::Final, AiDifficulty::Infinity];
+                let Some(level) = levels.get(buf[n + 13] as usize) else { continue };
+                row["ai_difficulty"] = json!(level);
+            }
             let mut list = ROOMS.lock().unwrap();
+            if len == n + 13 {
+                // The legacy datagram from the same host may arrive second.
+                if let Some((_, old)) = list.iter().find(|(_, v)| {
+                    v["instance"] == instance && v["capacity"] == capacity
+                }) {
+                    if let Some(level) = old.get("ai_difficulty") {
+                        row["ai_difficulty"] = level.clone();
+                    }
+                }
+            }
             list.retain(|(_, v)| v["instance"] != instance);
             if list.len() >= 64 {
                 list.remove(0);
             }
-            list.push((Instant::now(),json!({"instance":instance,"ip":ip,"port":port,"busy":flag&1!=0,"dedicated":flag&2!=0,"used":used,"capacity":capacity})));
+            list.push((Instant::now(),row));
         }
     });
 }
@@ -642,26 +670,34 @@ pub fn advertise(app: Shared, host: std::net::Ipv4Addr, port: u16) {
         loop {
             let mut data = PROTOCOL.as_bytes().to_vec();
             data.extend(port.to_be_bytes());
-            {
+            let difficulty = {
                 let r = app.room.lock().unwrap();
                 data.extend([
                     r.players.len() as u8,
                     (SIDES.len() * r.slots().len()) as u8,
                     r.busy as u8 + 2 * r.dedicated as u8,
                 ]);
-            }
+                (!r.league).then_some(r.ai_difficulty)
+            };
             data.extend(app.instance.to_be_bytes());
             let _ = sock.send_to(&data, ("239.255.27.27", 62718));
+            // Keep the original packet for clients checking its exact length.
+            if let Some(level) = difficulty {
+                data.push(level.index() as u8);
+                let _ = sock.send_to(&data, ("239.255.27.27", 62718));
+            }
             std::thread::sleep(Duration::from_secs(1))
         }
     });
 }
 pub fn presence(app: &Shared) -> V {
     let r = app.room.lock().unwrap();
-    json!({"game":PROTOCOL,"instance":format!("{:016x}",app.instance),"used":r.players.len(),"capacity":SIDES.len() * r.slots().len(),"map":r.map(),"busy":r.busy,"dedicated":r.dedicated})
+    let mut result = json!({"game":PROTOCOL,"instance":format!("{:016x}",app.instance),"used":r.players.len(),"capacity":SIDES.len() * r.slots().len(),"map":r.map(),"busy":r.busy,"dedicated":r.dedicated});
+    r.write_lobby_difficulty(&mut result);
+    result
 }
 pub fn client() -> V {
-    let mut h = DATA["health"].clone();
+    let mut h = health();
     h["lan"] = json!(true);
     json!({"build":build().ok(),"health":h,"models":DATA["drive/models"],"local_static":false})
 }

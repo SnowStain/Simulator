@@ -15,6 +15,8 @@ import {RefereeControls,RulingLog} from '../RefereeControls';
 import type {Live} from '../hostTypes';
 import {gimbals,canPilot,leagueCatalog,modelsFor,roleTitle,sides,teamTitle,type Catalog} from './formation';
 import {ArmorPicker} from './ArmorPicker';
+import {DifficultyPicker} from './DifficultyPicker';
+import type {RoomDifficulty} from './aiDifficulty';
 import {CompetitionPicker} from './CompetitionPicker';
 import {CrewPicker} from './CrewPicker';
 import {readCrew,type Crew} from './crew';
@@ -29,14 +31,14 @@ import {RoomLatency,type LinkSample} from './Latency';
 const KEY='court.lan.seat.v1';
 const Watch=lazy(()=>import('../HostWatch'));
 type Member=LanPlayer&{host:boolean;ready:boolean;ping?:LinkSample};
-type Lobby={armor_style?:import('../types').ArmorStyle;rooms?:Channel[];channel?:Channel;rig_downloads?:Record<string,string>;map?:string;busy:boolean;dedicated:boolean;players:Member[];you:LanPlayer|null;player_id?:string;
+type Lobby=RoomDifficulty&{armor_style?:import('../types').ArmorStyle;rooms?:Channel[];channel?:Channel;rig_downloads?:Record<string,string>;map?:string;busy:boolean;dedicated:boolean;players:Member[];you:LanPlayer|null;player_id?:string;
   desk_links?:{name:string;role:'referee'|'observer';host:boolean;ping:LinkSample}[];
   creation?:{relay?:boolean;phone?:boolean;available?:boolean;hosting?:boolean;assigned?:boolean;number:number;free:boolean;position:number;count:number;seconds:number;
     creator:string|null;owner:boolean;role:'referee'|'observer'|null;referee:string|null;referee_open:boolean;
     watching:number;limit:number;live?:Live;grant?:string;sequence?:number};
   watch_match?:string;watch_free?:number;
-  match?:{match_id:string;sequence:number;players:LanPlayer[]}};
-type Props={armorPreference:ReactNode;audio:import('../media').SoulAudio;mainMenu:()=>Promise<void>;lobbyHome:{current:(()=>void)|null};crew:Crew;applyCrew:(next:Crew)=>void;catalog:Catalog;cloud?:'browser'|'client';sound:boolean;onSound:()=>void;settings:ReactNode;onHistory:()=>void;onHome:()=>void;
+  match?:{match_id:string;sequence:number;players:LanPlayer[];ai_difficulty?:RoomDifficulty['ai_difficulty']}};
+type Props={supportsDifficulty:boolean;armorPreference:ReactNode;audio:import('../media').SoulAudio;mainMenu:()=>Promise<void>;lobbyHome:{current:(()=>void)|null};crew:Crew;applyCrew:(next:Crew)=>void;catalog:Catalog;cloud?:'browser'|'client';sound:boolean;onSound:()=>void;settings:ReactNode;onHistory:()=>void;onHome:()=>void;
   play:(session:{config:Formation;connection:DriverConnection})=>void};
 const same=(a:LanPlayer|null,b:LanPlayer)=>a?.team===b.team&&a.slot===b.slot;
 
@@ -56,7 +58,7 @@ function Portrait({url,team,slot,matrix}:{matrix:boolean;url:string;team:TeamId;
   return <span className="lan-unit">{src&&<img src={src} alt=""/>}</span>;
 }
 
-export default function LanLobby({armorPreference,audio,mainMenu,lobbyHome,crew,applyCrew,catalog,cloud,sound,onSound,settings,onHistory,onHome,play}:Props){
+export default function LanLobby({supportsDifficulty,armorPreference,audio,mainMenu,lobbyHome,crew,applyCrew,catalog,cloud,sound,onSound,settings,onHistory,onHome,play}:Props){
   const {location}=playerWindow();
   const [room,setRoom]=useState<Lobby>(),[name,setName]=useState(''),[error,setError]=useState(''),[offline,setOffline]=useState(false);
   const [pending,setPending]=useState(false);
@@ -113,8 +115,11 @@ export default function LanLobby({armorPreference,audio,mainMenu,lobbyHome,crew,
   function desk(role:'observer'|'referee'|'open'|'close'|'start'|'leave'){
     void sync('desk',{role,room_number:creation!.number,create:creation!.free,name:name.trim(),...map});
   }
-  async function sync(action:'armor'|'state'|'join'|'ready'|'leave'|'start'|'desk',body:object={}){
+  async function sync(action:'armor'|'difficulty'|'state'|'join'|'ready'|'leave'|'start'|'desk',body:object={}){
     if(locked.current){if('private_rig' in body)throw Error('正在切换机位');return;}
+    if(!league&&(action==='difficulty'||action==='ready'||action==='start'||(action==='desk'&&'role' in body&&body.role==='start'))){
+      body={...body,difficulty_revision:room?.difficulty_revision,channel_id:room?.channel?.id,room_number:creation?.number};
+    }
     if(creation?.relay&&'create' in body&&body.create){
       if(!available)return;
       if(!await askSoul('创建房间？',creation.phone?'你负责开赛，队友的托管电脑负责仿真和 AI。托管电脑掉线后比赛暂停，30 秒内未重连将结束本局。':
@@ -169,6 +174,7 @@ export default function LanLobby({armorPreference,audio,mainMenu,lobbyHome,crew,
           const lineup={red:{...defaults},blue:{...defaults}};
           for(const p of players)lineup[p.team][p.slot]=p.model;
           const config:Formation={team,slot,armor_style:data.armor_style,season:'2027',players,...(data.map===RMUL_MAP?{map:RMUL_MAP}:{}),lineup:lineup[team],
+            ai_difficulty:data.match.ai_difficulty??data.ai_difficulty,
             opponent_lineup:lineup[team==='red'?'blue':'red'],modes:{red:{},blue:{}},red_skins:{},blue_skins:{}};
           const rigs=new Map<string,Rig>();
           for(const p of players)if(p.rig_id){
@@ -272,7 +278,7 @@ export default function LanLobby({armorPreference,audio,mainMenu,lobbyHome,crew,
     return ()=>window.removeEventListener('keydown',back);
   });
   if(watch)return <><RoomLatency token={token} hidden/><Suspense fallback={<Loading message="正在加载比赛场地"/>}>
-    <Watch key={watch} audio={audio} onHome={goHome} match={watch} onExit={()=>{setRoom(undefined);setWatch('');}}/>
+    <Watch key={watch} audio={audio} onHome={goHome} match={watch} difficulty={room?.ai_difficulty} onExit={()=>{setRoom(undefined);setWatch('');}}/>
   </Suspense></>;
   if(!room)return <Transfer title={offline?'连接中断，正在重连':cloud?'正在进入云房间':'正在进入局域网房间'}
     detail={offline?'请检查网络连接':'正在读取房间信息'}><HomeButton onHome={goHome} busy={pending}/></Transfer>;
@@ -292,13 +298,18 @@ export default function LanLobby({armorPreference,audio,mainMenu,lobbyHome,crew,
         <button data-sound="none" aria-label={sound?'关闭声音':'开启声音'} onClick={onSound}>{sound?<Volume2 size={18}/>:<VolumeX size={18}/>}</button>
       </div>
     </header>
-    {(room?.rooms||room?.channel)&&<Rooms key={room.channel?.id??'list'} rooms={room.rooms} channel={room.channel} pending={pending} error={offline?'连接中断，正在重试':error} send={directory}/>}
+    {(room?.rooms||room?.channel)&&<Rooms supportsDifficulty={supportsDifficulty} key={room.channel?.id??'list'} rooms={room.rooms} channel={room.channel} pending={pending} error={offline?'连接中断，正在重试':error} send={directory}/>}
     {!room?.rooms&&<>
     <div className="lan-title"><div><small>{rules.label}</small><h1>选择机位</h1>
       <CompetitionPicker league={league} disabled={!!room?.channel||!empty||disabled} onChange={setPickLeague}/></div>
+      <section className="lan-match-settings" aria-label="比赛设置">
+      {!league&&<DifficultyPicker room value={room.ai_difficulty}
+        disabled={disabled||room.dedicated||!(creation?.owner??me?.host)||room.difficulty_revision===undefined}
+        onChange={ai_difficulty=>void sync('difficulty',{ai_difficulty})}/>}
       {room?.armor_style&&<ArmorPicker value={room.armor_style}
         disabled={disabled||room.dedicated||!(creation?.owner??me?.host)} room
         onChange={armor_style=>void sync('armor',{armor_style,room_number:creation?.number})}/>}
+      </section>
       {shareable&&<input hidden ref={upload} type="file" accept=".soulrig" onChange={e=>{
         const file=e.target.files?.[0];e.target.value='';
         if(file)void share(file);

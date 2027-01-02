@@ -50,9 +50,10 @@ async function setup({finishAt,errorAt,map=types.SEASON_MAPS['2027']}={}){
     trainingSetup:()=>({init:{op:'init',map},metadata:{}}),
     trainingBot(frame,r,memory){
       assert.equal(r.id,'blue-3');
-      assert.equal(memory.get(r.id)??0,decisions.length);
+      assert.equal(memory.get(r.id)?.decisions??0,decisions.length);
       decisions.push({tick:frame.tick,events:frame.events.map(e=>e.tick)});
-      memory.set(r.id,decisions.length);
+      // The worker also reads navigation state between bot decisions.
+      memory.set(r.id,{decisions:decisions.length,nav:{crossing:null,committed:()=>false}});
       return {aim:frame.tick};
     }
   };

@@ -6,6 +6,7 @@ function load(){
   const context={exports:{},require:name=>{
     if(name==='./terrain')return terrain;
     if(name==='./pilotRune')return runeCtx.exports;
+    if(name==='./hikOptics')return require('../frontend/src/hikOptics.ts');
     throw new Error('unexpected require '+name);
   }};
   const terrainSrc=fs.readFileSync(path.join(__dirname,'../frontend/src/terrain.ts'),'utf8');
@@ -77,6 +78,8 @@ test('a barrier at the vision lens, a shallow ridge or another rig releases a he
   f.court=court();
   vision.blocked=(_,id)=>id===other.id;
   assert.equal(lock(),null);
+  vision.blocked=(_p,_id,_drawn,_center,_face,u,v)=>u===0&&v===0;
+  assert.equal(lock(),null,'a narrow obstruction through the centre cancels a held face');
   vision.blocked=()=>false;
   assert.equal(lock().id,other.id);
 });
@@ -323,4 +326,31 @@ test('raising the reticle to an outpost releases the lower base even if both are
   const pick=(pitch,held)=>aiming.lockTarget(shooter,[],f.court,lensAt(0,pitch),f,held).id;
   assert.equal(pick(0,'blue_outpost'),'blue_base');
   assert.equal(pick(Math.atan2(2-.635,7),'blue_base'),'blue_outpost');
+});
+
+test('leaning 305 and 2771 keep the offline shot centred with transverse velocity',()=>{
+  const {lowArc}=require('../frontend/src/lowArc.ts');
+  const {LocalPlateTrack}=require('../frontend/src/mobile/training.ts');
+  const speed=24.6;
+  for(const model_slot of [305,2771])for(const sign of [-1,1]){
+    const r={...shooter,model_slot,quaternion:[Math.sin(.12),0,0,Math.cos(.12)],vy:sign*2,muzzle_reach_m:.28};
+    const timing={flight:0,reachable:false},p=[7,7.5,.3],{aim,pitch}=lowArc(speed,r,p,timing);
+    const [ox,oy,oz]=aiming.rotateVector(r.quaternion,[0,0,r.muzzle_height_m]);
+    const axis=[Math.cos(aim)*Math.cos(pitch),Math.sin(aim)*Math.cos(pitch),Math.sin(pitch)];
+    const pos=[r.x+ox,r.y+oy,r.z+oz].map((v,i)=>v+axis[i]*r.muzzle_reach_m);
+    const v=axis.map((n,i)=>speed*n+[r.vx,r.vy,r.vz][i]);
+    for(let t=0;t<timing.flight;t+=1/120){
+      const dt=Math.min(1/120,timing.flight-t),drag=-.5*1.225*.47*Math.PI*.0084**2/.0032*Math.hypot(...v);
+      for(let i=0;i<3;i++){
+        const a=drag*v[i]-(i===2?9.81:0);
+        pos[i]+=v[i]*dt+.5*a*dt*dt;v[i]+=a*dt;
+      }
+    }
+    assert.ok(timing.reachable&&Math.hypot(...pos.map((x,i)=>x-p[i]))<.002);
+    const track=new LocalPlateTrack(),target=chassis({x:7,vy:1});
+    const shot=track.sample(frame({robots:[target],time:0,robot_models:{[model_slot]:{muzzle_speed_mps:speed}}}),r,target.id,p);
+    assert.equal(shot.range,5);
+    assert.equal(shot.ready,false);
+    assert.ok(Math.abs(shot.aim-lowArc(speed,r,[7,7.5+timing.flight,.3]).aim)<.001);
+  }
 });

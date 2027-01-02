@@ -15,6 +15,10 @@ export class Patrol {
   private progress=0;
   private best=Infinity;
 
+  preview(){
+    if(this.until&&this.line)return [this.line[0]];
+    return [...this.nav.path.map(p=>p.to),...(this.target?[this.target]:[])];
+  }
   interrupt(){
     if(this.until)this.target=undefined;
     this.nav=new Navigator();

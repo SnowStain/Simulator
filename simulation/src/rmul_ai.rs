@@ -14,25 +14,17 @@ fn wrap(a: f64) -> f64 {
 }
 
 impl Engine {
-    fn league_plate(&self, r: &Robot, i: usize, origin: [f64; 3]) -> Option<(f64, [f64; 3])> {
-        let me = self.source_index[&r.id];
+    fn league_plate(&self, r: &Robot, i: usize, origin: [f64; 3]) -> Option<(f64, [f64; 3], usize)> {
         let a = &self.robots[i];
         let rot = Self::camera_rotation(a);
-        let eye = Self::eye(r);
         (0..4)
             .filter_map(|face| {
                 let (center, normal, _, _) = physics::armor_axes(a, face);
                 let c = rot * center + rapier3d::na::Vector3::new(a.x, a.y, a.z);
                 let view = rapier3d::na::Vector3::from(origin) - c;
                 let incidence = (rot * normal).dot(&view.normalize());
-                let p: [f64; 3] = c.into();
-                (incidence > 0.12
-                    && self.point_in_camera(r, p)
-                    && self
-                        .physics
-                        .as_ref()
-                        .is_none_or(|w| w.visible(me, i, eye, p) && w.visible(me, i, origin, p)))
-                .then_some((incidence, p))
+                if incidence<=0.12 {return None;}
+                Some((incidence,self.assist_plate(&r.id,&a.id,face)?,face))
             })
             .max_by(|u, v| u.0.total_cmp(&v.0))
     }
@@ -206,7 +198,7 @@ impl Engine {
             .enumerate()
             .filter(|(_, a)| a.team != team && active(a) && !a.invulnerable && self.visible(r, a))
             .filter_map(|(i, a)| {
-                let (incidence, p) = self.league_plate(r, i, origin)?;
+                let (incidence, p, face) = self.league_plate(r, i, origin)?;
                 let range = separation(here, local([a.x, a.y]));
                 let threat = if holds(a, &own) {
                     6.
@@ -225,7 +217,7 @@ impl Engine {
                 let score = threat + finish + incidence * 1.5
                     - range * 0.55
                     - wrap((a.y - r.y).atan2(a.x - r.x) - r.aim).abs();
-                Some((score, a, p))
+                Some((score, a, (p,face)))
             })
             .max_by(|u, v| u.0.total_cmp(&v.0));
         // Space the two firing lanes inside the central card. Back off to
@@ -427,7 +419,8 @@ impl Engine {
             }
             action["track_launcher"] = json!(true);
         }
-        if let Some((_, foe, p)) = shot {
+        if let Some((_, foe, (p,face))) = shot {
+            action["plate_lock"]=json!({"id":foe.id,"face":face});
             let dist_to = |p: &[f64; 3]| dist(origin[0], origin[1], p[0], p[1]);
             let speed = self.robot_models[&r.design_slot().to_string()]["muzzle_speed_mps"]
                 .as_f64()

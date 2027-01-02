@@ -17,6 +17,7 @@ import {trainingAim,LocalPlateTrack} from './mobile/training';
 import {RespawnPanel} from './RespawnPanel';
 import {FPV_EYE_LIFT,liveAlpha} from './world';
 import {logisticsOf} from './logistics';
+import {dartHitTitle} from './matchNotices';
 import {ammoLimit,ammoPrices,assemblyExitLeft,disengageWait,impactSector,inSupply,respawnClock,supplyHint,pilotMask,postureWindow,remoteHealCostFor,reviveCostFor,reviveWait,type AmmoEconomy} from './pilotHud';
 import {visionSight,groundSight,lobScope,pilotAim,tdtSight} from './scope';
 import {robotBuffs,type BuffChip} from './buffs';
@@ -101,7 +102,7 @@ const CHASSIS_KEYS=['KeyW','KeyA','KeyS','KeyD','KeyC','ShiftLeft','ShiftRight']
 const assemblyDriveKey=(code:string)=>code==='KeyQ'||CHASSIS_KEYS.includes(code)||code==='ArrowLeft'||code==='ArrowRight';
 const HELD_KEYS=['Space','KeyF','KeyI','KeyJ','KeyX',...CHASSIS_KEYS,'ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
 
-export type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;track_launcher?:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;heavy_follow?:true;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;remove_launcher?:boolean;pick_unit?:boolean;return_unit?:number;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;assist_face?:number;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
+export type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;track_launcher?:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;heavy_follow?:true;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;remove_launcher?:boolean;pick_unit?:boolean;return_unit?:number;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;assist_face?:number;assist_range?:number;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
 const wrap=(a:number)=>((a%(Math.PI*2))+Math.PI*2)%(Math.PI*2);
 const pct=(value:number,max:number)=>`${Math.max(0,Math.min(1,max>0?value/max:0))*100}%`;
 
@@ -329,8 +330,9 @@ export function VideoInterruption({title,seconds,dart=false}:{title:string;secon
 // A dart interrupts only the ground camera. Keep HUD and controls live.
 function DartInterruption({frame,robot}:{frame:Frame;robot:Robot}){
   if(robot.role==='aerial')return null;
-  const left=(frame.darts?.[robot.team]?.blind_until??0)-frame.time;
-  return left>0?<VideoInterruption dart title="飞镖命中 · 图传中断" seconds={left}/>:null;
+  const state=frame.darts?.[robot.team],left=(state?.blind_until??0)-frame.time;
+  const title=state?.blind_target?dartHitTitle(robot.team==='red'?'blue':'red',state.blind_target):'飞镖命中';
+  return left>0?<VideoInterruption dart title={title+' · 图传中断'} seconds={left}/>:null;
 }
 
 function AimModeIcon({rune,tracking}:{rune:boolean;tracking:string}){
@@ -1359,8 +1361,10 @@ function DriveSession({localPhysics=offline,motions,nativeAim,frame,feed,active,
       if(keepRaised)action.track_launcher=true;
       if(localPhysics){
         if(assisted?.plate&&!action.aim_point){
-          const shot=(localTrack.current??=new LocalPlateTrack()).sample(live,robot,assisted.id,assisted.plate.point,visionSight.muzzle);
+          const shot=(localTrack.current??=new LocalPlateTrack()).sample(live,robot,assisted.id,assisted.plate.point,visionSight.muzzle,assisted.plate.face);
           action.aim=shot.aim;action.pitch=shot.pitch;
+          Object.assign(action,{plate_lock:{id:assisted.id,face:assisted.plate.face}});
+          if(shot.range!==undefined)action.assist_range=shot.range;
           if(!shot.ready)action.fire=false;
         }else{
           localTrack.current?.reset();

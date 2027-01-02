@@ -16,6 +16,7 @@ function load(file,globals={}){
 imports['./leagueStep.json']={default:require('../frontend/src/leagueStep.json')};
 imports['./player/options']=load('player/options.ts');
 imports['./types']=load('types.ts');
+imports['./matchNotices']=load('matchNotices.ts');
 imports['./assemblyNotes']=load('assemblyNotes.ts');
 imports['./logistics']=load('logistics.ts');
 imports['./RespawnPanel']=load('RespawnPanel.tsx');
@@ -104,7 +105,28 @@ imports['./fortressAlert']=load('fortressAlert.ts');
 imports['./radarIntel']=load('radarIntel.ts');
 imports['./leagueStep.json']={default:require('../frontend/src/leagueStep.json')};
 imports['./leagueField']=load('leagueField.ts');
+imports['./TacticalRoutes']=load('TacticalRoutes.tsx');
 imports['./MiniMap']=load('MiniMap.tsx');
+test('spectators see one route per active ground bot and pilots see none',()=>{
+  const robots=['red','blue'].flatMap(team=>[1,3,4,6,7].map(slot=>({
+    team,slot,id:team+'-'+slot,role:slot===6?'aerial':'infantry',alive:true,x:team==='red'?4:24,y:slot+3
+  })));
+  const frame={robots,season:'2027',court:{name:'rmuc2027',width:28,height:15,terrain:[],obstacles:[]},
+    bases:{red:{x:3,y:7},blue:{x:25,y:7}},
+    ai_routes:Object.fromEntries(robots.map(r=>[r.id,{job:r.slot===1?'rally':r.slot===7?'patrol':r.slot===4?'fortress':'push',
+      points:[[10,5],[13,5],[17,7]]}]))};
+  const show=team=>renderToStaticMarkup(React.createElement(imports['./MiniMap'].MiniMap,{frame,team,selected:''}));
+  const map=show();
+  assert.equal(map.match(/data-route=/g).length,8);
+  assert.equal(map.match(/data-goal=/g).length,8);
+  for(const icon of ['进攻','防守','巡逻','等待'])assert.ok(map.includes('data-goal="'+icon+'"'));
+  assert.match(map,/data-route="red-3" d="M[^"]*Q/);
+  assert.doesNotMatch(map,/data-route="blue-6"/);
+  assert.doesNotMatch(show('red'),/data-route/);
+  delete frame.ai_routes['red-4'];
+  robots.find(r=>r.id==='blue-3').alive=false;
+  assert.equal(show().match(/data-route=/g).length,6);
+});
 imports['./pilotRune']=load('pilotRune.ts');
 test('only detected hits report, and small lamps carry no ring credit',()=>{
   const {runeHitReport}=imports['./pilotRune'];
@@ -246,17 +268,40 @@ test('the journal filters purchases, merges damage bursts and preserves interven
   assert.equal(journal.unit[0].text,'满血复活');
 });
 
-test('the operator log leaves team announcements and unrelated combat to the broadcast',()=>{
+test('every team referee receipt reaches an ally and stays out of the enemy log',()=>{
+ const rust=fs.readFileSync('simulation/src/lib.rs','utf8').split('const TEAM_EVENTS:')[1].split('];')[0];
+ const types=Array.from(rust.matchAll(/"([a-z_]+)"/g),m=>m[1]);
+ assert.ok(types.includes('commander_applied')&&types.includes('ammo_purchase'));
+ const ally={...player,id:'red-4',slot:4},enemy={...player,id:'blue-3',team:'blue'};
+ const frame={robots:[player,ally,enemy],time:10,duration:420};
+ for(const type of types){
+  const journal=new imports['./OperatorHud'].OperatorJournal('red',3);
+  const receipt={type,robot:ally.id,team:'red',coins:50,cost:10,amount:10};
+  journal.receive([{...receipt,robot:enemy.id,team:'blue'}],frame);
+  assert.equal(journal.recent.length,0,type);
+  journal.receive([receipt],frame);
+  assert.equal(journal.recent.length,1,type);
+ }
+});
+test('the operator log includes team orders, purchases and the whole field kill feed',()=>{
   const journal=new imports['./OperatorHud'].OperatorJournal('red',3);
   const ally={...player,id:'red-4',slot:4},enemy={...player,id:'blue-3',team:'blue'};
   const frame={robots:[player,ally,enemy],time:10,duration:420};
   journal.receive([{type:'income',team:'red',coins:50},{type:'radar_double',team:'red'},{type:'radar_wave',team:'red'},
     {type:'ammo_purchase',robot:ally.id,amount:50,cost:50},{type:'destroy',robot:enemy.id,killer:ally.id}],frame);
-  assert.equal(journal.system.length+journal.unit.length,0);
+  assert.equal(journal.system.length,4);
+  assert.match(journal.system.map(x=>x.text).join(' '),/经济到账.*双倍易伤.*雷达波形.*4 号兑换/);
+  assert.match(journal.unit[0].text,/红4 号 击毁 蓝3 号/);
   journal.receive([{type:'destroy',robot:enemy.id,killer:player.id},{type:'destroy',robot:player.id,killer:enemy.id}],frame);
-  assert.equal(journal.unit.length,2);
-  assert.match(journal.unit[0].text,/红3 号 击毁 蓝3 号/);
-  assert.match(journal.unit[1].text,/蓝3 号 击毁 红3 号/);
+  assert.equal(journal.unit.length,3);
+  assert.equal(journal.recent.length,6);
+  assert.equal(journal.history.length,7);
+  assert.match(journal.history[0].text,/经济到账/);
+  assert.match(journal.unit[1].text,/红3 号 击毁 蓝3 号/);
+  assert.match(journal.unit[2].text,/蓝3 号 击毁 红3 号/);
+  journal.receive([{type:'dart_open',team:'blue'},{type:'dart_launch',team:'blue'},
+    {type:'dart_hit',team:'blue',target:'random_moving'},{type:'assembly_success',team:'red',difficulty:2}],frame);
+  assert.match(journal.system.map(x=>x.text).join(' '),/蓝方飞镖闸门.*已发射.*蓝方飞镖命中基地随机移动目标.*红方2 级装配成功/);
 });
 
 test('the sight shows reserve shots separately and never credits another holder',()=>{
@@ -442,6 +487,7 @@ test('dart hits mask only the struck ground team until the accumulated referee d
     assert.match(html,/pilot-vitals/);
     assert.match(html,/pilot-drive/);
   }
+  assert.match(render({},false,{},{darts:{red:{blind_target:'random_moving',blind_until:20}}}),/蓝方飞镖命中基地随机移动目标.*10[.]0 s/);
   assert.doesNotMatch(render({},false,{},hit(10,20)),/pilot-video-veil/);
   assert.match(render({team:'blue',id:'blue-3'},false,{},hit(0,25)),/飞镖命中.*15[.]0 s/);
   const card=render({fpv_blocked_until:12,overheated:true},false,{},hit(14));
@@ -787,11 +833,12 @@ test('both report perspectives read opponents only through the side relay for al
       tick:8,robots:{[id]:{hp:123,ammo:246,point:[8.1,5.3],defense:.3}},total:504,coins:403,zones:[],control:{}}};
     const enemy={team:other,role:'infantry',slot:3,id,hp:9217,ammo:6431,level:9837};
     for(const [role,slot] of [['heavy',1],['infantry',3],['infantry',4],['sentry',7],['aerial',6]]){
-      const me={...player,team,role,slot,id:team+'-'+slot};
+      const me={...player,team,role,slot,id:team+'-'+slot,level:7};
       const frame={season:'2027',robots:[me,enemy],remaining:343,status:'running',time:3,tick:8,
         radar:{[team]:station},teams:{[team]:{resources:112,control:23.0499999999},[other]:{resources:7234,control:24.1}},bases:structures,outposts:structures};
       const render=()=>renderToStaticMarkup(React.createElement(ReportView,{frame,robot:me,images:{},pin:id}));
       const text=render();
+      if(role==='heavy')assert.match(text,/当前机位 · Lv. 7/);
       assert.equal(text.match(/控制度/g).length,2);
       assert.ok(text.includes('>23</b>')&&text.includes('>24</b>'));
       for(const value of ['ARTINX','BRTINX','123','246','403','504','已关注','防御+30%'])assert.ok(text.includes(value),value);

@@ -1,7 +1,7 @@
 //! A socket's baseline is the previous *sent* projection, never the last
 //! simulation tick. The watch channel can skip ticks while waiting for ACKs.
 use super::{json, Arc, V};
-use std::{collections::VecDeque, sync::OnceLock};
+use std::{collections::VecDeque, sync::{OnceLock, Weak}};
 
 type Events = VecDeque<(u64, Arc<V>)>;
 
@@ -10,9 +10,17 @@ pub struct Recent(Events);
 
 pub struct View {
     revision: u64,
-    state: V,
+    pub(super) state: V,
     recent: Events,
     full: OnceLock<String>,
+    adjacent: [OnceLock<BinaryDelta>; 2],
+}
+
+struct BinaryDelta {
+    base: Weak<View>,
+    header: String,
+    pose: Vec<u8>,
+    watch: OnceLock<axum::extract::ws::Message>,
 }
 
 impl Recent {
@@ -38,11 +46,12 @@ impl Recent {
             state,
             recent,
             full: OnceLock::new(),
+            adjacent: Default::default(),
         })
     }
 }
 
-fn message(state: &V) -> String {
+pub(super) fn message(state: &V) -> String {
     #[derive(serde::Serialize)]
     struct Snapshot<'a> {
         r#type: &'static str,
@@ -59,18 +68,33 @@ impl View {
     pub fn full(&self) -> String {
         self.full.get_or_init(|| message(&self.state)).clone()
     }
+
+    // Each projected state belongs to exactly one side or to spectators.
+    // A weak base avoids retaining a chain of views for an entire round.
+    fn adjacent_from(&self, before: &Arc<View>, compact: bool) -> Option<&BinaryDelta> {
+        if before.revision.checked_add(1) != Some(self.revision) {
+            return None;
+        }
+        let shared = self.adjacent[usize::from(compact)].get_or_init(|| {
+            let mut pose = Vec::new();
+            let header = delta(before, self, Some(&mut pose), compact)
+                .as_ref().map_or_else(|| self.full(), message);
+            BinaryDelta { base: Arc::downgrade(before), header, pose, watch: OnceLock::new() }
+        });
+        (shared.base.as_ptr() == Arc::as_ptr(before)).then_some(shared)
+    }
 }
 
 // Keep numbers, nested objects and arrays exact. A disappearing key cannot
 // be expressed by an object spread, so use a replacement in that case.
-fn changes(old: &V, new: &V, skip: &str) -> Option<V> {
+fn changes(old: &V, new: &V, skip: &[&str]) -> Option<V> {
     let (old, new) = (old.as_object()?, new.as_object()?);
     let mut retained = 0;
     let mut diff = serde_json::Map::new();
     for (key, value) in new {
         let before = old.get(key);
         retained += usize::from(before.is_some());
-        if key != skip && before != Some(value) {
+        if !skip.contains(&key.as_str()) && before != Some(value) {
             diff.insert(key.clone(), value.clone());
         }
     }
@@ -90,9 +114,22 @@ fn uint(mut n: usize, out: &mut Vec<u8>) {
     out.push(n as u8);
 }
 
-fn patch_value(old: &V, new: &V, skip: usize, out: &mut Vec<u8>) {
+// Version 2 tags 5..7 replace that many low bytes of the previous f64.
+// Keep all bits, including the sign of zero. A new value still uses tag 3.
+fn patch_value(old: &V, new: &V, skip: usize, out: &mut Vec<u8>, compact: bool) {
     let tag = skip * 8;
     if let Some(number) = new.as_f64() {
+        if compact {
+            if let Some(prior) = old.as_f64() {
+                let changed = prior.to_bits() ^ number.to_bits();
+                let width = 8 - (changed.leading_zeros() as usize / 8).min(3);
+                if width < 8 {
+                    uint(tag + width, out);
+                    out.extend_from_slice(&number.to_le_bytes()[..width]);
+                    return;
+                }
+            }
+        }
         uint(tag + 3, out);
         out.extend(number.to_le_bytes());
         return;
@@ -108,7 +145,7 @@ fn patch_value(old: &V, new: &V, skip: usize, out: &mut Vec<u8>) {
             uint(tag + 2, out);
             for (i, (x, y)) in a.iter().zip(b).enumerate() {
                 if x != y {
-                    patch_value(x, y, i - pos, out);
+                    patch_value(x, y, i - pos, out, compact);
                     pos = i + 1;
                 }
             }
@@ -118,7 +155,7 @@ fn patch_value(old: &V, new: &V, skip: usize, out: &mut Vec<u8>) {
             uint(tag + 2, out);
             for (i, (x, y)) in a.values().zip(b.values()).enumerate() {
                 if x != y {
-                    patch_value(x, y, i - pos, out);
+                    patch_value(x, y, i - pos, out, compact);
                     pos = i + 1;
                 }
             }
@@ -148,7 +185,7 @@ pub fn packet(text: String, patch: Vec<u8>) -> axum::extract::ws::Message {
     Message::Binary(bytes.into())
 }
 
-fn delta(before: &View, next: &View, patch: Option<&mut Vec<u8>>) -> Option<V> {
+fn delta(before: &View, next: &View, patch: Option<&mut Vec<u8>>, compact: bool) -> Option<V> {
     let (old, new) = (&before.state, &next.state);
     if before.revision >= next.revision
         || old["match_id"] != new["match_id"]
@@ -163,15 +200,14 @@ fn delta(before: &View, next: &View, patch: Option<&mut Vec<u8>>) -> Option<V> {
     if prev.len() != bots.len() {
         return None;
     }
-    let mut frame = changes(a, b, "robots")?;
+    let mut frame = changes(a, b, if patch.is_some() { &POSE } else { &["robots"] })?;
     if let Some(out) = patch {
         let mut pos = 0;
         for (i, key) in POSE.iter().enumerate() {
             if a.get(*key) != b.get(*key) {
-                patch_value(&a[*key], &b[*key], i - pos, out);
+                patch_value(&a[*key], &b[*key], i - pos, out, compact);
                 pos = i + 1;
             }
-            frame.as_object_mut()?.remove(*key);
         }
         out.push(0);
     } else {
@@ -180,7 +216,7 @@ fn delta(before: &View, next: &View, patch: Option<&mut Vec<u8>>) -> Option<V> {
             .zip(bots)
             .map(|(left, right)| {
                 if left["id"] == right["id"] {
-                    if let Some(patch) = changes(left, right, "") {
+                    if let Some(patch) = changes(left, right, &[]) {
                         let mut entry = V::Object(Default::default());
                         entry["patch"] = patch;
                         return entry;
@@ -205,11 +241,29 @@ fn delta(before: &View, next: &View, patch: Option<&mut Vec<u8>>) -> Option<V> {
 
 #[cfg(test)]
 fn encode(next: &Arc<View>, previous: &mut Option<Arc<View>>) -> String {
-    encode_wire(next, previous, None)
+    encode_wire(next, previous, None, false)
 }
 
-pub fn encode_wire(next: &Arc<View>, previous: &mut Option<Arc<View>>, patch: Option<&mut Vec<u8>>) -> String {
-    encode_view(next, previous, true, patch)
+pub fn encode_wire(next: &Arc<View>, previous: &mut Option<Arc<View>>, patch: Option<&mut Vec<u8>>, compact: bool) -> String {
+    if let (Some(before), Some(out)) = (previous.as_ref(), patch) {
+        if let Some(shared) = next.adjacent_from(before, compact) {
+            out.extend_from_slice(&shared.pose);
+            *previous = Some(next.clone());
+            return shared.header.clone();
+        }
+        return encode_view(next, previous, true, Some(out));
+    }
+    encode_view(next, previous, true, None)
+}
+
+// Spectators have no private acknowledgements. Compress the common frame once.
+pub fn spectator(next: &Arc<View>, previous: &mut Option<Arc<View>>, compact: bool) -> axum::extract::ws::Message {
+    if let Some(shared) = previous.as_ref().and_then(|before| next.adjacent_from(before, compact)) {
+        *previous = Some(next.clone());
+        return shared.watch.get_or_init(|| packet(shared.header.clone(), shared.pose.clone())).clone();
+    }
+    let mut pose = Vec::new();
+    packet(encode_view(next, previous, true, Some(&mut pose)), pose)
 }
 
 pub fn encode_full(next: &Arc<View>, previous: &mut Option<Arc<View>>) -> String {
@@ -220,7 +274,7 @@ fn encode_view(next: &Arc<View>, previous: &mut Option<Arc<View>>, use_delta: bo
     let Some(before) = previous.replace(next.clone()) else {
         return next.full();
     };
-    let mut state = if use_delta { delta(&before, next, patch) } else { None };
+    let mut state = if use_delta { delta(&before, next, patch, false) } else { None };
     // Keep recent combat events across backpressure, even if the frame itself
     // needs a full reset. Leave frame.events scoped to the current tick.
     if next.revision > before.revision.saturating_add(1)
@@ -247,6 +301,31 @@ fn encode_view(next: &Arc<View>, previous: &mut Option<Arc<View>>, use_delta: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_cache_requires_the_same_baseline_and_keeps_late_events() {
+        let mut history = Recent::default();
+        let sample = |revision, hp, side| json!({"revision":revision,"match_id":"game",
+            "busy":true,"radar_side":side,"events":[{"tick":revision}],
+            "frame":{"robots":[{"id":"red-3","hp":hp}]}});
+        let first = history.publish(sample(1,300,"watch"),1);
+        let second = history.publish(sample(2,250,"watch"),2);
+        let third = history.publish(sample(3,240,"watch"),3);
+        let a = spectator(&third, &mut Some(second.clone()), true);
+        let b = spectator(&third, &mut Some(second.clone()), true);
+        assert_eq!(a,b);
+        assert!(matches!(a, axum::extract::ws::Message::Binary(_)));
+        let other = Recent::default().publish(sample(2,310,"red"),2);
+        assert!(matches!(spectator(&third,&mut Some(other), true), axum::extract::ws::Message::Text(_)));
+        let mut pose = Vec::new();
+        let header = encode_wire(&third, &mut Some(first), Some(&mut pose), true);
+        let raw: V = serde_json::from_str(&header).unwrap();
+        assert_eq!(raw["state"]["base_revision"],1);
+        assert_eq!(raw["state"]["events"],json!([{"tick":2},{"tick":3}]));
+        assert_eq!(encode_full(&third,&mut None),third.full());
+        drop(second);
+        assert!(third.adjacent[1].get().unwrap().base.upgrade().is_none());
+    }
 
     fn receive(wire: &str, previous: &V) -> V {
         let mut raw: V = serde_json::from_str(wire).unwrap();

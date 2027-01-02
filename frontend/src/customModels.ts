@@ -18,6 +18,7 @@ import {robotFinishes} from './teamMaterials';
 import {attachRobotOcclusion,preloadRobotOcclusion} from './robotOcclusion';
 import {stockTool} from './stockGripper';
 import {heavySpeedModule} from './heavySpeedModule';
+import {installHik} from './hikCamera';
 
 // Uploaded robot appearances. The asset URL carries the base model's stowed
 // envelope and the mesh's forward axis, so any user GLB is turned to face +X, scaled into that envelope and
@@ -55,7 +56,7 @@ export function prepareRobotScene(scene:THREE.Object3D,url:string,animated:boole
   if(url==='/assets/rm27/robot-2771-three.glb')url='/assets/rm27/robot-2771-spec2027.glb';
   if(!isCustomAsset(url)&&(url.startsWith('/assets/robot-')||url===BALANCE_CAD||url==='/assets/rm27/robot-2771-spec2027.glb'||url==='/assets/base-ch4.glb'||url==='/assets/outpost-ch4.glb'))scene=withSidePlates(scene);
   const robot=prepareLightBar(scene,url,rig=>finishScene(rig,url,animated));
-  return wireUW01(installUW01(robot,url),url);
+  return installHik(wireUW01(installUW01(robot,url),url),url);
 }
 function finishScene(scene:THREE.Object3D,url:string,animated:boolean){
   if(url==='/assets/rm27/Taurus3National.glb'||scene.getObjectByName('Chassis')?.userData.rm27==='NJUST'||url==='/assets/rm27/ORIGIN.glb'||Object.prototype.hasOwnProperty.call(rm26Assets,url)){

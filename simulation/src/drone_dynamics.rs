@@ -73,6 +73,102 @@ fn seek(delta: Vector<f64>, speed: f64, climb: f64) -> Vector<f64> {
     ]
 }
 
+fn air_rule(zone: &Value, team: &str) -> Option<&'static str> {
+    match zone["kind"].as_str() {
+        Some("supply") if forbidden_for(zone, team, 0) => Some("R61"),
+        Some("dart_station") => Some("R67"),
+        _ => None,
+    }
+}
+
+// Limit only the inward component. Leave the other axis free to round
+// the corner. Use the same stopping curve as seek, with room for banking.
+fn protect_airspace(court: &Court, team: &str, p: Vector<f64>, wanted: &mut Vector<f64>, radius: f64) {
+    let margin = radius + 0.18;
+    let limit = |gap: f64| {
+        let d = gap - margin;
+        (2.6 * d).clamp(-1.0, (6.4 * d.max(0.)).sqrt())
+    };
+    wanted.x = wanted.x.max(-limit(p.x)).min(limit(court.width - p.x));
+    wanted.y = wanted.y.max(-limit(p.y)).min(limit(court.height - p.y));
+    for zone in &court.forbidden {
+        if air_rule(zone, team).is_none() { continue; }
+        let (x,y) = (n(zone,"x"), n(zone,"y"));
+        let (w,h) = (n(zone,"w"), n(zone,"h"));
+        let sx = (p.x - x - w*0.5).signum();
+        let sy = (p.y - y - h*0.5).signum();
+        let dx = (p.x - x - w*0.5).abs() - w*0.5;
+        let dy = (p.y - y - h*0.5).abs() - h*0.5;
+        // Already able to stop short on either axis, including a pass
+        // parallel to the station or a dive towards a base receiver.
+        if (dx >= margin && -sx*wanted.x <= limit(dx))
+            || (dy >= margin && -sy*wanted.y <= limit(dy)) { continue; }
+        if dx >= dy {
+            wanted.x = sx * (sx*wanted.x).max(-limit(dx));
+        } else {
+            wanted.y = sy * (sy*wanted.y).max(-limit(dy));
+        }
+    }
+}
+
+// Work in shaft coordinates. Route around the swept volume of BOTH disks
+// including their gap. A flight below the swept tips needs no diversion.
+fn around_rune(court: &Court, p: Vector<f64>, goal: Vector<f64>, radius: f64) -> Vector<f64> {
+    let rune = &court.rune;
+    let arm = n(rune,"arm_radius_m");
+    let face = n(rune,"face_offset_m");
+    if arm <= 0. || face <= 0. { return goal; }
+    let hub = vector![n(rune,"x"), n(rune,"y"), n(rune,"z")];
+    let reach = arm + 0.207 + radius + 0.08;
+    if p.z.max(goal.z) < hub.z - reach || p.z.min(goal.z) > hub.z + reach { return goal; }
+    let (s,c) = n(rune,"axis_yaw").sin_cos();
+    let axes = [vector![c,s,0.], vector![-s,c,0.]];
+    let dz = (hub.z-p.z.max(goal.z)).max(p.z.min(goal.z)-hub.z).max(0.);
+    let span = (reach*reach-dz*dz).max(0.).sqrt();
+    // The motor extends past the arms only at the hub.
+    let depth = if dz < 0.31 + radius + 0.08 { 0.1765 } else { 0.0115 };
+    let mut half = [face + depth + radius + 0.08, span];
+    let from = axes.map(|a| a.dot(&(p-hub)));
+    let to = axes.map(|a| a.dot(&(goal-hub)));
+    // The decks flank the rotor tips. A through flight must take the
+    // outside lane, while approaches to a cradle still use the inner lane.
+    if to[0].abs()>half[0] && from[0]*to[0]<=0. {
+        for h in court.hangars.as_object().unwrap().values() {
+            let deck = vector![n(h,"x"),n(h,"y"),hub.z];
+            if (p-deck).xy().norm()<0.78 { continue; }
+            if axes[1].dot(&(deck-hub))*from[1]<0. { continue; }
+            half[1] = half[1].max(axes[1].dot(&(deck-hub)).abs()+0.72);
+        }
+    }
+    let mut enter = 0.0_f64;
+    let mut exit = 1.0_f64;
+    let mut side = usize::from(from[1].abs()-half[1] > from[0].abs()-half[0]);
+    for j in 0..2 {
+        let delta = to[j]-from[j];
+        if delta.abs()<1e-8 {
+            if from[j].abs()>=half[j] { return goal; }
+            continue;
+        }
+        let a = (-half[j]-from[j])/delta;
+        let b = (half[j]-from[j])/delta;
+        if a.min(b)>enter { enter=a.min(b); side=j; }
+        exit=exit.min(a.max(b));
+    }
+    if enter>=exit { return goal; }
+    let tangent = 1-side;
+    let mut next = from;
+    next[side] = from[side].signum()*(half[side]+0.18);
+    // If the requested point lies inside, hold on the near side.
+    next[tangent] = if exit>=1. { to[tangent] } else if to[tangent].abs()>half[tangent] {
+        to[tangent].signum()*(half[tangent]+0.24)
+    } else {
+        (from[tangent]+enter*(to[tangent]-from[tangent])).signum()*(half[tangent]+0.24)
+    };
+    let mut via = hub + axes[0]*next[0] + axes[1]*next[1];
+    via.z = goal.z;
+    via
+}
+
 // Bound the change in commanded acceleration, not the acceleration generated
 // by contacts. The attitude and motor loops still determine the actual thrust.
 fn slew_accel(prev: [f64; 3], error: Vector<f64>, tilt: f64) -> Vector<f64> {
@@ -240,6 +336,23 @@ impl PhysicsWorld {
         self.colliders[guard].compute_aabb().half_extents().into()
     }
 
+    // At the exposed edge the impact normal is set by the banked guard.
+    // Use the finite face itself, with no added thickness or hit margin.
+    pub(crate) fn drone_plate_contact(
+        &self, i: usize, k: usize, p: [f64; 3], plate: &structures::Plate,
+    ) -> Option<rapier3d::parry::query::Contact> {
+        let guard = &self.colliders[self.bodies[self.drone_bodies[i][k]].colliders()[0]];
+        let mut guard_pose = *guard.position();
+        guard_pose.translation.vector = Vector::from(p);
+        let n = Vector::from(plate.normal);
+        let u = vector![-n.y, n.x, 0.].normalize();
+        let rotation = UnitQuaternion::from_matrix(&nalgebra::Matrix3::from_columns(&[u, n.cross(&u), n]));
+        let pose = Isometry::from_parts(Vector::from(plate.center).into(), rotation);
+        let face = Cuboid::new(vector![plate.width / 2., plate.height / 2., 0.]);
+        rapier3d::parry::query::contact(&pose, &face, &guard_pose, guard.shape(), 0.)
+            .expect("cuboid and rounded guard contact")
+    }
+
     pub(super) fn add_drone(&mut self, dr: &Drone, design: &Value) -> RigidBodyHandle {
         let mass = n(design, "mass_kg");
         let radius = n(design, "radius_m");
@@ -396,13 +509,21 @@ impl PhysicsWorld {
             // the full receiver before descending. This is a velocity command
             // through the attitude controller, not a position correction.
             let navigate = |mut target: Vector<f64>| {
+                // The final cradle approach already has reserved lanes and
+                // deadlines. Do not divert it around its own platform.
+                if dr.approach.is_none() || (target-dock).xy().norm()>1.0 {
+                    target = around_rune(court, p, target, radius);
+                }
                 if dr.approach.is_none() && dr.assignment.as_deref()!=Some("attack") {
                     return seek(target-p,speed,climb);
                 }
-                for base in court.bases.values() {
+                for (side,base) in &court.bases {
                     let dx = p.x-base[0];
-                    if dx.abs()>2. || (p.y-base[1]).abs()>1.2 { continue; }
                     let tx = target.x-base[0];
+                    // Keep transit altitude until across, even when the final
+                    // waypoint is below the receiver and still far away.
+                    let crossing = dr.rear_base == Some(side.as_str()) && dx*tx<0.;
+                    if !crossing && (dx.abs()>2. || (p.y-base[1]).abs()>1.2) { continue; }
                     if dx*tx>0. && dx.abs()>0.21 { continue; }
                     let clearance = height_at(court,base[0],base[1])+1.45;
                     target.z = target.z.max(clearance);
@@ -474,13 +595,18 @@ impl PhysicsWorld {
                 navigate(target)
             } else if let Some(input) = stick {
                 let scale = speed / input.x.hypot(input.y).max(1.);
-                vector![input.x * scale, input.y * scale, input.z.clamp(-1., 1.) * climb]
+                let velocity = vector![input.x * scale, input.y * scale, input.z.clamp(-1., 1.) * climb];
+                let via = around_rune(court, p, p+velocity, radius);
+                if via == p+velocity { velocity } else { seek(via-p,velocity.xy().norm(),climb) }
             } else {
                 Vector::zeros()
             };
             // Low-frequency station-keeping corrections. Use simulation time
             // and different phases for each craft, without sampling match RNG.
-            if !landing && !recovering && dr.approach.is_none() && now >= dr.launch_until {
+            // Finish yaw alignment while recognizing the plate. Hold the
+            // attack line without adding the idle hover oscillation.
+            let attack_heading = dr.rear_attack_heading().filter(|_| !recovering);
+            if !landing && !recovering && dr.approach.is_none() && now >= dr.launch_until && attack_heading.is_none() {
                 let hold = (1. - wanted.norm().max(v.norm()) / 0.55).clamp(0., 1.);
                 if hold > 0. {
                     let phase = dr.index as f64 * 2.4 + if r.team == "red" { 0. } else { 1.37 };
@@ -499,6 +625,7 @@ impl PhysicsWorld {
                     .min(3. * (ceiling - p.z))
                     .clamp(-climb, climb);
             }
+            protect_airspace(court, &r.team, p, &mut wanted, radius);
             let accel = slew_accel(dr.commanded_accel, wanted - v, tilt);
             dr.commanded_accel = accel.into();
             let mut force = (accel + Vector::z() * G) * mass - drag;
@@ -526,6 +653,12 @@ impl PhysicsWorld {
                 along.y.atan2(along.x)
             } else if dr.approach.is_some() && (p-dock).norm()<1. {
                 r.heading
+            } else if let Some(heading) = attack_heading {
+                heading
+            } else if let Some(guard) = dr.guard.as_ref().filter(|_| goal.is_some() && dr.approach.is_none()
+                && !recovering && now >= dr.launch_until) {
+                // Turn through the same yaw-rate controller as a normal approach.
+                guard.look
             } else if v.x.hypot(v.y) > 0.6 && !recovering {
                 v.y.atan2(v.x)
             } else {
@@ -572,12 +705,12 @@ impl PhysicsWorld {
             let body = &self.bodies[self.drone_bodies[i][k]];
             let guard = &self.colliders[body.colliders()[0]];
             let bounds = guard.compute_aabb();
+            if bounds.mins.x < 0. || bounds.mins.y < 0.
+                || bounds.maxs.x > court.width || bounds.maxs.y > court.height {
+                return Some("R51");
+            }
             for zone in &court.forbidden {
-                let rule = match zone["kind"].as_str() {
-                    Some("supply") if forbidden_for(zone, &r.team, 0) => "R61",
-                    Some("dart_station") => "R67",
-                    _ => continue,
-                };
+                let Some(rule) = air_rule(zone, &r.team) else { continue };
                 let (x,y,w,h) = (n(zone,"x"),n(zone,"y"),n(zone,"w"),n(zone,"h"));
                 if bounds.maxs.x < x || bounds.mins.x > x+w || bounds.maxs.y < y || bounds.mins.y > y+h { continue; }
                 let wall = Cuboid::new(vector![w/2., h/2., bounds.half_extents().z]);

@@ -35,10 +35,20 @@ pub extern "C" fn prepare(len: usize) -> *mut u8 {
 // Attach instructions only for the next policy sample. The worker consumes
 // them before it posts a frame to the UI or saves a training replay.
 fn orders(engine:&Engine, modes:&Value, busy:&Value, rune:&rmuc_sim::RunePlanner, commander:&mut rmuc_sim::uc_command::Commander, frame:&mut Value) {
-    if engine.is_rmul() || engine.tick%2!=0 || engine.status=="finished" {return;}
+    if engine.is_rmul() || engine.status=="finished" || engine.tick%2!=0 && !commander.needs_response(engine) {return;}
     commander.plan(engine,|r|modes[&r.team][r.slot.to_string()]=="ai",
         |r|busy[&r.id]==true || rune.goal(engine,&r.team,r.slot).is_some());
-    frame["uc_orders"]=json!(commander.orders);
+    let mut orders=serde_json::Map::new();
+    for r in &engine.robots {
+        if modes[&r.team][r.slot.to_string()]=="ai" && commander.orders.contains_key(&r.id) {
+            let plates=engine.bot_plates(r);
+            commander.select_local_target(engine,r,&plates);
+            let mut order=json!(commander.orders[&r.id]);
+            order["plates"]=plates;
+            orders.insert(r.id.clone(),order);
+        }
+    }
+    frame["uc_orders"]=Value::Object(orders);
 }
 
 fn run(state: &mut Option<Training>, mut request: Value) -> Result<Value, String> {
@@ -54,8 +64,17 @@ fn run(state: &mut Option<Training>, mut request: Value) -> Result<Value, String
         engine.configure_private_armor(&request["private_armor"])?;
         engine.configure_private_mounts(&request["private_mounts"])?;
         engine.configure_sentries_2027(request.get("sentry_modes"), None)?;
+        if !engine.is_rmul() && engine.season == 2027 && request["guide"] != true {
+            if let Some(raw) = request.get("ai_difficulty") {
+                engine.set_ai_difficulty(serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?);
+            }
+        }
         let mut frame = engine.snapshot();
-        let mut commander=Default::default();
+        if let Some(level) = engine.ai_difficulty("red") {
+            frame["ai_difficulty"] = json!(level);
+            frame["ai_difficulty_version"] = json!(rmuc_sim::AI_DIFFICULTY_VERSION);
+        }
+        let mut commander=rmuc_sim::uc_command::Commander::with_modes(&engine,&request["modes"]);
         let rune=Default::default();
         orders(&engine,&request["modes"],&Value::Null,&rune,&mut commander,&mut frame);
         let seat = request["driver"]["team"].as_str().zip(request["driver"]["slot"].as_u64())
@@ -80,10 +99,43 @@ fn run(state: &mut Option<Training>, mut request: Value) -> Result<Value, String
                     }
                 }
             } else {
-                engine.command_ai_hangars(modes, &mut request["commands"]);
-                rune.apply(engine, &mut request["commands"], |r| {
-                    modes[&r.team][r.slot.to_string()] == "ai" && busy[&r.id] != true
+                for r in &engine.robots {
+                    let slot=r.slot.to_string();
+                    if r.role!="aerial" && modes[&r.team][&slot]=="ai"
+                        && request["commands"][&r.team][&slot].is_object() {
+                        Engine::check_bot_trigger(&mut request["commands"][&r.team][&slot]);
+                    }
+                }
+                engine.command_ai_hangars(modes, &mut request["commands"], commander);
+                rune.apply_coordinated(engine, &mut request["commands"], commander, |r,on_station| {
+                    !engine.uc_blind(r) && modes[&r.team][r.slot.to_string()] == "ai" && busy[&r.id] != true
+                        && (on_station || !commander.orders.get(&r.id)
+                            .is_some_and(|o|matches!(o.job,"fortress"|"bypass"|"breach"|"raid"|"base"|"open"|"cover"|"siege"|"disrupt"|"suppress")))
                 });
+                for (i,action) in commander.assists(engine,&request["commands"],|r|
+                    !engine.uc_blind(r) && modes[&r.team][r.slot.to_string()]=="ai" && busy[&r.id]!=true
+                    && rune.goal(engine,&r.team,r.slot).is_none()) {
+                    let r=&engine.robots[i];
+                    request["commands"][&r.team][r.slot.to_string()]=action;
+                }
+                commander.yield_to_heavy(engine, &mut request["commands"], |r|
+                    modes[&r.team][r.slot.to_string()] == "ai" && busy[&r.id] != true
+                    && rune.goal(engine, &r.team, r.slot).is_none());
+                for r in &engine.robots {
+                    if modes[&r.team][r.slot.to_string()]=="ai" {
+                        if let Some(action)=request["commands"][&r.team].get_mut(r.slot.to_string()) {
+                            commander.confirm_contact(engine,r,action);
+                            commander.artillery_action(engine,r,action);
+                            commander.post_action(engine,r,action);
+                            commander.boost_uphill(engine,r,action);
+                        }
+                        if let Some(stop)=commander.blind_action(engine,r) {
+                            request["commands"][&r.team][r.slot.to_string()]=stop;
+                        }
+                    }
+                }
+                commander.reconcile_spending(engine,&mut request["commands"],|r|
+                    r.role!="aerial" && modes[&r.team][r.slot.to_string()]=="ai");
             }
             engine.advance(&request["commands"]);
         }

@@ -66,8 +66,8 @@ export function useGuideGame(catalog:Catalog,league:boolean,attempt:number,audio
       const old=feed.current;
       const stopped=paused||drill.done&&!continuing||!!flight||!!transfer;
       if(frame!==old.frame){
-        stats.frame(frame);stats.events(frame.events);director.frame(frame);director.events(frame.events,frame);
-        journal.receive(frame.events,frame);events.push(...frame.events);
+        stats.frame(frame);stats.events(frame.events);director.events(frame.events,frame);
+        journal.receive(frame.events,frame,director.transitions);events.push(...frame.events);
         const listener=pilotFor(frame,drill.scene);
         for(const e of audibleEvents(frame.events,cut?null:old.frame,frame)){
           if(e.type!=='finish'&&cockpitSound(e,listener))audio.play(e,frame);

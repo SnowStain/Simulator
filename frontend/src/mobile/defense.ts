@@ -1,7 +1,14 @@
 import type {Frame,Robot} from '../types';
+import {chassisSpinRate} from '../pilotHud';
 import {sightBlocked} from '../aiming';
 import {course,xy,dist,type Point} from './routes';
 
+export function combatSpin(f:Frame,r:Robot,balance=false){
+  const boost=(r.supercap_energy_j??0)>250;
+  const base=chassisSpinRate(f.robot_models![r.model_slot??r.slot].turret_yaw_rate_rad_s,boost||balance);
+  const yaw_rate=base*(r.model_slot===2774?.8+.2*wave(f.time,2.4):1);
+  return boost?{yaw_rate,power:200,yaw_boost:1}:{yaw_rate};
+}
 const wave=(t:number,period:number)=>Math.sin(2*Math.PI*t/period);
 function incoming(f:Frame,r:Robot){
   return f.projectiles?.some(p=>{
@@ -35,7 +42,7 @@ export class Defense {
   react(f:Frame,r:Robot,move:Point,foe:Robot|undefined,tracking:boolean){
     const t=f.time,tdt=r.model_slot===2774,here=xy(r);
     const d=foe?dist(here,xy(foe)):Infinity;
-    const result:{move:Point;yaw_rate?:number;power?:number;fire?:false}={move};
+    const result:{move:Point;yaw_rate?:number;yaw_boost?:number;power?:number;fire?:false}={move};
     for(const hit of r.armor_hit_times??[]){
       if(hit>(r.death_time??-1000))this.until=Math.max(this.until,hit+1.6);
     }
@@ -43,8 +50,7 @@ export class Defense {
     if(t<this.until||tdt&&d<=9.5){
       if(tracking&&(this.burst===undefined||t-this.burst>=2.5))this.burst=t;
       if(!tracking||t-this.burst!<.5){
-        const rate=f.robot_models![r.model_slot??r.slot].turret_yaw_rate_rad_s!;
-        result.yaw_rate=Math.round(rate*55)/100*(tdt ? 1+.4*wave(t,2.4):1);
+        Object.assign(result,combatSpin(f,r));
         if(tracking)result.fire=false;
       }
     }else this.burst=undefined;

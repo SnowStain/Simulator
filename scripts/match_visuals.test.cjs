@@ -3,11 +3,50 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const path=require('node:path');
 const T=require(path.join(path.dirname(require.resolve('three')),'three.module.js'));
 const {firstPersonBlur}=require('../frontend/src/firstPersonBlur.ts');
+const {matchBloom}=require('../frontend/src/matchBloom.ts');
 const {grainNormals}=require('../frontend/src/fieldSurfaces.ts');
 const {lightVolumes}=require('../frontend/src/workingLights.tsx');
 const {hallCues}=require('../frontend/src/hallCues.ts');
 const {bindVenueMetal}=require('../frontend/src/metalReflections.ts');
 const {decodeOptions}=require('../frontend/src/player/options.ts');
+
+test('match bloom resolves the visible frame once, preserves depth and never leaks a target across cuts',()=>{
+  for(const simple of [false,true]){
+    const lens=matchBloom(simple),calls=[];
+    let target=null,width=1919,last,copies=0,released=0;
+    const gl={autoClear:true,info:{autoReset:true},getDrawingBufferSize:v=>v.set(width,1080),
+      setRenderTarget(t){target=t;},getRenderTarget:()=>target,
+      copyFramebufferToTexture(image){
+        assert.equal(target,null);
+        assert.equal(image.image.width,width);
+        if(image!==last)image.addEventListener('dispose',()=>released++);
+        last=image;copies++;
+      },
+      render(scene){
+        const m=scene.children[0].material;
+        assert.equal(m.depthWrite,false);assert.equal(m.depthTest,false);
+        assert.equal(gl.autoClear,false);assert.equal(gl.info.autoReset,false);
+        assert.equal(m.uniforms.uExposureImage.value,last);
+        if(target)assert.equal(target.depthBuffer,false);
+        else assert.equal(m.blendDst,T.OneMinusSrcColorFactor);
+        calls.push([m.name,target?.width]);
+      }};
+    lens.begin(true);
+    assert.equal(lens.gate.renderOrder,26);
+    lens.gate.onBeforeRender(gl);
+    assert.equal(copies,1);
+    lens.draw(gl);
+    assert.equal(copies,1);
+    assert.deepEqual(calls,[['Match highlights',960],['Match scatter',simple?320:640],['Match bloom',undefined]]);
+    lens.draw(gl);assert.equal(copies,2);assert.equal(released,0);
+    target={};lens.draw(gl);assert.equal(copies,2);
+    target=null;width=1280;lens.draw(gl);assert.equal(released,1);
+    gl.render=()=>{throw Error('interrupted');};
+    assert.throws(()=>lens.draw(gl),/interrupted/);
+    assert.equal(target,null);assert.equal(gl.autoClear,true);assert.equal(gl.info.autoReset,true);
+    lens.dispose();assert.equal(released,2);
+  }
+});
 
 test('first-person exposure follows the drawn lens and resets on cuts, seeks and pauses',()=>{
   const pass=firstPersonBlur('standard'),eye=new T.PerspectiveCamera(64,1.6,.01,160);

@@ -240,6 +240,7 @@ impl Engine {
         HASH.get_or_init(|| {
             let mut h = Sha256::new();
             h.update(include_bytes!("lib.rs"));
+            h.update(include_bytes!("ai_difficulty.rs"));
             h.update(include_bytes!("rulebook.rs"));
             h.update(include_bytes!("physics.rs"));
             h.update(include_bytes!("field_contact.rs"));
@@ -267,6 +268,7 @@ impl Engine {
             h.update(include_bytes!("../../config/rmul2027.json"));
             h.update(include_bytes!("commander2027.rs"));
             h.update(include_bytes!("darts2027.rs"));
+            h.update(include_bytes!("dart_guard.rs"));
             h.update(include_bytes!("drone2027.rs"));
             h.update(include_bytes!("drone_dynamics.rs"));
             h.update(include_bytes!("adaptive_armor.rs"));
@@ -1073,7 +1075,11 @@ impl Engine {
         let caliber = if role == "hero" { "42mm" } else { "17mm" };
         // Gameplay tuning: precision is inverse angular scale. Apply it once,
         // before sampling, so both seasons keep the same two seeded draws.
-        let scale = if wheels == 3 { 2.0 / 3.0 } else { 1.0 };
+        // UC three-wheel 42 mm mounts: 0.40° at the default setting.
+        // Preserve the player's spread adjustment, including zero.
+        let scale = if wheels == 3 && role == "hero" && self.season == 2027 && !self.is_rmul() {
+            4.0 / 3.0
+        } else if wheels == 3 { 2.0 / 3.0 } else { 1.0 };
         let half_angle = n(&self.sim["projectile_spread_half_angle_deg"], caliber).to_radians() * scale;
         if half_angle <= 0.0 {
             return direction;

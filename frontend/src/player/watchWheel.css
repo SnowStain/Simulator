@@ -1,5 +1,13 @@
-.watch-hint{position:absolute;left:50%;z-index:50;pointer-events:none;color:white;background:#100b20df;border:1px solid #ab94df66;white-space:nowrap}
-.watch-hint{bottom:3%;transform:translateX(-50%);padding:6px 14px;font-size:13px;border-radius:20px}
+.watch-hint{
+  position:absolute;left:1.4%;bottom:2%;z-index:5;pointer-events:none;
+  display:flex;flex-wrap:wrap;gap:4px 14px;width:max-content;max-width:25%;
+  padding:7px 12px;color:#d7dfeb;background:linear-gradient(90deg,#080e1ad9,#080e1a99);
+  border-left:2px solid #d0dbed80;font:12px/1.55 system-ui,sans-serif
+}
+.watch-hint span{white-space:nowrap}
+.watch-hint b{color:white}
+.watch-hint .ghost-guide{display:flex;flex-wrap:wrap;gap:3px 14px;width:100%;max-width:300px;padding-bottom:5px;border-bottom:1px solid #ffffff36}
+.viewport.pilot-active .watch-hint{bottom:0;padding-block:2px}
 .posture-wheel.watch-wheel{z-index:60;pointer-events:none}
 .posture-wheel.watch-wheel .name{font-size:18px}
 /* The spectator shares the cockpit HUD, but the wheel starts on the court canvas. */
@@ -13,7 +21,6 @@
 .watch-options h3{margin:0 0 12px}
 .watch-options button{max-width:calc(100% - 8px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:4px;padding:10px 16px;background:#32254d;color:white;border:1px solid #756192;border-radius:7px;cursor:pointer}
 .watch-options button:hover{border-color:#ceff66}
-.viewport:has(.watch-hint) .ghost-guide{bottom:9%;pointer-events:none}
 
 .viewport.watch-active.pilot-active:has(.pilot-penalty) .bc-stage,.watch .viewport.pilot-active:has(.pilot-penalty) .bc-stage{visibility:visible;z-index:20}
 .viewport.watch-active.pilot-active .bc-cards button{pointer-events:auto}

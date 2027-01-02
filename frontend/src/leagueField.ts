@@ -57,22 +57,21 @@ export function createLeagueField(court:Court){
     mesh.userData.leagueBake=true;
     mesh.receiveShadow=mesh.castShadow=true;root.add(mesh);
   }
-  const signals=court.zones.filter(z=>controlIds.has(z.id)).map(z=>{
-    const geo=new THREE.RingGeometry(z.radius-.018,z.radius,4,1,Math.PI/4);
-    geo.scale(Math.SQRT2,Math.SQRT2,1);
-    const mat=new THREE.MeshBasicMaterial({toneMapped:false});
-    const ring=new THREE.Mesh(geo,mat);
-    ring.rotation.x=-Math.PI/2;
-    ring.position.set(z.x-court.width/2,terrainHeight(court,z.x,z.y)+.002,z.y-court.height/2);
-    root.add(ring);return {id:z.id,mat,geo};
-  });
+  // Paint the 18 mm boundary directly on the receiving STEP face.
+  const controls=court.zones.filter(z=>controlIds.has(z.id));
+  const markings={
+    bounds:controls.map(z=>new THREE.Vector4(z.x-court.width/2,terrainHeight(court,z.x,z.y),z.y-court.height/2,z.radius)),
+    colors:controls.map(()=>new THREE.Color())
+  };
   function update(zones?:Frame['zones']){
-    for(const s of signals)s.mat.color.set(leagueZoneTint(s.id,zones?.[s.id]));
+    for(let i=0;i<controls.length;i++){
+      const {id}=controls[i];
+      markings.colors[i].set(leagueZoneTint(id,zones?.[id]));
+    }
   }
   function dispose(){
     rubber.dispose();trim.dispose();top.dispose();side.dispose();
-    for(const s of signals){s.mat.dispose();s.geo.dispose();}
   }
   update();
-  return {root,update,dispose};
+  return {root,update,dispose,markings};
 }

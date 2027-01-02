@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARTINX Soul · UC 对局难度设计</title>
+<style>
+:root{color-scheme:dark;--night:#0f091f;--panel:#19132b;--raised:#231a39;--iris:#402580;--violet:#784cf6;--signal:#afff00;--glow:#e3dbfc;--muted:#c6bbdf;--edge:#e3dbfc26}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 85% -20%,#312052,transparent 52%),var(--night);min-height:100vh;color:white;font:15px/1.55 Roboto,"Source Han Sans SC","Microsoft YaHei",sans-serif}
+main{max-width:1080px;padding:30px 24px;margin:auto}
+header,.row,nav,.foot,.name,.entry,.item{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{margin-bottom:23px;flex-wrap:wrap}
+.brand{font-size:17px;font-weight:850;letter-spacing:1.3px}
+small,.tag,.desc,.note{font-size:13px;color:var(--muted)}
+.tag{display:inline-block;vertical-align:middle;border:1px solid var(--edge);padding:2px 9px;border-radius:6px;font-weight:500;letter-spacing:0;margin-left:8px}
+nav{background:#0e0920;border:1px solid var(--edge);padding:4px;gap:3px;border-radius:10px}
+button,select{font:inherit;color:var(--glow);background:transparent;cursor:pointer;border:1px solid transparent;border-radius:7px;min-height:44px;padding:7px 16px;-webkit-tap-highlight-color:transparent}
+button:hover:enabled,select:hover{background-color:#352455}
+button:focus-visible,select:focus-visible{outline:3px solid var(--signal);outline-offset:3px}
+button[aria-pressed=true]{background:var(--iris);border-color:#a580ff8c;color:white}
+button:disabled{cursor:default}
+section{border:1px solid var(--edge);background:var(--panel);border-radius:16px;padding:26px 30px;margin-bottom:18px}
+section:first-of-type{background:linear-gradient(112deg,#261944,#19132b 46%);box-shadow:inset 0 2px var(--violet)}
+h1,h2,h3,p{margin:0}
+h1{font-size:28px;letter-spacing:.5px}
+h2{font-size:20px}
+.eyebrow{font-weight:600;font-size:12px;color:var(--muted);letter-spacing:1px;margin-bottom:4px}
+#stage{color:var(--glow);background:#100b20;border:1px solid var(--edge);border-radius:20px;padding:6px 13px;font-size:13px}
+#levels{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0 16px}
+.level{position:relative;background:var(--raised);border:1px solid var(--edge);padding:18px 16px 17px;border-radius:10px;text-align:left;display:flex;flex-direction:column;gap:7px}
+.level[aria-pressed=true]{border-color:#b99aff;box-shadow:inset 0 -3px #a684ff;background:linear-gradient(110deg,#48298c,#3b236e)}
+.level[aria-pressed=true]:hover:enabled{background:#4b2b94}
+.level[aria-pressed=true] .desc{color:#f0eaff}
+.level[aria-pressed=true]:after{content:"✓";color:var(--signal);font-size:19px;position:absolute;right:14px;top:10px}
+.level:disabled[aria-pressed=false]{opacity:.63}
+.name{color:white;font-size:20px;font-weight:700}
+.power{display:flex;gap:4px;align-items:flex-end;height:18px}
+.power i{display:block;width:7px;background:#ffffff26;transform:skew(-12deg)}
+.power i.on{background:#bca4ff}
+[aria-pressed=true] .power i.on{background:var(--signal)}
+.foot{border-top:1px solid var(--edge);padding-top:18px;flex-wrap:wrap}
+#status{color:var(--glow);font-size:14px;max-width:68%}
+#primary{font-weight:700;background:var(--signal);color:#171222;min-width:154px}
+#primary:enabled:hover{background:#c6ff4d}
+#primary:disabled{background:var(--raised);color:var(--muted);border-color:var(--edge)}
+select{background:var(--raised);border-color:var(--edge);padding-right:10px;max-width:100%}
+.compare{display:grid;grid-template-columns:1.2fr 1fr;gap:34px;margin-top:20px}
+.situation{border-left:3px solid #a680ff;padding-left:15px;margin-bottom:18px;font-size:16px;color:var(--glow)}
+h3{font-size:13px;color:#cebaff;margin:12px 0 4px}
+p{line-height:1.7}
+.metrics{border-left:1px solid var(--edge);padding:0 0 0 28px}
+.item{font-size:14px;color:var(--glow);margin-bottom:5px}
+strong{font-size:17px;font-variant-numeric:tabular-nums;color:white}
+.track{background:#34274e;height:5px;border-radius:3px;margin-bottom:11px}
+.track b{display:block;height:100%;border-radius:3px;background:#b192fd}
+.note{margin-top:10px;line-height:1.7}
+footer{color:var(--muted);text-align:center;font-size:13px}
+@media(max-width:810px){#levels{grid-template-columns:1fr 1fr}.compare{grid-template-columns:1fr;gap:18px}.metrics{border-top:1px solid var(--edge);border-left:0;padding:16px 0 0}.foot{align-items:stretch}#status{max-width:100%}}
+@media(max-width:590px){main{padding:18px 12px}section{padding:18px 15px;border-radius:12px}nav{width:100%}nav button{flex:1;padding:5px 0;font-size:14px}header{margin-bottom:15px}h1{font-size:23px}h2{font-size:18px}.name{font-size:17px}.desc{font-size:12px}.level{padding:12px 10px;gap:5px}#levels{gap:7px;margin:13px 0}#primary{width:100%}.foot{gap:10px;padding-top:13px}.entry{flex-wrap:wrap;gap:8px}select{width:100%}.row{gap:6px}.compare{margin-top:15px}#stage{padding:4px 8px;font-size:12px}.power i{width:6px}.level[aria-pressed=true]:after{top:6px;right:10px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand">ARTINX <span style="font-weight:400">SOUL</span> <span class="tag">设计预览</span></div>
+<nav aria-label="预览身份"><button>单人</button><button>联机房主</button><button>联机房员</button></nav>
+</header>
+<section aria-labelledby="title">
+<div class="row"><div><div class="eyebrow" id="mode"></div><h1 id="title">AI 难度</h1></div><span id="stage"></span></div>
+<div id="levels" role="group" aria-label="选择本局 AI 难度"></div>
+<div class="foot"><div id="status" role="status"></div><button id="primary"></button></div>
+</section>
+<section aria-labelledby="scene">
+<div class="entry"><div><div class="eyebrow">设计对照 · 同一局面</div><h2 id="scene"></h2></div>
+<select id="scenario" aria-label="选择战术场景">
+<option>侧路落单</option><option>重装进区推塔</option><option>敌方开镖门</option><option>控制度落后</option>
+</select></div>
+<div class="compare" aria-live="polite">
+<div>
+<p class="situation" id="situation"></p>
+<h3>对手的行动</h3><p id="response"></p>
+<h3>你可以怎么应对</h3><p id="answer"></p>
+</div>
+<div class="metrics"><div id="values"></div>
+<p class="note">表内为调校目标。飞镖按无拦截单发计算，反导按实飞碰撞数占全部来镖的比例计算。侦察窗口为 2 秒。共同进区要求重装和步兵都在区内打出伤害。</p>
+</div>
+</div>
+</section>
+<footer>独立交互原型 · 可切换身份模拟改档、准备和开赛锁定。不会连接游戏或更改存档。</footer>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const labels = ['国赛小组赛','16 强','8 强','决赛'];
+const hints = ['适合练车，失误后有时间调整','队友会接应，对手会抓落单','分路夹击，飞镖配合进场','连续施压，短暂缺口也会被利用'];
+const stories = [
+['你在侧路露头，队友刚撤回去补给。敌方重装有弹，一名步兵能从另一边绕过来。',
+['附近一车看到你后才开始追，远处队友继续守卡。','先退回掩体，再观察另一侧，通常有时间等队友回来。'],
+['最近的步兵咬住你，重装在正面接应。队伍会留人守住已占阵地。','利用转角断开视线，别让两车同时看见你。'],
+['侦察机报出你撤退的方向。步兵绕侧封路，另一车在正面留出射界。','尽早打断侦察，换一条不在原路上的撤退路线。'],
+['根据最后一次报点、附近火力和回援时间决定追击距离。你一脱离，第二组就去抢空出来的卡。','让队友提前接防，逼对方在追你和占点之间做选择。']],
+['敌方重装和步兵已过前哨，基地可受击。敌方有一次开镖机会，双方都能在数秒内得到增援。',
+['两车先在近处会合，确认能打再压进。飞镖常与这一波错开。','先解决掩护步兵，再回卡打断占领。'],
+['重装带一名步兵共同进区，另一车守住前哨。若正面受阻会先清威胁。','堵住其中一个入口，争取让重装与步兵错开。'],
+['能拿大符就先拿。按两车抵达时间开镖，命中后两车分侧进区，步兵也会射击基地。','保留反导机，在第一车进区前就让队友卡住侧翼。'],
+['提前留好第二波买活和弹药。第一发被拦会重算接战时机，能斩杀才全压，回援变多就转控点。','先迫使对方交镖和增益，保住接防路线，别让两车同时拿到射界。']],
+['你方刚开镖门。对方有可调动的无人机，地面双方正在前哨交战。',
+['收到警报后才从现有任务调机，常因反应慢或路程远而错过第一发。','趁对面还在调整部署，配合地面接敌释放首发。'],
+['就近调一架可用机反导。威胁解除后才逐步恢复之前的任务。','观察反导机位置，选择地面队友接得上的发射时机。'],
+['按飞行时间选拦截机，余机够用时保留侦察，防止地面同时丢失目标。','先让地面迫使对方分兵，再开门。'],
+['预留有续航的机体，开门后迅速布防。若首架受损，按后续威胁调下一架，仍需真实飞到拦截位置。','利用门内时间变化发射间隔，观察拦截机是否已消耗，再配合地面冲锋。']],
+['你方控制度领先，主力都在家里。对面能通过侧路拿回阵地，也有重装能打基地。',
+['先抢近处确定能拿的点。对面没有接应时，重装不会单独硬闯。','利用转点时间抢先接防，留一车观察侧路。'],
+['留人稳住已占阵地，再组成双车队去争夺下一张卡。','优先打退接应车，逼对方分开行动。'],
+['一侧佯攻吸引回防，另一侧争控制区。发现你方回家过多会优先拿空卡。','确认主攻方向，避免所有人都被一台车引走。'],
+['对照剩余时间计算控点能否反超。能赢就切断回援并守卡，追不及时才用大符、镖和重装抢最后一波。','守住高收益卡，在对方必须转入推塔前，把反导和复活准备好。']]
+];
+const metrics=[
+['5 秒内抓住进攻机会',[35,55,75,90]],
+['共同进区并输出',[30,50,70,85]],
+['固定靶命中',[60,80,90,100]],
+['随机移动靶命中',[20,40,60,85]],
+['末端移动靶命中',[6,20,40,60]],
+['无人机实飞拦截',[2,8,18,30]],
+['无人机有效报点',[25,50,72,90]],
+['进攻无人机有效撞击',[20,40,60,78]]
+];
+const roles = [...document.querySelectorAll('nav button')];
+const local = {level:1,locked:false};
+const room = {level:1,locked:false,ready:[true,true],changed:false};
+let role = 0;
+const active = () => role === 0 ? local : room;
+roles.forEach((b,i)=>b.onclick=()=>{role=i;render()});
+const levels = labels.map((label,i)=>{
+ const button=document.createElement('button');
+ button.className='level';
+ button.innerHTML='<span class="power" aria-hidden="true">'+[0,1,2,3].map(j=>'<i class="'+(j<=i?'on':'')+'" style="height:'+(6+j*4)+'px"></i>').join('')+'</span><span class="name">'+label+'</span><span class="desc">'+hints[i]+'</span>';
+ button.onclick=()=>{
+  const state=active();
+  if(role===2||state.locked||state.level===i)return;
+  state.level=i;
+  if(role===1){room.ready=[false,false];room.changed=true}
+  render();
+ };
+ byId('levels').appendChild(button);
+ return button;
+});
+byId('scenario').onchange=render;
+byId('primary').onclick=()=>{
+ const state=active();
+ if(role===0){local.locked=!local.locked}
+ else if(state.locked){if(role===1){room.locked=false;room.ready=[false,false];room.changed=false}}
+ else if(role===1&&room.ready.every(Boolean)){room.locked=true}
+ else {room.ready[role-1]=!room.ready[role-1];room.changed=false}
+ render();
+};
+function render(){
+ const state=active(), k=state.level, solo=role===0, member=role===2;
+ roles.forEach((b,i)=>b.setAttribute('aria-pressed',String(role===i)));
+ levels.forEach((b,i)=>{b.setAttribute('aria-pressed',String(k===i));b.disabled=member||state.locked});
+ byId('mode').textContent='RMUC  5V5   /   '+(solo?'单人备战':member?'联机房间 · 房员':'联机房间 · 房主');
+ const count=room.ready.filter(Boolean).length;
+ byId('stage').textContent=state.locked?'对局中 · 已锁定':solo?'双方 AI 同档':count+' / 2 人已准备';
+ const primary=byId('primary');
+ primary.disabled=member&&state.locked;
+ if(state.locked){
+  byId('status').textContent=labels[k]+' · 本局难度已锁定，赛后可重新选择。';
+  primary.textContent=member?'等待比赛结束':'模拟结束比赛';
+ }else if(solo){
+  byId('status').textContent='双方 AI 都将使用「'+labels[k]+'」。真人操控和裁判规则保持不变。';
+  primary.textContent='模拟开始比赛';
+ }else{
+  const own=room.ready[role-1];
+  byId('status').textContent=(room.changed?'难度已改为「'+labels[k]+'」，全员需重新准备。':'')+(member?'仅房主可更改。':count===2?'更改难度会清除全员准备状态。':'')+(count!==2&&own?'等待'+(member?'房主':'房员')+'准备。':'');
+  if(!byId('status').textContent)byId('status').textContent='等待全员准备后，由房主开赛。';
+  primary.textContent=!member&&count===2?'模拟开始比赛':own?'取消准备':'准备';
+ }
+ const story=stories[byId('scenario').selectedIndex];
+ byId('scene').textContent=labels[k]+' · 指挥响应约 '+[2.4,1.5,0.8,0.4][k]+' 秒';
+ byId('situation').textContent=story[0];
+ byId('response').textContent=story[k+1][0];byId('answer').textContent=story[k+1][1];
+ byId('values').innerHTML=metrics.map(([label,v])=>'<div class="item">'+label+'<strong>'+v[k]+'%</strong></div><div class="track"><b style="width:'+v[k]+'%"></b></div>').join('');
+}
+render();
+</script>
+</body>
+</html>

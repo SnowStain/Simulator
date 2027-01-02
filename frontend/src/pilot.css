@@ -46,7 +46,6 @@
 .viewport.pilot-active .bc-cards .bc-respawn{background:#050b11ba}
 .viewport.pilot-active .bc-cards .bc-card.selected .bc-card-art{border-color:var(--gold);box-shadow:none}
 /* The smaller pilot scoreboard leaves space just below the robot buffs. */
-.viewport.pilot-active .bc-stage:not(.compact) .bc-notices{--notice-top:220px}
 .pilot-reticle,.pilot-readout,.pilot-drive,.pilot-status,.pilot-prompts,.pilot-video-note,.pilot-hit svg{zoom:var(--hud-zoom,1)}
 .pilot-reticle,.pilot-heatring,.pilot-cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
 .pilot-reticle{z-index:9;width:96px;height:96px}
@@ -81,9 +80,9 @@
   left:50%;top:27.5%;bottom:auto;display:flex;align-items:center;gap:10px;
   zoom:1;font-size:clamp(11px,2vh,22px);line-height:1.15
 }
-.pilot-video-note.dart b{font-size:inherit;letter-spacing:.08em}
+.pilot-video-note.dart b{font-size:inherit;letter-spacing:.04em}
 .pilot-video-note.dart small{font-size:1em;font-variant-numeric:tabular-nums}
-.viewport:has(.pilot-video-note.dart) .bc-stage .bc-notices{top:31.5%;--notice-top:0px}
+.viewport:has(.pilot-video-note.dart) .operator-board .bc-toasts{top:31.5%}
 .pilot-video-note b{color:#ff7867;font-size:18px;letter-spacing:4px}
 .pilot-video-note small{color:#ebccc6;font-size:12px}
 .pilot-penalty{z-index:19;display:grid;place-items:center;background:#04070a;pointer-events:auto;color:#d5e4ec}

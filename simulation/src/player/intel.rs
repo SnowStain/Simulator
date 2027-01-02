@@ -1,4 +1,21 @@
 //! Only publish measurements available to the receiving team.
+#[test]
+fn public_alerts_reach_both_seats_and_watch_without_private_radar_data() {
+    for side in [None, Some("blue"), Some("red")] {
+        let mut state = json!({"frame":{"events":[
+            {"type":"radar_double","team":"red","until":90},
+            {"type":"dart_hit","team":"blue","target":"random_moving"},
+            {"type":"armor_selected","team":"red"},
+            {"type":"radar_wave","team":"red"}
+        ]}});
+        project(&mut state, side, &mut V::Null, &V::Null);
+        let events = state["events"].as_array().unwrap();
+        assert_eq!(events.len(), if side == Some("red") { 4 } else { 2 });
+        assert_eq!(events[0]["type"], "radar_double");
+        assert_eq!(events[1]["type"], "dart_hit");
+        assert_eq!(state["events"], state["frame"]["events"]);
+    }
+}
 use serde_json::{json, Value as V};
 use std::sync::LazyLock;
 static RULEBOOK: LazyLock<V> = LazyLock::new(|| rmuc_sim::config().rulebook_2027);
@@ -234,7 +251,7 @@ pub fn project_frame(f: &mut V, side: Option<&str>, cache: &mut V, court: &V) {
             }
             if matches!(
                 ev["type"].as_str(),
-                Some("armor_selected" | "radar_wave" | "radar_double")
+                Some("armor_selected" | "radar_wave")
             ) && (side.is_none() || ev["team"].as_str() != side)
             {
                 return false;

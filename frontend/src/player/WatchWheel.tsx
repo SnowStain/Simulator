@@ -105,7 +105,14 @@ export function WatchWheel({canvas,mode,actions}:{canvas:RefObject<HTMLCanvasEle
     };
   },[canvas]);
   return <>
-    <div className="watch-hint">按住左键 · 观战轮盘　 Tab · 战况{mode==='ghost'&&'　 F / C · 升降'}</div>
+    <div className="watch-hint">
+      {mode==='ghost'&&<div className="ghost-guide">
+        <span><b>点击画面</b> 鼠标转向</span><span><b>WASD</b> 穿行</span>
+        <span><b>F / C</b> 升降</span><span><b>Shift</b> 加速</span>
+        <span><b>R</b> 复位</span><span><b>Esc</b> 释放鼠标</span>
+      </div>}
+      <span><b>按住左键</b> 观战轮盘</span><span><b>Tab</b> 战况</span>
+    </div>
     {pick!==null&&<div className="posture-wheel watch-wheel" role="dialog" aria-label="观战轮盘">
       <svg ref={dial} viewBox="-240 -240 480 480" textAnchor="middle" role="listbox" aria-label="松开左键确认，移回中心取消">
         {actions.map((a,i)=>{

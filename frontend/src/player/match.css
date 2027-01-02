@@ -76,5 +76,4 @@
 @media(prefers-reduced-motion:reduce){.soul-brief{animation:none}}
 .drive-watch:has(select){max-width:96%;gap:6px;overflow-x:auto;padding:6px;z-index:45}
 .drive-watch select{max-width:min(18em,40vw);white-space:nowrap;text-overflow:ellipsis;background:#24173e;color:white;padding:6px;border:1px solid #ba9fff}
-.drive-view .ghost-guide{position:absolute;bottom:calc(4% + 58px);left:50%;transform:translateX(-50%);background:#100b20e6;color:white;padding:6px 10px;width:max-content;max-width:95%;font-size:13px;pointer-events:none}
 @media(max-height:600px){.drive-watch:has(select){bottom:1%;max-width:94%;font-size:12px}.drive-watch:has(select) button{padding:4px}.drive-view .ghost-guide{display:none}}

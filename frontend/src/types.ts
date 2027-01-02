@@ -56,7 +56,7 @@ export interface MatchEvent {
   previous?:TeamId;previous_control?:ControlPosition['control'];
   total?:number;
   coins?:number;amount?:number;remote?:boolean;
-  fired?:number;
+  fired?:number;blind_s?:number;difficulty?:number;income_per_10s?:number;until?:number;
   armor?:import('./player/armorState').ArmorImpact;
   mode?:string;detected?:boolean;ring?:number;min_ring?:number;distance_m?:number;hit_count?:number;ring_sum?:number;
   type:string;tick:number;slots?:number[]|null;control?:string;position?:string;disabled?:boolean;consecutive_timeouts?:number;instant?:boolean;cost?:number;time?:number;id?:string;target?:string;x?:number;y?:number;z?:number;robot?:string;killer?:string;team?:TeamId;role?:Role;zone?:string;message?:string;reason?:string;branch?:string;damage?:number;angle?:number;pitch?:number;radius?:number;winner?:TeamId|null;target_team?:TeamId;weakspot?:boolean;impulse_n_s?:number;muzzle_origin?:boolean;
@@ -101,6 +101,7 @@ export interface RadarStation {
 }
 export type ArmorStyle='classic'|'matrix';
 export interface Frame {
+  ai_routes?:Record<string,{job:string;points:[number,number][]}>;
   armor_style?:ArmorStyle;
   player_seats?:[team:TeamId,slot:number,ping?:import('./player/Latency').LinkSample][];
   darts?:Record<TeamId,import('./dartScene').DartState>;
@@ -109,6 +110,7 @@ export interface Frame {
   simulation_assumptions?:{ground_camera_fov_deg?:{horizontal:number;vertical:number}};
   api_version:number;engine:string;rules:string;season?:Season;positions?:Record<string,ControlPosition>;tick:number;time:number;dt:number;remaining:number;duration:number;seed:number;outposts:Frame['bases'];runes:Record<TeamId,any>;assemblies:Record<TeamId,any>;rulebook_rules:any;roster?:number[]|Record<TeamId,number[]>;status:'ready'|'running'|'finished';winner:TeamId|null;reason:string|null;court:Court;robots:Robot[];robot_models?:Record<string,RobotHardware>;bases:Record<TeamId,Structure>;teams:Record<TeamId,{resource_units?:ResourceUnit[];resource_target?:string|null;score:number;resources:number;kills:number;captured_seconds:number;control?:number|null;attack_damage?:number;launcher_unlock_s?:number|null;completed_difficulties?:number[];next_tech_income?:number;tech_income?:number;purchased_17?:number;purchased_42?:number}>;zones:Record<string,{owner:TeamId|null;progress:number;contested:boolean;capture?:Record<TeamId,number>;occupants?:string[]}>;projectiles:Projectile[];events:MatchEvent[]}
 export interface Metadata {armor_style?:ArmorStyle;driver?:{spectate?:boolean;players?:import('./player/transport').LanPlayer[];season:Season;team:TeamId;slot:number;lineup:TeamLineup};battle_settings?:Record<string,number>;save_mp4?:boolean;match_mode?:'standard'|'deck';season?:Season;roster?:number[]|Record<TeamId,number[]>;lineups?:Record<TeamId,{slot:number;model:number}[]>;team_lineup?:TeamLineup;red_lineup?:TeamLineup;blue_lineup?:TeamLineup;seed:number;duration:number;map:string;dt?:number;match_id?:string;engine?:string;rules?:string;teams:Record<TeamId,{name:string;version:string;mode:ControlMode;agent?:AgentInfo|null;display_name?:string;cards?:{name:string;version:string;model:number;agent?:AgentInfo|null}[]}>;
+  ai_difficulty?:import('./player/aiDifficulty').AiDifficulty;ai_difficulty_version?:number;
   sentry_modes?:Partial<Record<TeamId,SentryMode>>;sentry_manual_confirmation?:Partial<Record<TeamId,boolean>>;
   // Per deployed robot: the agent that generated its strategy, keyed by deployment slot.
   agents?:Record<TeamId,Record<string,AgentInfo&{strategy?:string}>>;

@@ -93,6 +93,7 @@ impl Engine {
             let idx = self.robots.iter().position(|r| r.team == team && Some(r.slot as u64) == slot);
             let action = &order["action"];
             let kind = order_kind(action);
+            let pilot = if order["ai_hangar"] == true { self.ai_difficulty(team) } else { None };
             let mut receipt = json!({"request_id":id, "team":team, "robot":idx.map(|i| &self.robots[i].id),
                 "kind":kind, "fee":0, "cost":0});
             let result = match (idx, kind) {
@@ -108,12 +109,12 @@ impl Engine {
                     let index = individual["index"].as_u64();
                     receipt["index"] = json!(index);
                     receipt["mode"] = json!(mode);
-                    self.assign_flight(i,index,mode).map(|()| (0.,0.))
+                    self.assign_flight(i,index,mode,pilot).map(|()| (0.,0.))
                 }
                 (_, Some("drone_mode" | "drone_order")) => Err("该编号未部署无人机库".into()),
                 (_, Some(k @ ("dart_open" | "dart_switch" | "dart_fire"))) if slot == Some(8) => {
                     receipt["robot"] = Value::Null;
-                    self.dart_order(team,k,&action[k])
+                    self.dart_order_with_pilot(team,k,&action[k],pilot)
                 }
                 (_, Some("dart_open" | "dart_switch" | "dart_fire")) => Err("飞镖系统编号为 8".into()),
                 (_,Some("radar_wave")) if slot==Some(9) && self.armor.is_some() => {

@@ -148,7 +148,7 @@ const lighting=/* glsl */`
     outgoingLight*=vec3(.49,.53,.72);
     outgoingLight+=outgoingLight*lamp*(.22*show*focus+.85*win);
   }
-  // The cockpit feed exposes for the mat. Only the high LED ribbon
+  // Match cameras expose for the mat. Only the high LED ribbon
   // and lamps stand out against the dark stands behind the safety net.
   if(uDriverView>0.){
     if(id==${circuit.ribbon}){

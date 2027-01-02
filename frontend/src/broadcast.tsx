@@ -1,3 +1,5 @@
+import {publicNotice,sideNotice} from './matchNotices';
+import {levelArt,shownLevel} from './levelArt';
 import {markBlades} from './player/Identity';
 import {readRadar,type RadarFeed} from './radarIntel';
 import {ArmorNotice} from './player/AdaptiveArmor';
@@ -27,28 +29,43 @@ export {MiniMap} from './MiniMap';
 // ---------------------------------------------------------------- director
 // Turns frames and events into the transient broadcast call-outs: banners, event cards and the kill feed.
 export const KILL_BANNER_MS=3000;
-export type Callout={cue?:KillCue;ace?:boolean;key:string;kind:'banner'|'toast'|'kill';team:TeamId;at:number;life:number;title:string;detail?:string;chips?:string[];icon?:'assembly'|'rune'|'outpost'|'revive';robot?:string;killer?:string;victim?:string;tick?:number};
+type PublicRow={key:number;stamp:string;text:string;team:TeamId;time:number};
+export type Callout={deadline:number;valid?:(f:Frame)=>boolean;cue?:KillCue;ace?:boolean;key:string;kind:'banner'|'toast'|'kill';team:TeamId;at:number;life:number;title:string;detail?:string;chips?:string[];icon?:'assembly'|'rune'|'outpost'|'revive'|'dart'|'radar';robot?:string;killer?:string;victim?:string;tick?:number};
 export class BroadcastDirector{
   items:Callout[]=[];private last:Frame|null=null;private seen=new Set<string>();private serial=0;
   // Sides whose fortress capture has already been announced, so a dropped snapshot cannot swallow
   // the call-out: it is keyed on the capture episode, not on the 0 s crossing.
   private captures=new Set<TeamId>();
+  // Retain public history independently of the short-lived visual queues.
+  history:PublicRow[]=[];
+  side:PublicRow[]=[];
+  transitions:PublicRow[]=[];
+  private age=0;
+  private checkFrame?:Frame;
+  private stamp?:number;
+  private record(text:string,team:TeamId,time:number,f:Frame|null,side=false,derived=false){
+    const row={key:this.history.length,stamp:f?clock(f.duration-time).replace(/^0/,''):'',text,team,time};
+    this.history.push(row);
+    if(derived)this.transitions.push(row);
+    if(side)this.side=[...this.side.slice(-2),row];
+  }
+  private attacks=new Map<TeamId,number>();
   private kills=new KillAnnouncer();
   private pausedAt:number|null=null;
   // Replays and remote spectator snapshots carry their own advancing clock.
   constructor(private readonly clock:'live'|'match'='live'){}
-  reset(){this.items=[];this.last=null;this.seen.clear();this.captures.clear();this.kills.reset();this.pausedAt=null;}
+  reset(){this.history=[];this.side=[];this.transitions=[];this.checkFrame=undefined;this.items=[];this.last=null;this.stamp=undefined;this.attacks.clear();this.seen.clear();this.captures.clear();this.kills.reset();this.pausedAt=null;}
   restoreKills(frames:Frame[]){this.kills.restore(frames);this.items=this.items.filter(c=>c.kind!=='kill');}
   pauseKills(paused:boolean,now=performance.now()){
     if(paused){this.pausedAt??=now;return;}
     if(this.pausedAt===null)return;
-    for(const c of this.items)if(c.kind==='kill')c.at+=now-this.pausedAt;
+    for(const c of this.items){c.at+=now-this.pausedAt;c.deadline+=now-this.pausedAt;}
     this.pausedAt=null;
   }
-  // Filter before taking the latest event. An unrelated kill must not replace a personal one.
+  // The ribbon is public. Prefer the driver's own takedown in a simultaneous trade.
   headline(now:number,fpvId?:string){
     const clock=this.pausedAt??now;
-    const active=this.active('kill',clock,fpvId);
+    const active=this.active('kill',clock);
     const latest=active.at(-1);
     // In a same-tick trade, both drivers should see their own takedown.
     const item=fpvId&&latest?.victim===fpvId
@@ -60,56 +77,164 @@ export class BroadcastDirector{
     if(age>=KILL_BANNER_MS)return;
     return {item,age,cue:follow?'aced' as const:item.cue,remaining:KILL_BANNER_MS-age};
   }
-  private push(c:Omit<Callout,'key'|'at'>,delay=0,stamp?:number){
-    const now=stamp??(c.kind==='kill'?this.pausedAt:null)??performance.now();
-    this.items.push({...c,key:`${c.kind}-${this.serial++}`,at:now+delay});
-    if(this.items.length>24)this.items.splice(0,this.items.length-24);
+  private push(c:Omit<Callout,'key'|'at'|'life'|'deadline'>,delay=0){
+    if(c.valid&&this.checkFrame&&!c.valid(this.checkFrame))return;
+    const now=this.pausedAt??this.stamp??performance.now();
+    const origin=now-this.age;
+    const deadline=origin+4000;
+    this.items=this.items.filter(item=>item.at+item.life>now);
+    let at=now+delay,life=2000;
+    if(c.kind==='kill'){
+      life=c.ace?2*KILL_BANNER_MS:5200;
+      at=origin;
+      if(now>=at+(c.ace?2:1)*KILL_BANNER_MS)return;
+      // Never replay a ribbon that was already on screen. Only unseen, still
+      // timely messages can follow the kill animation.
+      let free=at+(c.ace?2:1)*KILL_BANNER_MS;
+      this.items=this.items.filter(item=>{
+        if(item.kind!=='banner')return true;
+        if(item.at<=now)return false;
+        item.at=Math.max(item.at,free);
+        if(item.at>item.deadline)return false;
+        free=item.at+item.life;
+        return true;
+      });
+    }else{
+      for(const item of this.items){
+        if(item.kind===c.kind)at=Math.max(at,item.at+item.life);
+        if(c.kind==='banner'&&item.kind==='kill')
+          at=Math.max(at,item.at+(item.ace?2:1)*KILL_BANNER_MS);
+      }
+      // No catch-up bursts. A missed slot is still available in the match log.
+      if(at>deadline)return;
+    }
+    this.items.push({...c,key:`${c.kind}-${this.serial++}`,at,life,deadline});
   }
-  active(kind:Callout['kind'],now=performance.now(),fpvId?:string){
-    return this.items.filter(c=>c.kind===kind&&now>=c.at&&now<c.at+c.life&&
-      (!fpvId||c.robot===fpvId||c.killer===fpvId||c.victim===fpvId));
+  active(kind:Callout['kind'],now=performance.now()){
+    const at=this.pausedAt??now;
+    return this.items.filter(c=>c.kind===kind&&at>=c.at&&at<c.at+c.life);
   }
-  frame(f:Frame){
-    const last=this.last;this.last=f;if(isLeague(f)||!last||f.tick<=last.tick||f.status!=='running'&&f.status!=='finished')return;
+  private prune(f:Frame){
+    const now=this.pausedAt??(this.clock==='match'?f.time*1000:performance.now());
+    // Remove invalid entries before they can reserve a slot in this batch.
+    for(let i=this.items.length-1;i>=0;i--){
+      const c=this.items[i];
+      if(c.at+c.life<=now||c.valid&&!c.valid(f))this.items.splice(i,1);
+    }
+  }
+  frame(f:Frame,events:MatchEvent[]=[]){
+    this.stamp=this.clock==='match'?f.time*1000:undefined;
+    this.age=0;
+    const last=this.last;this.last=f;this.checkFrame=f;
+    // Check the authoritative state before the next paint, even on a frame
+    // without events. A closed gate or completed activation invalidates its cue.
+    this.prune(f);
+    if(isLeague(f)||!last||f.tick<=last.tick||f.status!=='running'&&f.status!=='finished')return;
     for(const team of TEAMS){
       const was=last.outposts?.[team],now=f.outposts?.[team];
-      if(was&&now&&was.hp>0&&now.hp<=0){this.push({kind:'banner',team,life:2600,title:`${TEAM_LABEL[team]}前哨站被摧毁`});if(f.bases[team].hp>0)this.push({kind:'banner',team,life:2600,title:`${TEAM_LABEL[team]}基地无敌解除`},2700);}
-      if(!last.bases[team].armor_open&&f.bases[team].armor_open)this.push({kind:'banner',team,life:2800,title:`${TEAM_LABEL[team]}基地护甲打开`});
+      const banner=(text:string,valid?:(frame:Frame)=>boolean,delay=0)=>{
+        const title=TEAM_LABEL[team]+text;
+        this.record(title,team,f.time,f,false,true);
+        this.push({kind:'banner',team,title,valid},delay);
+      };
+      const gate=f.darts?.[team]?.phase,before=last.darts?.[team]?.phase;
+      if(before&&before!==gate){
+        if(gate==='open')banner('飞镖闸门已开启',s=>s.darts?.[team]?.phase==='open');
+        if(gate==='closing'||before==='open'&&(gate==='cooldown'||gate==='closed'))this.record(TEAM_LABEL[team]+'飞镖闸门关闭',team,f.time,f,true,true);
+      }
+      if(was&&now&&!was.rotation_stopped&&now.rotation_stopped&&now.hp>0)banner('前哨站装甲已停止旋转',s=>!!s.outposts?.[team]?.rotation_stopped&&s.outposts[team].hp>0);
+      if(last.runes?.[team]?.status==='active'&&f.runes?.[team]?.status!=='active')
+        banner((last.runes[team].mode==='large'?'大':'小')+'能量机关结束',s=>s.runes?.[team]?.status!=='active');
+      if(was&&now&&was.hp>0&&now.hp<=0&&!events.some(e=>e.type==='outpost_destroyed'&&e.team===team))banner('前哨站被摧毁',s=>s.outposts[team].hp<=0);
+      if(f.bases[team].hp>0&&baseProtected(last,team)&&!baseProtected(f,team))banner('基地无敌解除',s=>!baseProtected(s,team)&&s.bases[team].hp>0);
+      if(!last.bases[team].armor_open&&f.bases[team].armor_open&&!events.some(e=>e.type==='base_armor_opened'&&e.team===team))banner('基地护甲打开',s=>!!s.bases[team].armor_open);
       // The enemy stepping onto this side's fortress card: same centre banner as a destroyed
       // outpost, so the defender is told at once that the base armor countdown has started.
       const capture=fortressCapture(f,team);
       if(!capture)this.captures.delete(team);
       else if(capture.hold>0&&!this.captures.has(team)){
         this.captures.add(team);
-        this.push({kind:'banner',team,life:2600,title:`${TEAM_LABEL[team]}堡垒正在被占领`});
+        banner('堡垒正在被占领',s=>!s.bases[team].armor_open&&!!fortressCapture(s,team));
       }
       const cap=(t:Frame,k:TeamId)=>(t.teams[k] as {level_cap?:number}).level_cap||0;
-      if(cap(f,team)>cap(last,team)&&cap(last,team)>0)this.push({kind:'banner',team,life:2600,title:`${TEAM_LABEL[team]}等级上限提高至${cap(f,team)}`},600);
+      if(cap(f,team)>cap(last,team)&&cap(last,team)>0){
+        const level=cap(f,team);
+        banner('等级上限提高至'+level,s=>cap(s,team)===level,600);
+      }
     }
-    if(last.remaining>60&&f.remaining<=60)this.push({kind:'banner',team:'red',life:3000,title:'比赛剩余 1 分钟'});
+    if(last.remaining>60&&f.remaining<=60){
+      const title='比赛剩余 1 分钟';
+      this.record(title,'red',f.time,f,false,true);
+      this.push({kind:'banner',team:'red',title});
+    }
   }
   events(list:MatchEvent[],frame:Frame|null,recorded?:KillCall[]){
+    this.transitions=[];
+    this.checkFrame=frame??undefined;
+    if(frame&&list.length)this.prune(frame);
     const announcements=recorded??(frame?this.kills.advance(frame,list):[]);
     for(const e of list){
-      const key=e.id||`${e.tick}:${e.type}:${e.robot}`;if(this.seen.has(key))continue;this.seen.add(key);
+      if(e.type==='shot'||e.type==='hit'||e.type==='impact'||e.type==='collision')continue;
+      const key=e.id||JSON.stringify([e.tick,e.type,e.team,e.robot,e.target,e.fired,e.target_team,e.position]);if(this.seen.has(key))continue;this.seen.add(key);
+      const time=e.time??(frame?.dt&&Number.isFinite(e.tick)?e.tick*frame.dt:frame?.time??0);
+      this.stamp=this.clock==='match'&&frame?frame.time*1000:undefined;
+      this.age=Math.max(0,((frame?.time??time)-time)*1000);
+      const title=publicNotice(e,frame);
+      const side=e.team??frame?.robots.find(r=>r.id===e.robot)?.team??e.winner??'red';
+      const logOnly=sideNotice(e);
+      if(title)this.record(title,side,time,frame,logOnly);
+      if(logOnly)continue;
       const team=e.team as TeamId|undefined,payload=e as MatchEvent&Record<string,number|string|boolean|undefined>;
       if(e.type==='destroy'&&e.robot){
         const victim=frame?.robots.find(r=>r.id===e.robot),killer=frame?.robots.find(r=>r.id===e.killer);
         const team=killer?.team??(victim?other(victim.team):e.killer?.startsWith('red')?'red':'blue');
         const cues=announcements.filter(c=>c.key===killKey(e)+':'+c.cue);
         const cue=cues[0]?.cue,ace=cues.length>1&&cues.some(c=>c.cue==='aced');
-        this.push({kind:'kill',team,tick:e.tick,life:ace?2*KILL_BANNER_MS:5200,title:'摧毁',killer:e.killer,victim:e.robot,cue,ace},0,this.clock==='match'&&frame?(e.time??frame.time)*1000:undefined);
+        this.push({kind:'kill',team,tick:e.tick,title:'摧毁',killer:e.killer,victim:e.robot,cue,ace});
       }
-      else if(e.type==='respawn'&&e.robot&&e.instant){const side=team||(e.robot.startsWith('red-')?'red':'blue');this.push({kind:'toast',team:side,robot:e.robot,life:4200,icon:'revive',title:`${TEAM_LABEL[side]} ${e.robot.split('-')[1]}号满血复活`,chips:[`花费 ${e.cost??'—'} 金币`,'3秒无敌']});}
+      else if(e.type==='base_hit'&&e.target_team&&(e.damage??0)>0){
+        const side=e.target_team,t=e.time??frame?.time??0;
+        if(t-(this.attacks.get(side)??-Infinity)>=5){
+          this.attacks.set(side,t);
+          const text=TEAM_LABEL[side]+'基地正在被攻击';
+          this.record(text,side,t,frame,false,true);
+          this.push({kind:'banner',team:side,title:text,valid:s=>s.bases?.[side]?.hp!==0});
+        }
+      }
+      else if(e.type==='respawn'&&e.robot&&e.instant){const side=team||(e.robot.startsWith('red-')?'red':'blue');this.push({kind:'toast',team:side,robot:e.robot,valid:s=>s.robots.find(r=>r.id===e.robot)?.alive!==false,icon:'revive',title:`${TEAM_LABEL[side]} ${e.robot.split('-')[1]}号满血复活`,chips:[`花费 ${e.cost??'—'} 金币`,'3秒无敌']});}
       else if(e.type==='assembly_success'&&team){const d=Number(payload.difficulty)||1,cap=(frame?.teams[team] as {level_cap?:number}|undefined)?.level_cap;
-        this.push({kind:'toast',team,life:4200,icon:'assembly',title:`${TEAM_LABEL[team]}工程成功装配 ${d} 级难度`,chips:[`+${Math.round(Number(payload.income_per_10s)||0)}/10s`,...(d>=3?[`防御 +${d===4?50:25}%`]:[]),...(cap?[`Lv.MAX ${cap}`]:[])]});}
+        this.push({kind:'toast',team,icon:'assembly',title:`${TEAM_LABEL[team]}${frameSeason(frame)==='2027'?'重装':'工程'}成功装配 ${d} 级难度`,chips:[`+${Math.round(Number(payload.income_per_10s)||0)}/10s`,...(d>=3?[`防御 +${d===4?50:25}%`]:[]),...(cap?[`Lv.MAX ${cap}`]:[])]});}
       else if(e.type==='rune_activated'&&team){const large=payload.mode==='large',attack=Number(payload.attack)||1,defense=Number(payload.defense)||0,cooling=Number(payload.cooling)||1;
-        this.push({kind:'toast',team,life:4200,icon:'rune',title:`${TEAM_LABEL[team]}成功激活${large?'大':'小'}能量机关！`,chips:[...(large&&e.hit_count&&e.ring_sum?[`${e.hit_count} 臂 · 均环 ${(e.ring_sum/e.hit_count).toFixed(1)}`]:[]),...(attack>1?[`攻击 ×${attack}`]:[]),...(defense>0?[`防御 +${Math.round(defense*100)}%`]:[]),...(cooling>1?[`冷却 ×${cooling}`]:[]),`${Math.round(Number(payload.duration)||0)}s`]});}
-      else if(e.type==='rune_start'&&team)this.push({kind:'banner',team,life:2400,title:`${TEAM_LABEL[team]}${payload.mode==='large'?'大':'小'}能量机关正在激活`});
-      else if(e.type==='outpost_rebuilt'&&team)this.push({kind:'toast',team,life:3600,icon:'outpost',title:`${TEAM_LABEL[team]}前哨站重建成功`,chips:[`血量 ${Math.round(Number(payload.hp)||750)}`,'基地恢复无敌']});
+        this.push({kind:'toast',team,icon:'rune',valid:s=>!s.runes?.[team]||s.runes[team].status==='active',title:`${TEAM_LABEL[team]}成功激活${large?'大':'小'}能量机关！`,chips:[...(large&&e.hit_count&&e.ring_sum?[`${e.hit_count} 臂 · 均环 ${(e.ring_sum/e.hit_count).toFixed(1)}`]:[]),...(attack>1?[`攻击 ×${attack}`]:[]),...(defense>0?[`防御 +${Math.round(defense*100)}%`]:[]),...(cooling>1?[`冷却 ×${cooling}`]:[]),`${Math.round(Number(payload.duration)||0)}s`]});}
+      else if(e.type==='rune_start'&&team)this.push({kind:'banner',team,valid:s=>!s.runes?.[team]||s.runes[team].status==='activating',title:`${TEAM_LABEL[team]}${payload.mode==='large'?'大':'小'}能量机关正在激活`});
+      else if(e.type==='outpost_rebuilt'&&team)this.push({kind:'toast',team,icon:'outpost',valid:s=>s.outposts?.[team]?.hp!==0,title:`${TEAM_LABEL[team]}前哨站重建成功`,chips:[`血量 ${Math.round(Number(payload.hp)||750)}`,'基地恢复无敌']});
+      else {
+        if(!title)continue;
+        if(e.type==='dart_hit'||e.type==='radar_double'){
+          const chips:string[]=[];
+          if(e.damage!=null)chips.push('伤害 '+Math.round(e.damage));
+          if(e.blind_s!=null)chips.push('图传中断 '+e.blind_s+' s');
+          if(e.until!=null&&e.time!=null)chips.push(Math.ceil(e.until-e.time)+' s');
+          this.push({kind:'toast',team:side,valid:e.until==null?undefined:s=>s.time<e.until!,icon:e.type==='dart_hit'?'dart':'radar',title,chips});
+        }else{
+          const valid=(s:Frame)=>{
+            if(e.type==='control_changed'&&e.position&&s.positions){
+              const p=s.positions[e.position];
+              return p?.controller===side&&p.control===e.control;
+            }
+            if(e.type==='base_armor_opened')return s.bases?.[side]?.armor_open!==false;
+            if(e.type==='outpost_destroyed')return !(s.outposts?.[side]?.hp>0);
+            if(e.type==='rune_timeout')return !['active','activating'].includes(s.runes?.[side]?.status);
+            return true;
+          };
+          this.push({kind:'banner',team:side,title,valid});
+        }
+      }
     }
-    if(this.seen.size>8000)this.seen.clear();
-    return announcements;
+    // State-only transitions follow the ordered events that caused them.
+    if(frame&&this.last!==frame)this.frame(frame,list);
+    if(this.seen.size>8000)this.seen=new Set([...this.seen].slice(-4000));
+    return frame?announcements.filter(call=>call.at==null||frame.time-call.at<KILL_BANNER_MS/1000):announcements;
   }
 }
 
@@ -133,7 +258,7 @@ export function Stage({children,className='',compactable=false,minHeight=0}:{chi
     ro.observe(el);
     return()=>ro.disconnect();
   },[compactable,minHeight]);
-  return <div ref={host} className={`bc-stage ${box.compact?'compact':''} ${className}`} style={{'--stage-height':box.h+'px','--frag-scale':Math.min(box.w/1920,box.h/940),width:box.w,height:box.h,transform:`scale(${box.s})`} as React.CSSProperties}>{children}</div>;
+  return <div ref={host} className={`bc-stage ${box.compact?'compact':''} ${className}`} style={{'--stage-height':box.h+'px','--stage-scale':box.s,'--frag-scale':Math.min(box.w/1920,box.h/940),width:box.w,height:box.h,transform:`scale(${box.s})`} as React.CSSProperties}>{children}</div>;
 }
 
 // ---------------------------------------------------------------- pieces
@@ -165,7 +290,12 @@ export function TeamCrest({team,size}:{team:TeamId;size:number}){
       :'M337 238H407Q463 238 463 278Q463 303 441 312Q470 320 470 349Q470 394 411 394H337ZM377 269V300H404Q423 300 423 284Q423 269 404 269ZM377 330V363H409Q429 363 429 346Q429 330 409 330Z'}/>
   </svg>;
 }
-function Chevrons({level}:{level:number}){const n=level>=10?3:Math.ceil(level/3);return <span className={`bc-chev ${level>=10?'max':''}`} title={`Lv.${level}`}>{Array.from({length:n},(_,i)=><i key={i}/>)}</span>;}
+function LevelBadge({level}:{level:number}){
+  return <svg className="bc-chev" viewBox="0 0 32 32" role="img" aria-label={`等级 ${level}`}>
+    <title>{`Lv.${level}`}</title>
+    {levelArt[level].map(({d,fill},i)=><path key={i} d={d} fill={fill}/>)}
+  </svg>;
+}
 
 // Keep the ten card tracks and their SVG buffs stable while the chassis move.
 const hpNotches=Array.from({length:4},(_,k)=><s key={k} style={{left:`${(k+1)*20}%`}}/>);
@@ -174,7 +304,7 @@ const CardReadout=memo(function CardReadout({slot,label,level,exposure,hp,hidden
   ammo?:number;stars?:number;flying?:string;posture?:string;support?:boolean;
 }){
   return <>
-    <span className="bc-card-id"><em>{slot}</em><span>{label}</span>{level!==undefined&&<Chevrons level={level}/>}</span>
+    <span className="bc-card-id"><em>{slot}</em><span>{label}</span>{!!level&&<LevelBadge level={level}/>}</span>
     {!!exposure&&<span className="bc-exposure">易伤 {Math.round(exposure*100)}%</span>}
     <span className={`bc-card-hp${hidden?' muted':''}`} title={hidden?(reported?'雷达回传生命值与允许发弹量':'未收到雷达数据'):undefined}><i style={healthFill(hidden?100:hp)}/>{hpNotches}</span>
     <span className={`bc-card-meta${hidden?' muted':''}`}>
@@ -215,7 +345,7 @@ function RobotCard({r,droneHP,image,selected,onSelect,assemblies,metadata,hidden
     {intel&&!operator&&<span className="bc-card-meta bc-intel"><span>♥ {Math.ceil(intel.hp)}</span><span>≡ {intel.ammo??'—'}</span></span>}
     <CardReadout slot={r.slot} hp={hp} hidden={hidden} reported={!!intel} exposure={exposure||0}
       label={operator?(hidden?(intel?Math.ceil(intel.hp):'—'):air?'机库':dead?'阵亡':Math.ceil(r.hp)):air&&player?'指挥手':air&&metadata?.driver?'空中':robotName(r)}
-      level={!operator&&!hidden&&metadata?.map!==RMUL_MAP?r.level||1:undefined} ammo={hidden?intel?.ammo??undefined:r.ammo}
+      level={!hidden&&(!operator||r.role==='heavy')&&metadata?.map!==RMUL_MAP?shownLevel(r,metadata?.season??frameSeason({court:{name:metadata?.map??''}})):undefined} ammo={hidden?intel?.ammo??undefined:r.ammo}
       stars={metadata?.map!==RMUL_MAP&&!hidden&&(r.role==='engineer'||r.role==='heavy'&&r.launcher!=='installed'&&r.launcher!=='fitted')
         ?assemblies.reduce((mask,n,i)=>n?mask|(1<<i):mask,0):undefined}
       flying={fleet?fleet.filter(d=>d.state==='flying').length+'/'+fleet.filter(d=>d.state!=='disabled').length:undefined}
@@ -247,8 +377,7 @@ function sameCard(a:CardProps,b:CardProps){
 }
 const BroadcastCard=memo(RobotCard,sameCard);
 
-function Tickers({frame,team,fpv}:{frame:Frame;team:TeamId;fpv?:Robot}){
-  if(fpv&&team!==fpv.team)return null;
+function Tickers({frame,team}:{frame:Frame;team:TeamId}){
   const s=frame.runes?.[team],rows:{icon:string;text:string;time:number;precise?:boolean}[]=[];
   if(s?.status==='active'&&(s.active_until??0)>frame.time){const t=(s.active_until||0)-frame.time;rows.push(s.mode==='large'?{icon:'✷',text:`攻击×${s.attack||1}，防御+${Math.round((s.defense||0)*100)}%，热量冷却×${s.cooling||1}`,time:t}:{icon:'✷',text:'全队获得防御加成 +25%',time:t});}
   if(s?.status==='activating'){
@@ -256,12 +385,14 @@ function Tickers({frame,team,fpv}:{frame:Frame;team:TeamId;fpv?:Robot}){
     const text=s.mode==='large'?`大能量机关 · ${s.rounds+Number(pair)}/5 组${pair?' · 补射':''}`:`小能量机关 · ${s.hit_count}/5 臂`;
     rows.push({icon:'◎',text:switching?text+' · 换靶':text,time:left,precise:true});
   }
-  const op=frame.outposts?.[team];if(op&&op.hp<=0&&op.rebuild&&(!fpv||op.rebuild.robot===fpv.id))rows.push({icon:'⚒',text:'前哨站重建中',time:Math.max(0,(op.rebuild.required||0)-(op.rebuild.elapsed||0))});
+  const op=frame.outposts?.[team];if(op&&op.hp<=0&&op.rebuild)rows.push({icon:'⚒',text:'前哨站重建中',time:Math.max(0,(op.rebuild.required||0)-(op.rebuild.elapsed||0))});
   return <div className={`bc-tickers ${team}`}>{rows.map((r,i)=><div key={i} className="bc-ticker" data-team-label={TEAM_LABEL[team]}><span className="bc-ticker-icon">{r.icon}</span><span>{r.text}</span><b>{r.precise?r.time.toFixed(1):Math.ceil(r.time)}s</b></div>)}</div>;
 }
 
 
 function ToastIcon({kind}:{kind?:Callout['icon']}){
+  if(kind==='dart')return <svg viewBox="0 0 48 48"><path d="M4 44L17 16 23 18 36 3 45 12 30 25 32 31Z"/><path d="M5 26L8 12 18 8ZM23 43L40 30 36 40Z"/></svg>;
+  if(kind==='radar')return <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="currentColor" strokeWidth="3"/><path d="M22 2h4v12h-4zM22 34h4v12h-4zM2 22h12v4H2zM34 22h12v4H34z"/><circle cx="24" cy="24" r="5"/></svg>;
   if(kind==='revive')return <svg viewBox="-50 -50 100 100"><path d="M-12-36H12V-12H36V12H12V36H-12V12H-36V-12H-12Z"/></svg>;
   if(kind==='rune')return <svg viewBox="-50 -50 100 100">{[0,1,2,3,4].map(i=><path key={i} transform={`rotate(${i*72})`} d="M-7 -12 L-9 -44 L9 -44 L7 -12 Z"/>)}<circle r="12"/></svg>;
   if(kind==='outpost')return <svg viewBox="-50 -50 100 100"><path d="M-14 40 L-8 -30 L8 -30 L14 40 Z"/><rect x="-22" y="-42" width="44" height="10"/></svg>;
@@ -314,10 +445,61 @@ function ribbon(frame:Frame,headline:ReturnType<BroadcastDirector['headline']>,i
     images={images} age={age} duration={KILL_BANNER_MS} paused={paused} recorded={recorded}/>;
 }
 
+function DartStock({frame,team}:{frame:Frame;team:TeamId}){
+  const d=frame.darts?.[team];
+  if(!d||d.phase==='disabled'||!Number.isFinite(d.remaining))return null;
+  return <div className={`bc-dart-stock ${team}`} role="img" aria-label={`${TEAM_LABEL[team]}剩余飞镖 ${d.remaining} 枚`}>
+    <svg viewBox="0 0 44 36" aria-hidden="true">
+      <g transform="rotate(-34 22 18)" fill="currentColor">
+        <path d="M4 15 1 7h8l9 7h11l13 4-13 4H18l-9 7H1l3-8Z"/>
+        <path fill="white" d="M6 16h22v4H6zm24-1 10 3-10 3Z"/>
+        <path d="M2 17h6v2H2z"/>
+      </g>
+    </svg>
+    <span>{[0,1,2,3].map(i=><i key={i} className={i<d.remaining?'loaded':''}/>)}</span>
+  </div>;
+}
+
+function MatchNotices({frame,director,now,scoreOnly=false}:{frame:Frame;director:BroadcastDirector;now:number;scoreOnly?:boolean}){
+  const [banner]=director.active('banner',now),[toast]=director.active('toast',now);
+  const card=toast&&<div key={toast.key} className={`bc-toast ${toast.team}`}>
+    <span className="bc-toast-icon"><ToastIcon kind={toast.icon}/></span>
+    <div><strong>{toast.title}</strong><div className="bc-chips">{toast.chips?.map(c=><span key={c}>{c}</span>)}</div></div>
+  </div>;
+  const gates=isLeague(frame)?[]:TEAMS.filter(team=>{
+    const phase=frame.darts?.[team]?.phase;
+    return phase==='opening'||phase==='open';
+  });
+  return <>
+    {!isLeague(frame)&&<div className="bc-team-timers">{TEAMS.map(team=><Tickers key={team} frame={frame} team={team}/>)}</div>}
+    {scoreOnly&&!isLeague(frame)&&TEAMS.map(team=><DartStock key={team} frame={frame} team={team}/>)}
+    {director.side.length>0&&<div className="bc-side-log" aria-label="战况记录">
+      {director.side.filter(row=>frame.time-row.time<5).map(row=>
+        <div key={row.key} className={row.team}><time>{row.stamp}</time>{row.text}</div>)}
+    </div>}
+    <div className="bc-notices" role="status">
+      {banner&&<div key={banner.key} className={`bc-banner ${banner.team}`}><span>{banner.title}</span></div>}
+    </div>
+    <div className="bc-footer">
+      {gates.length>0&&<div className="bc-gates" aria-label="飞镖闸门">{gates.map(team=>{
+        const d=frame.darts![team],left=Math.max(0,Math.ceil(d.phase_left));
+        return <div key={team} className={team}>
+          <svg viewBox="0 0 32 24" aria-hidden><path fill="currentColor" d="M1 20 7 2h7l-2 18zm19 0L18 2h7l6 18zM1 22h30v2H1z"/></svg>
+          <span>{TEAM_LABEL[team]}{gates.length===1?'飞镖闸门':''}距{d.phase==='opening'?'开启':'关闭'}</span>
+          <b>{String(Math.floor(left/60)).padStart(2,'0')}:{String(left%60).padStart(2,'0')}</b>
+        </div>;
+      })}</div>}
+      {card&&<div className="bc-toasts" role="status">{card}</div>}
+      {!scoreOnly&&<div className="bc-plate"><span>{isLeague(frame)?'高校联盟赛 · 3V3':'对抗赛 · 策略联赛'}</span><b>ROBOMASTER {frameSeason(frame)}</b></div>}
+    </div>
+  </>;
+}
+
 export function WatchScore({frame,metadata=null,director,fpvId}:{frame:Frame;metadata?:Metadata|null;director?:BroadcastDirector;fpvId?:string}){
   return <Stage compactable minHeight={840}>
     <BroadcastTop frame={frame} metadata={metadata} round={isLeague(frame)?'Round 1/1':'RMUC '+frameSeason(frame)} pilot={null}/>
     {ribbon(frame,director?.headline(frame.time*1000,fpvId),{},true,true)}
+    {director&&<MatchNotices scoreOnly frame={frame} director={director} now={frame.time*1000}/>}
   </Stage>;
 }
 
@@ -364,7 +546,7 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
   // A stopped or disconnected feed still needs one wake-up per callout boundary.
   let wake=headline&&!paused?now+headline.remaining:Infinity;
   for(const item of director.items){
-    if(paused&&item.kind==='kill')continue;
+    if(paused)continue;
     const boundary=item.at>now?item.at:item.at+item.life;
     if(boundary>now)wake=Math.min(wake,boundary);
   }
@@ -375,15 +557,10 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
   },[wake]);
   const ghosts=useEnemyGhosts(frame,pilot);
   const compact=touch&&!!pilot&&frame.robots.some(r=>r.id===player&&r.role!=='aerial');
-  const banner=director.active('banner',now,fpv?.id).at(-1),toasts=director.active('toast',now,fpv?.id),kills=compact?[]:director.active('kill',now,fpv?.id).slice(-4);
-  const cards=(pilot?toasts:toasts.slice(-1)).map(toast=><div key={toast.key} className={`bc-toast ${toast.team}`}>
-    <span className="bc-toast-icon"><ToastIcon kind={toast.icon}/></span>
-    <div><strong>{toast.title}</strong><div className="bc-chips">{toast.chips?.map(c=><span key={c}>{c}</span>)}</div></div>
-  </div>);
+  const kills=director.active('kill',now).slice(-4);
   const image=(r?:Robot)=>r?images[r.id]??images[`${r.model_asset}|${r.team}`]:undefined,find=(id?:string)=>frame.robots.find(r=>r.id===id);
   // RMUC 2027: control positions decide base invulnerability; control degree decides timeouts.
   const league=isLeague(frame);
-  const season=frameSeason(frame);
   const radar=pilot?readRadar(frame,pilot):undefined;
   const armor=pilot&&!fpv?frame.adaptive_armor?.teams[pilot]:undefined;
   const notice=armor?.center_mm&&armor.selected_at!=null&&armor.fraction!=null&&frame.status==='running'&&
@@ -397,16 +574,13 @@ export function BroadcastHud({frame,metadata,stats,director,images,selected,onSe
       // values before comparing cards across referee ticks.
       const assemblies=stats.teams[team].assemblies.slice();
       return <div key={team} className={`bc-cards ${team}`}>
+      {!league&&<DartStock frame={frame} team={team}/>}
       {list.map(r=><BroadcastCard compact={compact} operator={pilot!==null} key={r.id} r={r} droneHP={r.model_slot?frame.robot_models?.[r.model_slot]?.drone?.impact_integrity:undefined} image={image(r)} selected={selected===r.id} onSelect={onSelect} assemblies={assemblies} metadata={metadata} hidden={pilot!==null&&pilot!==team} player={r.id===player} radar={radar} pinned={pin===r.id} buffs={pilot&&pilot!==team?[]:robotBuffs(r,frame)}/>)}
     </div>;})}
-    {!league&&<div className="bc-team-timers">{TEAMS.map(team=><Tickers key={team} frame={frame} team={team} fpv={fpv}/>)}</div>}
-    <div className="bc-notices" role="status">
-      <div className="bc-toasts">{cards}</div>
-      {banner&&<div key={banner.key} className={`bc-banner ${banner.team}`}><span>{banner.title}</span></div>}
-    </div>
+    <MatchNotices frame={frame} director={director} now={now}/>
     <div className="bc-killfeed">{kills.map(k=>{const killer=find(k.killer),victim=find(k.victim);
       return <KillRow key={k.key} team={k.team} from={killer?.team||other(k.team)} to={victim?.team||other(k.team)}
         fromImage={image(killer)} toImage={image(victim)} fromSlot={killer?.slot} toSlot={victim?.slot}/>;})}</div>
-    <div className="bc-mini">{notice}{mapVisible&&<MiniMap frame={frame} selected={selected} team={pilot||undefined} ghosts={pilot?ghosts:undefined} pin={pin} layered={!!pilot}/>}{pilot&&!touch&&<InputStrip/>}</div>    <div className="bc-plate"><span>{league?'高校联盟赛 · 3V3':'对抗赛 · 策略联赛'}</span><b>ROBOMASTER {season}</b></div>
+    <div className="bc-mini">{notice}{mapVisible&&<MiniMap frame={frame} selected={selected} team={pilot||undefined} ghosts={pilot?ghosts:undefined} pin={pin} layered={!!pilot}/>}{pilot&&!touch&&<InputStrip/>}</div>
   </Stage>;
 }

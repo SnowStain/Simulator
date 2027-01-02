@@ -76,6 +76,27 @@ for(const url of new Set([...designs,...catalog.builtin_skins.map(s=>s.asset),..
     }
   });
 }
+test('the dual arm supplies its live LI01 interval to neighbours without a duplicate halo',async()=>{
+  const url='/assets/robot-heavy-dual.glb',root=cloneForTeam(await load(url),'red');
+  const state=chassisLighting(root),rig=robotStrips(root,url),lit=[];
+  const batch=stripBatch(19,undefined,(a,b,w,c)=>lit.push([a.distanceTo(b),c.clone()]));
+  try{
+    root.updateMatrixWorld(true);
+    assert.equal(rig.health.mesh.parent.name,'DualBar');
+    for(const hp of [100,25,0]){
+      lit.length=0;
+      state.power(true,hp,100,hp===25);
+      rig.draw(batch);batch.commit();
+      assert.equal(batch.mesh.geometry.instanceCount,rig.windows.length);
+      assert.equal(lit.length,rig.windows.length+Number(hp>0));
+      if(hp){
+        assert.ok(Math.abs(lit[0][0]-.243*hp/100)<1e-6);
+        assert.equal(lit[0][1].g>lit[0][1].r,hp===25);
+      }
+    }
+  }finally{batch.dispose();}
+});
+
 for(const url of files)test('Continuous plate pairs, moving mounts and LI01 intervals '+url,async()=>{
   const template=await load(url);
   for(const team of ['red','blue']){

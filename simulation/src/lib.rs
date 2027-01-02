@@ -10,6 +10,8 @@ mod rmul_ai;
 mod rune_aim;
 mod rune_ai;
 pub mod uc_command;
+mod ai_difficulty;
+pub use ai_difficulty::{AiDifficulty, AI_DIFFICULTY_VERSION};
 pub use rune_ai::RunePlanner;
 mod adaptive_armor;
 mod physics;
@@ -727,6 +729,7 @@ pub struct Engine {
     player_pickup_lift: bool,
     collected: BTreeMap<String, Vec<u32>>,
     uc_tactics: BTreeMap<String, String>,
+    ai_difficulty: [Option<AiDifficulty>; 2],
     commander_requests: std::collections::HashSet<String>,
     referee_recent_events: Vec<Value>,
     specs: BTreeMap<String, Spec>,
@@ -1666,6 +1669,7 @@ impl Engine {
             player_pickup_lift: false,
             collected: BTreeMap::new(),
             uc_tactics: Default::default(),
+            ai_difficulty: [None; 2],
             commander_requests: Default::default(),
             referee_recent_events: Vec::new(),
             robot_models,
@@ -2322,6 +2326,17 @@ impl Engine {
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(0.0, 200.0));
+        // Cancel a held solution before steering as soon as its face is lost.
+        if raw.get("plate_lock").is_some_and(|lock|!self.plate_lock_visible(&self.robots[i],lock)) {
+            a.aim=None;
+            a.pitch=self.robots[i].pitch;
+            a.fire=false;
+            let fields=a.rpc.as_object_mut().unwrap();
+            for name in ["plate_lock","aim","pitch","track_launcher","assist_range"] {
+                fields.remove(name);
+            }
+            a.rpc["fire"]=json!(false);
+        }
         if a.skill || raw.get("upgrade").filter(|v| !v.is_null()).is_some() {
             self.event("invalid_action",json!({"robot":id,"reason":"generic skills and coin upgrades do not exist in this rules profile"}));
         }

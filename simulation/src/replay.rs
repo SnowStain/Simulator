@@ -153,7 +153,13 @@ pub fn verify(path: &Path) -> Result<Value, String> {
             }
         }
     }
-    let engine = super::initialize(&log.metadata)?;
+    let mut engine = super::initialize(&log.metadata)?;
+    if let Some(level) = log.metadata.get("ai_difficulty").filter(|v| !v.is_null()) {
+        if log.metadata["ai_difficulty_version"] != rmuc_sim::AI_DIFFICULTY_VERSION {
+            return Err("Unsupported AI difficulty version".into());
+        }
+        engine.set_ai_difficulty(serde_json::from_value(level.clone()).map_err(|e| e.to_string())?);
+    }
     if log.metadata["engine_hash"] != engine.engine_hash() {
         return Err("Replay was recorded with a different Rust engine build".into());
     }

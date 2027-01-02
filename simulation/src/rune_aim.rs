@@ -42,7 +42,8 @@ impl Engine {
         // observation fixed throughout the flight-time solve.
         let phase = self.seed as f64 * 0.73 + i as f64 * 2.4 + arm as f64 * 1.7;
         let (side, up) = rune_detection_bias(phase, now);
-        let bias = Vector3::new(-facing.y, facing.x, 0.0) * side + Vector3::z() * up;
+        let bias = Vector3::new(-facing.y, facing.x, 0.0) * side + Vector3::z() * up
+            + crate::vision::detector_error(r,Vector3::from(self.rune_target_points(&r.team)[arm]));
         // The published angle is already at the end of this tick. Predict
         // the moving face at the crossing time, including fractional ticks.
         let next = now + DT;
@@ -208,6 +209,11 @@ mod tests {
                 m.rune_angle = std::f64::consts::FRAC_PI_2
                     - r.lit[0] as f64 * std::f64::consts::TAU / 5.0
                     - m.rune_direction * m.rune_motor_integral(m.time(), m.time() + 16.0 * DT);
+                // The raised lamp is outside the 6 mm sensor at neutral pitch.
+                // Require an operator slew before requesting this high lock.
+                assert!(!m.pilot_rune_visible(&key,r.lit[0]));
+                m.robots[i].pitch=15_f64.to_radians();
+                assert!(m.pilot_rune_visible(&key,r.lit[0]));
             }
             let lock = json!({"arm":r.lit[0],"hit_deadline":r.hit_deadline,"pair_deadline":r.pair_deadline,
                               "last_shot_time":m.robots[i].last_shot_time});

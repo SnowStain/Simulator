@@ -19,6 +19,7 @@ export const lobScope = {
 // Per-draw aiming geometry in simulation coordinates.
 type Point=[number,number,number];
 export type VisionPose={
+  focalMm?:import('./hikOptics').FocalMm;
   eye:Point;forward:Point;up:Point;muzzle:Point;
   hasRig?:(id:string)=>boolean;
   blocked?:(point:Point,target?:string,visible?:(point:Point)=>boolean,center?:Point,face?:number,u?:number,v?:number)=>boolean;

@@ -24,14 +24,12 @@ export function GhostControls({ready,ghost}:{ready:boolean;ghost:()=>ReturnType<
           <Hold label="下降" action={down=>ghost()?.hold('KeyC',down)}/>
         </div>
       </div>}
-      {!touch&&<div className="ghost-guide">
-        <b>点击画面</b> 鼠标转向　<b>WASD</b> 穿行　<b>F / C</b> 升降　<b>Shift</b> 加速　<b>R</b> 复位　<b>Esc</b> 释放鼠标
-      </div>}
   </>;
 }
 export const views:[CameraMode,string][]=[['ghost','幽灵'],['orbit','环绕'],['top','俯视'],['follow','跟随'],['fpv','第一视角']];
 
-export function WatchControls({canvas,frame,mode,setMode,focus,setFocus,images={},side,setSide,actions=[]}:{
+export function WatchControls({history,canvas,frame,mode,setMode,focus,setFocus,images={},side,setSide,actions=[]}:{
+  history?:import('./broadcast').BroadcastDirector['history'];
   canvas:RefObject<HTMLCanvasElement|null>;frame:Frame;mode:CameraMode;setMode:(mode:CameraMode)=>void;
   focus:string;setFocus:(id:string)=>void;images?:Record<string,string>;side?:number;setSide?:(side:number)=>void;actions?:Action[];
 }){
@@ -39,7 +37,7 @@ export function WatchControls({canvas,frame,mode,setMode,focus,setFocus,images={
   if(!target)return null;
   const cameras=mode==='fpv'&&target.role==='aerial'&&target.model_slot!==2764&&setSide;
   return <>
-    <BattleReport spectate frame={frame} robot={target} images={images} pin={null} onPin={noop}/>
+    <BattleReport spectate history={history} frame={frame} robot={target} images={images} pin={null} onPin={noop}/>
     {mode==='ghost'&&<GhostControls ready ghost={()=>GhostCamera.forCanvas(canvas.current)}/>}
     {!touch&&<WatchWheel canvas={canvas} mode={mode} actions={[
       ...views.map(([id,label])=>({label,current:mode===id,run:()=>setMode(id)})),

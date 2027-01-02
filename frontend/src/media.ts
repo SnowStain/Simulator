@@ -472,7 +472,9 @@ export class SoulAudio {
     return ()=>{active=false;window.clearTimeout(fallback);this.cancelFinish();};
   }
   private syncAnnouncements(){const c=this.context;if(!this.enabled||!c||this.paused||c.state!=='running'||this.announcementVoice)return;
-    while(this.announcementQueue.length&&c.currentTime-this.announcementQueue[0].queuedAt>8)this.announcementQueue.shift();
+    // Use the HUD's four-second queue limit. A wipe has a second slot
+    // following the three-second kill animation.
+    this.announcementQueue=this.announcementQueue.filter(r=>c.currentTime-r.queuedAt<=(r.announcement.cue==='aced'?7:4));
     const request=this.announcementQueue[0];if(!request)return;
     const buffer=this.announcementBuffers.get(request.announcement.cue);
     if(!buffer){const epoch=this.announcementEpoch;void this.loadAnnouncement(request.announcement.cue).then(ok=>{

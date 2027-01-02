@@ -328,3 +328,32 @@ test('ordered binary updates follow a replacement with different fields and pres
   assert.equal(states.at(-1).frame.robots[0].alive,true);
   conn.dispose();
 });
+
+test('binary v2 carries exact low bytes and rejects a truncated numeric patch',()=>{
+  for(const touch of [false,true]){
+    const {conn,sockets,states}=client(touch);
+    const stream=sockets[0];
+    assert.equal(stream.sent[0].pose_version,2);
+    function send(revision,width,low){
+      const header=Buffer.from(JSON.stringify({type:'snapshot',state:{match_id:'room',busy:true,
+        revision,base_revision:revision-1,frame:{tick:revision,status:'running'}}}));
+      const raw=Buffer.concat([Buffer.alloc(4),header,Buffer.from([2,2,width]),low,Buffer.alloc(3)]);
+      raw.writeUInt32LE(header.length);
+      const packet=Buffer.concat([Buffer.alloc(4),require('node:zlib').deflateRawSync(raw)]);
+      packet.writeUInt32LE(raw.length);
+      stream.onmessage({data:Uint8Array.from(packet).buffer});
+    }
+    const value=Buffer.alloc(8);
+    value.writeDoubleLE(200);
+    for(const width of [5,6,7]){
+      for(let i=0;i<width;i++)value[i]=(i+1)*width;
+      send(width-3,width,value.subarray(0,width));
+      assert.equal(states.at(-1).frame.robots[0].hp,value.readDoubleLE());
+      assert.equal(states[0].frame.robots[0].hp,200);
+    }
+    send(5,7,Buffer.alloc(1));
+    assert.equal(stream.readyState,3);
+    assert.equal(states.length,4);
+    conn.dispose();
+  }
+});

@@ -1,4 +1,5 @@
 import {HomeButton} from './player/MenuBar';
+import {difficultyName,type AiDifficulty} from './player/aiDifficulty';
 import {useCallback,useEffect,useRef,useState,type CSSProperties} from 'react';
 import {CourtScene} from './CourtScene';
 import {WatchScore,BroadcastDirector} from './broadcast';
@@ -24,7 +25,7 @@ import {SoulAudio} from './media';
 import type {ServerState,MatchEvent} from './types';
 
 const noop=()=>{};
-export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?:SoulAudio;onHome?:()=>void;match:string;onExit?:()=>void;thresholds?:number[]}){
+export default function HostWatch({audio,match,onExit,onHome,thresholds,difficulty}:{audio?:SoulAudio;onHome?:()=>void;match:string;onExit?:()=>void;thresholds?:number[];difficulty?:AiDifficulty}){
   const [mode,setMode]=useState<CameraMode>('ghost'),[focus,setFocus]=useState('');
   const [frame,setFrame]=useState<Frame>(),[online,setOnline]=useState(false),[ready,setReady]=useState(false);
   const [ended,setEnded]=useState('');
@@ -34,7 +35,8 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
   const [stats]=useState(()=>new MatchStats());
   const events=useRef<MatchEvent[]>([]);
   const [final,setFinal]=useState<ServerState>();
-  const post=usePlayerPost(final,false,events.current,stats,{},sound,undefined,onExit);
+  const [level]=useState(()=>difficulty?'AI '+difficultyName(difficulty):undefined);
+  const post=usePlayerPost(final,false,events.current,stats,{},sound,level,onExit);
   useEffect(()=>()=>{if(!audio)sound.dispose();},[sound,audio]);
   const canvas=useRef<HTMLCanvasElement|null>(null);
   const mount=useCallback((node:HTMLCanvasElement)=>{canvas.current=node;},[]);
@@ -86,7 +88,7 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
         if(!next.busy)setFinal({...next,metadata:null});
       }
       if(!next.busy)setEnded('本局已结束');
-    },setOnline,remote?{hello:{match_id:match},expired:()=>setEnded('观战席已满或比赛已结束，请返回房间查看')} : undefined);
+    },setOnline,{hello:{match_id:match,flow:true},mobileDelta:true,expired:()=>setEnded('观战席已满或比赛已结束，请返回房间查看')});
   },[match,remote,stats,director]);
   const onReady=useCallback(()=>setReady(true),[]);
   const target=frame?.robots.find(r=>r.id===focus)??frame?.robots[0];
@@ -110,7 +112,7 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
       {air&&fpv.model_slot!==2764&&<select aria-label="机库云台" value={side} onChange={e=>{
         const next=Number(e.target.value);gimbal.current.side=next;setSide(next);e.currentTarget.blur();
       }}>{sideNames.map((label,i)=><option key={label} value={i}>{label}</option>)}</select>}
-      <small role="status">{ended||(!online?'正在连接战场':ready?'实况画面':'正在加载场地')}</small>
+      <small role="status">{ended||(!online?'正在连接战场':ready?'实况画面':'正在加载场地')}{level&&' · '+level}</small>
       {frame&&stage&&<div className="watch-score">
         <b>{PLAYER_TEAM_NAMES.red}　{isLeague(frame)?formatControl(frame.teams.red.control):Math.round(frame.bases.red.hp)}</b>
         <strong>{(stage.stage==='countdown'?'倒计时 ':stage.lineup?'准备 ':'自检 ')+Math.ceil(stage.remaining)}</strong>
@@ -133,7 +135,7 @@ export default function HostWatch({audio,match,onExit,onHome,thresholds}:{audio?
             maxHP={frame.robot_models?.[fpv.model_slot??fpv.slot]?.drone?.impact_integrity??Math.max(0,...(fpv.drones??[]).map(d=>d.integrity))}/>
         </div></div>:
         <SpectatorCockpit frame={frame} robot={fpv} thresholds={thresholds??levels} portrait={portrait}/>)}
-      {frame&&ready&&!stage&&!ended&&<WatchControls {...{canvas,frame,mode,setMode,focus,setFocus,side}} setSide={i=>{gimbal.current.side=i;setSide(i);}}/>}
+      {frame&&ready&&!stage&&!ended&&<WatchControls history={director.history} {...{canvas,frame,mode,setMode,focus,setFocus,side}} setSide={i=>{gimbal.current.side=i;setSide(i);}}/>}
     </div>
   </section>;
 }

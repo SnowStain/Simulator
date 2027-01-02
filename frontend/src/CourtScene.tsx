@@ -49,9 +49,11 @@ import {fpvResolutionScale} from './logistics';
 import {bindGroundOptics,groundNear,rideLens,visionObstacles,warmSight,type GroundPose} from './groundOptics';
 import {bindLensClearance} from './lensClearance';
 import {lobScope,pilotAim,tdtSight,groundSight,visionSight} from './scope';
+import {detectorFov} from './hikOptics';
 import {bindTdtSightMask,tdtClearRadius} from './tdt';
 import {useSightRenderer,advanceSight} from './sight';
 import {firstPersonBlur} from './firstPersonBlur';
+import {matchBloom} from './matchBloom';
 import {bindLobSight} from './lobSight';
 import {legRig,poseLegs,applyArmorNumber} from './robotRig';
 import {bindBalanceFall} from './balanceFall';
@@ -80,6 +82,7 @@ import {createTechCore} from './techCore';
 import {bindStepFloorPaint,fieldFinish} from './fieldSurfaces';
 import {bindFieldBake,preloadFieldBake,preloadLeagueBake} from './fieldBake';
 import {CourtLighting,ArmourHalos,activeLights,fieldLighting} from './courtLighting';
+import {matchWhiteBalance} from './hallCues';
 
 type Controls=React.ElementRef<typeof OrbitControls>;
 // Default framing of the rulebook broadcast: elevated over the long side, field below the scoreboard.
@@ -184,7 +187,7 @@ function useAsset(url:string,team?:TeamId,part?:THREE.Object3D,originalBase?:THR
       clone.traverse(o=>{
         if(o instanceof THREE.Mesh&&o.material instanceof THREE.MeshStandardMaterial){
           if(o.material.name==='TeamGlowOutpost'||o.name==='DartGuideLight')o.material.toneMapped=false;
-          if(o.material.name==='TeamGlowOutpost')o.material.emissiveIntensity=1;
+          if(o.material.name==='TeamGlowOutpost')o.material.emissiveIntensity=1.48;
         }
       });
       return clone;
@@ -286,8 +289,12 @@ function RobotModel({matrixArmor,exterior,privateRig,keyId,localRig,groundView,m
     updateDetail.current=select;
     const unbatch=uploaded?undefined:batchMatchJoints(asset,url===HEAVY_DUAL,lens,maxVertexUniforms);
     const restore=!uploaded&&options.effects!=='low'&&bindVenueMetal(asset,bounce.atlas,!finals,false,finals&&!touch?activeLights:undefined);
+    const releaseLight=bounce.vehicles.bind(id,custom?.root??asset);
+    if(group.current)bounce.casters.set(id,group.current);
     return ()=>{
+      bounce.casters.delete(id);
       updateDetail.current=null;
+      releaseLight();
       if(restore)restore();
       unbatch?.();select.reset();clearPlates?.();clearNumbers();
     };
@@ -841,7 +848,7 @@ function LeagueMap({frame,feed,bounce}:{bounce:FieldLight;frame:Frame;feed:Mutab
     const atlas=bindFieldBake(field.root,bake);
     const finish=fieldFinish(field.root,court.width,court.height,options.effects!=='low');
     if(finish)for(const [material,kind] of finish.surfaces){
-      bounce.bind(material,{...finish,stepFloor:true,league:true},kind);
+      bounce.bind(material,{...finish,stepFloor:true,league:true,markings:field.markings},kind);
       material.needsUpdate=true;
     }
     const clearance=bindLensClearance(field.root,court.width,court.height);
@@ -945,7 +952,9 @@ function introCamera(shot:IntroShot,u:number,frame:Frame,camera:THREE.Camera,loo
 }
 function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,onRender,shot,pilot,mobile,driverLens,driverLight,guide,transfer}:{exteriorAngle?:number;aimPreview?:boolean;mode:CameraMode;selected:string;feed:MutableRefObject<RenderFeed>;audio?:SoulAudio;onCanvas:(canvas:HTMLCanvasElement)=>void;onRender:()=>void;shot?:IntroShot|PostShot|null;pilot?:string|null;mobile:MobileFrames|null;driverLens?:THREE.Frustum;driverLight?:FieldLight['cues']['uDriverView'];guide?:GuideTarget;transfer?:SeatTransfer}){
   const {camera,gl,size}=useThree(),controls=useRef<Controls>(null),target=useMemo(()=>new THREE.Vector3(),[]);const previousMode=useRef('');
-  const renderSight=useSightRenderer(!!pilot);
+  const bloom=useMemo(()=>matchBloom(options.effects==='low'||touch),[gl]);
+  useEffect(()=>{bloom.warm(gl);return ()=>bloom.dispose();},[gl,bloom]);
+  const renderSight=useSightRenderer(!!pilot,bloom.draw);
   const blur=useMemo(()=>firstPersonBlur(options.motionBlur),[gl]);
   const reduced=useMemo(()=>window.matchMedia('(prefers-reduced-motion: reduce)'),[]);
   useEffect(()=>{
@@ -1035,19 +1044,24 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
     // Reset first: every branch below either leaves the camera on a spectator/third-person pose or
     // marks it as the cockpit lens, so the resolution controller reads the truth for this frame.
     firstPerson.current=false;
-    if(driverLight)driverLight.value=0;
     if(pilot)groundSight.id='';
     // Restore the normal depth range even on a cut to the intro or commander view.
-    const driving=mode==='fpv'&&!station&&!shot?feed.current.frame:null;
+    const {frame,prematch}=feed.current;
+    const driving=mode==='fpv'&&!station&&!shot?frame:null;
     const driver=driving?.robots.find(r=>r.id===selected);
     const cam=camera as THREE.PerspectiveCamera;
     const lens=driver?groundLenses.get(feed):undefined;
+    const inspecting=exteriorAngle!==undefined&&!!lens&&!!driver&&mode==='fpv'&&pilot===selected;
+    // Set the hall before any camera returns early. Lighting never enables cockpit effects.
+    if(driverLight)driverLight.value=shot||inspecting?0:
+      matchWhiteBalance(frame?.status,prematch?.stage,!!driver);
     // Publish the detector before the video camera is leveled or scoped.
     if(pilot){
       visionSight.id='';
       if(lens?.detectorReady&&driving&&driver?.id===pilot&&driver.alive){
         const dx=driving.court.width/2,dz=driving.court.height/2;
         const {eye,forward,up,muzzle}=visionSight;
+        visionSight.focalMm=lens.focalMm;
         eye[0]=lens.vision.x+dx;eye[1]=lens.vision.z+dz;eye[2]=lens.vision.y;
         forward[0]=lens.visionForward.x;forward[1]=lens.visionForward.z;forward[2]=lens.visionForward.y;
         up[0]=lens.visionUp.x;up[1]=lens.visionUp.z;up[2]=lens.visionUp.y;
@@ -1088,8 +1102,7 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
     let boreReference:THREE.Vector3|undefined;
     const scoped=mode==='fpv'&&driver?.alive&&lobScope.active;
     const inspectAim=aimPreview&&mode==='fpv'&&lens?.detectorReady&&pilot===selected;
-    const inspecting=exteriorAngle!==undefined&&!!lens&&!!driver&&mode==='fpv'&&pilot===selected;
-    const fov=inspecting?35:inspectAim?60:mode==='fpv'?FPV_FOV:BROADCAST_FOV;
+    const fov=inspecting?35:inspectAim&&lens?.focalMm?detectorFov(lens.focalMm,cam.aspect):mode==='fpv'?FPV_FOV:BROADCAST_FOV;
     const far=mode==='fpv'?160:220;
     if(cam.fov!==fov||cam.far!==far){cam.fov=fov;cam.far=far;cam.updateProjectionMatrix();}
     // Every mode below writes its own camera pose; `settle` then eases out of the pose the previous
@@ -1157,7 +1170,6 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
       const own=pilot&&pilot===r.id;
       const was=feed.current.previous?.robots.find(o=>o.id===r.id)||r,alpha=liveAlpha(feed.current);
       firstPerson.current=true;
-      if(driverLight&&f.status!=='finished')driverLight.value=1;
       if(lens){
         // No second smoothing, world-up lookAt or extra pitch shake on a rigid mount.
         blendQ.t=1;
@@ -1258,7 +1270,6 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
       camera.lookAt(look);
       boreReference=undefined;
       firstPerson.current=false;
-      if(driverLight)driverLight.value=0;
     }else outside.current=undefined;
     if(inspectAim&&lens){
       camera.position.copy(lens.vision);
@@ -1396,7 +1407,11 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
     let motionBlur=false;
     if(station&&hangar&&f.frame&&!transfer&&!commandCamera?.active){
       blur.reset();
+      const single=f.hangarGimbal?.mode!=='wall'&&f.hangarGimbal?.mode!=='map';
+      bloom.begin(single);
       station.draw(gl,scene,f.frame,hangar,size.width,size.height,f.hangarGimbal);
+      // Keep the four independent monochrome feeds isolated at their seams.
+      if(single)bloom.draw(gl);
     }
     else {
       if(driverLens){
@@ -1404,6 +1419,7 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
         driverLens.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
       }
       const driving=!touch&&!!pilot&&mode==='fpv'&&firstPerson.current&&!station&&!shot&&!transfer&&!!f.frame&&!isLeague(f.frame);
+      bloom.begin(true);
       renderSight(scene as THREE.Scene,camera as THREE.PerspectiveCamera,FPV_FOV,mode==='fpv'&&!transfer,driving);
       const moving=firstPerson.current&&!station&&!shot&&!transfer&&blend.current.t===1&&!reduced.matches&&
         !lobScope.active&&lobScope.optic===0&&!document.hidden;
@@ -1442,7 +1458,8 @@ function Director({exteriorAngle,aimPreview,mode,selected,feed,audio,onCanvas,on
     // Copy the just-rendered frame synchronously, before WebGL releases its buffer.
     onRender();
   },1);
-  return <OrbitControls ref={controls} enabled={(mode==='orbit'||(mode==='follow'&&!pilot))&&!shot} enablePan={mode!=='follow'} onStart={()=>{if(mode==='follow'&&!pilot){followOrbit.current=true;blend.current.t=1;controls.current?.target.copy(target);}}} enableDamping dampingFactor={.075} maxPolarAngle={Math.PI*.47} minDistance={1.5} maxDistance={72} target={BROADCAST_TARGET}/>;
+  return <><primitive object={bloom.gate}/>
+    <OrbitControls ref={controls} enabled={(mode==='orbit'||(mode==='follow'&&!pilot))&&!shot} enablePan={mode!=='follow'} onStart={()=>{if(mode==='follow'&&!pilot){followOrbit.current=true;blend.current.t=1;controls.current?.target.copy(target);}}} enableDamping dampingFactor={.075} maxPolarAngle={Math.PI*.47} minDistance={1.5} maxDistance={72} target={BROADCAST_TARGET}/></>;
 }
 
 class SceneBoundary extends Component<{children:ReactNode;onRetry:()=>void;audio?:SoulAudio},{failed:boolean}>{
@@ -1612,8 +1629,6 @@ function CourtSceneView({matchId,exteriorAngle,aimPreview,rigs,driverKey,frame,f
   useLayoutEffect(()=>{if(!post)lastLens.current=liveLens;},[post,liveLens]);
   const driverLens=post?lastLens.current:liveLens;
   const bounce=useMemo(()=>fieldLighting(frame.robots.length),[frame.robots.length]);
-  // RMUL uses its own venue lighting. Only the strip shader needs its driver cue.
-  const stripView=useMemo(()=>league?{value:0}:bounce.cues.uDriverView,[league,bounce]);
   function retry(){useGLTF.clear([STATION_ASSET,DART_ASSET]);for(const url of new Set([STEP_FIELD,STEP_OUTPOST,BASE_RECEIVER,runeAsset(frame)??STEP_RUNE,...Object.values(frame.court.structure_assets||{}),...frame.robots.map(r=>r.model_asset||`/assets/robot-${r.role}.glb`),...frame.robots.filter(r=>r.drones?.length&&r.model_asset).map(r=>r.model_asset!.replace('/robot-','/drone-'))]))useGLTF.clear(robotAssetUrl(url));}
   // Select once per quality preset. A camera cut must keep the shadow
   // program compiled during warm-up, including when a new caster appears.
@@ -1650,9 +1665,9 @@ function CourtSceneView({matchId,exteriorAngle,aimPreview,rigs,driverKey,frame,f
         names:[...stems].sort((a,b)=>b[1]-a[1]).slice(0,20),
       };
     };}}>
-    <CourtLighting league={league} season={frameSeason(frame)} feed={feed} cues={bounce.cues}
+    <CourtLighting league={league} season={frameSeason(frame)} feed={feed} cues={bounce.cues} castMatrix={bounce.castMatrix}
       segment={shot&&'segment' in shot?shot.segment:undefined} finishStart={post?.kind==='finish'?post.start:undefined}/>
-    <ArmourHalos lighting={bounce} feed={feed} driver={stripView}/>
+    <ArmourHalos lighting={bounce} feed={feed}/>
     {league?<LeagueVenue light={bounce.screen} matchId={matchId??''} feed={feed} cues={bounce.cues}/>:<Venue season={frameSeason(frame)} court={frame.court} cues={bounce.cues} atlas={bounce.atlas}/>}
     {!shot&&!transfer&&jumpMarks&&isJumpView(frame,mode,selected,pilot)&&
       <JumpApproach court={frame.court} feed={feed} pilot={selected} enabled={jumpMarks}/>}
@@ -1686,7 +1701,7 @@ function CourtSceneView({matchId,exteriorAngle,aimPreview,rigs,driverKey,frame,f
     {flight&&<GuideFlight flight={flight}/>}
     {guideTarget&&!flight&&!transfer&&<AimMarker target={guideTarget}/>}
     <Director exteriorAngle={exteriorAngle} aimPreview={aimPreview} mobile={mobile} driverLens={driverLens} mode={mode} selected={selected} feed={feed} audio={audio} onCanvas={onCanvas} onRender={onRender} shot={shot} pilot={pilot}
-      driverLight={stripView} guide={guideTarget} transfer={transfer}/>
+      driverLight={bounce.cues.uDriverView} guide={guideTarget} transfer={transfer}/>
   </Canvas></SceneBoundary>;
 }
 // The scene only needs a new React pass when its structure changes (match, lineup, camera mode);

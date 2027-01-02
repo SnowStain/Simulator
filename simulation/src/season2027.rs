@@ -82,6 +82,11 @@ pub struct Drone {
     pub index: u32,
     #[serde(default)]
     pub assignment: Option<String>,
+    /// Set only by a host-generated order. Manual orders resume the normal autopilot.
+    #[serde(skip)]
+    pub(crate) air_skill: Option<crate::AiDifficulty>,
+    #[serde(skip)]
+    pub(crate) guard: Option<Box<darts2027::DartGuard>>,
     /// Physical distance from the deck to this lift, independent of flight altitude.
     #[serde(default)]
     pub lift_drop_m: f64,
@@ -125,6 +130,8 @@ pub struct Drone {
     pub(crate) departure: Option<[f64; 3]>,
     #[serde(skip)]
     run: Option<([f64; 3], f64)>,
+    #[serde(skip)]
+    pub(crate) rear_base: Option<&'static str>,
     pub battery_wh: f64,
     pub integrity: f64,
     pub strikes: u32,
@@ -175,6 +182,8 @@ pub fn make_drones(team: &str, slot: u32, design: &Value, court: &Court) -> Vec<
                 id: format!("{team}-{slot}-d{}", k + 1),
                 index: k as u32 + 1,
                 assignment: None,
+                air_skill: None,
+                guard: None,
                 is_as4, lift_progress: 0.,
                 deck_time: 0., grip: if is_as4 { 1. } else { 0. }, released_at: None, captured_at: None,
                 lift_drop_m: stroke,
@@ -194,6 +203,7 @@ pub fn make_drones(team: &str, slot: u32, design: &Value, court: &Court) -> Vec<
                 escape: None,
                 departure: None,
                 run: None,
+                rear_base: None,
                 battery_wh: n(drone, "battery_wh"),
                 integrity: n(drone, "impact_integrity"),
                 strikes: 0,
@@ -728,9 +738,7 @@ impl Engine {
                 a.heading = Some(a.aim.unwrap_or(r.aim));
             }
             if !self.robots[i].alive {
-                let fast = self.contacted_zone_2027(i, "supply", Some(&team))
-                    || self.bases[&team].hp < n(&self.rules["respawn"], "fast_when_base_hp_below");
-                let rate = if fast { n(&self.rules["respawn"], "fast_progress_per_s") } else { 1.0 };
+                let rate = self.free_revive_rate_2027(i);
                 self.robots[i].respawn_progress += rate * DT;
                 if self.robots[i].respawn_progress + 1e-8 >= self.robots[i].respawn_required {
                     if !self.robots[i].sentry_manual_confirmation || actions[i].rpc["confirm_revive"] == true {
@@ -813,7 +821,13 @@ impl Engine {
         self.radar.get_mut(&self.robots[i].team).unwrap().spent += total;
         Ok(())
     }
-    fn instant_revive_price_2027(&self, i: usize) -> f64 {
+    pub(super) fn free_revive_rate_2027(&self, i:usize)->f64 {
+        let team=&self.robots[i].team;
+        let fast=self.contacted_zone_2027(i,"supply",Some(team))
+            || self.bases[team].hp<n(&self.rules["respawn"],"fast_when_base_hp_below");
+        if fast {n(&self.rules["respawn"],"fast_progress_per_s")}else{1.}
+    }
+    pub(super) fn instant_revive_price_2027(&self, i: usize) -> f64 {
         (self.time() / 60.0).ceil() * 80.0 + self.xp_level(i) as f64 * 20.0
     }
     fn instant_revive_order_2027(&mut self, i: usize, fee: f64) -> Result<f64, String> {
@@ -828,6 +842,9 @@ impl Engine {
         self.respawn_2027(i, true);
         Ok(total)
     }
+    pub(super) fn heal_cost_2027(&self) -> f64 {
+        50.0 + (self.time() / 60.0 * 20.0).ceil()
+    }
     fn heal_order_2027(&mut self, i: usize, fee: f64) -> Result<f64, String> {
         let r = &self.robots[i];
         if !r.alive {
@@ -840,7 +857,7 @@ impl Engine {
             return Err("远程补给需脱离交战 6 秒".into());
         }
         let now = self.time();
-        let cost = 50.0 + (now / 60.0 * 20.0).ceil();
+        let cost = self.heal_cost_2027();
         self.charge_order_2027(i, cost + fee)?;
         self.robots[i].pending_heal = Some(now + 6.0);
         self.event("remote_heal_ordered", json!({"robot":self.robots[i].id,"cost":cost,"due":now + 6.0}));
@@ -862,7 +879,7 @@ impl Engine {
             self.fully_controls(&format!("{owner}_outpost"), &r.team) && self.contacted_zone_2027(i, "outpost", Some(owner))
         })
     }
-    fn disengaged_2027(&self, i: usize) -> bool {
+    pub(super) fn disengaged_2027(&self, i: usize) -> bool {
         let r = &self.robots[i];
         r.alive && self.time() - r.last_shot_time >= 6.0 - 1e-8 && self.time() - r.last_damage_time >= 6.0 - 1e-8
     }
@@ -994,7 +1011,7 @@ impl Engine {
     fn rpc_error_2027(&mut self, i: usize, message: &str) {
         self.event("invalid_action", json!({"robot":self.robots[i].id,"reason":message}));
     }
-    fn can_local_buy_2027(&self, i: usize, by_commander: bool) -> bool {
+    pub(super) fn can_local_buy_2027(&self, i: usize, by_commander: bool) -> bool {
         let r = &self.robots[i];
         !r.weak
             && ((self.base_buffs_enabled(&r.team) && self.contacted_zone_2027(i, "base", Some(&r.team)))
@@ -1744,6 +1761,10 @@ impl Engine {
             let r = &self.robots[i];
             let Some(reserve) = loaded else { continue };
             if !a.fire || r.cooldown > 1e-8 { continue; }
+            // The camera, target or cover can move during the six physics steps.
+            if let Some(lock)=a.rpc.get("plate_lock") {
+                if !self.plate_lock_visible(r,lock) {continue;}
+            }
             // RMUL §§3.3.1, 3.3.6 count every detected shot. In particular the
             // confirmation round consumes heat and is subject to speed checks.
             if self.is_rmul() && r.launcher == "fitted" {
@@ -1761,6 +1782,18 @@ impl Engine {
                 continue;
             }
             let heavy = is_42(&r.role);
+            // While the legs pitch, the commanded world angle and actual bore
+            // can diverge between player frames. Wait for the servo to catch
+            // up within half a small plate before spending a round.
+            if matches!(r.design_slot(),305|2771) {
+                if let Some(range)=a.rpc["assist_range"].as_f64() {
+                    let (_,actual)=physics::muzzle(r);
+                    let yaw=a.aim.unwrap_or(r.aim);
+                    let desired=[yaw.cos()*a.pitch.cos(),yaw.sin()*a.pitch.cos(),a.pitch.sin()];
+                    let error=actual.iter().zip(desired).map(|(x,y)|(x-y).powi(2)).sum::<f64>();
+                    if error*range*range>(physics::SMALL_ARMOR_MM[1]/2000.).powi(2) {continue;}
+                }
+            }
             if let Some(target) = a.rpc.get("rune_target") {
                 // Check the physical muzzle after slew. Even a held input or
                 // multiple physics substeps can spend a click only once.
@@ -2147,21 +2180,33 @@ impl Engine {
                 }
                 let dr = dr.clone();
                 for plate in self.field_plates_2027(b, outpost) {
-                    let (u, v, depth) = structures::coordinates(&plate, [dr.x, dr.y, dr.z]);
-                    if depth < 0. || depth >= radius || u.abs() > plate.width / 2. + radius || v.abs() > plate.height / 2. + radius {
+                    let pos = [dr.x, dr.y, dr.z];
+                    let (u, v, depth) = structures::coordinates(&plate, pos);
+                    if depth < 0. { continue; }
+                    let (u, v, penetration, normal, contact) = if self.step_base_armor && !outpost && plate.face > 3 {
+                        // The centre can project outside both edges while the
+                        // leading rim presses the corner. Clip the patch there.
+                        if depth > 2.*radius || u.abs() > plate.width/2. + 2.*radius
+                            || v.abs() > plate.height/2. + 2.*radius { continue; }
+                        let Some(hit) = self.physics.as_ref().and_then(|w| w.drone_plate_contact(i, k, pos, &plate))
+                            else { continue };
+                        let at = hit.point1.coords.into();
+                        let (u, v, _) = structures::coordinates(&plate, at);
+                        (u, v, -hit.dist, hit.normal1.into_inner().into(), at)
+                    } else if depth >= radius || u.abs() > plate.width / 2. + radius || v.abs() > plate.height / 2. + radius {
                         continue;
-                    }
+                    } else { (u, v, radius - depth, plate.normal, plate.center) };
                     // The rotating outpost plate moves at omega x r.
                     let spin = if outpost && !b.rotation_stopped { 0.8 * std::f64::consts::PI * (now / 5.0).min(1.0) * self.rune_direction } else { 0.0 };
                     let (px, py) = (plate.center[0] - b.x, plate.center[1] - b.y);
                     let plate_v = [-spin * py, spin * px, 0.0];
                     let rel = [dr.vx - plate_v[0], dr.vy - plate_v[1], dr.vz - plate_v[2]];
-                    let approach = -(rel[0] * plate.normal[0] + rel[1] * plate.normal[1] + rel[2] * plate.normal[2]);
+                    let approach = -(rel[0] * normal[0] + rel[1] * normal[1] + rel[2] * normal[2]);
                     if approach <= 0. { continue; }
                     let dt = physics::PHYSICS_DT;
                     let peak_n = mass * approach * (1. + restitution) / dt;
                     if peak_n <= threshold { continue; }
-                    let compression = (radius - depth).min(approach * dt);
+                    let compression = penetration.min(approach * dt);
                     let patch_mm = 1000. * AerialImpact::patch_radius(&plate, u, v, radius, compression);
                     if patch_mm <= 0. { continue; }
 
@@ -2187,17 +2232,17 @@ impl Engine {
                         });
                     }
                     let d = &mut self.robots[i].drones[k];
-                    let delta = plate.normal.map(|x| x * (1. + restitution) * approach);
+                    let delta = normal.map(|x| x * (1. + restitution) * approach);
                     d.vx += delta[0];
                     d.vy += delta[1];
                     d.vz += delta[2];
-                    d.recover(now, &self.sim["drone_impact"], plate.normal);
+                    d.recover(now, &self.sim["drone_impact"], normal);
                     d.last_strike = now;
                     if let Some(world) = self.physics.as_mut() {
-                        // Resolve the offset between the guard contact and the plate centre.
-                        let arm = [(plate.center[0]-dr.x).clamp(-radius,radius),
-                                   (plate.center[1]-dr.y).clamp(-radius,radius),
-                                   (plate.center[2]-dr.z).clamp(-0.4*radius,0.4*radius)];
+                        // Apply the impulse at the contact offset on the guard.
+                        let arm = [(contact[0]-dr.x).clamp(-radius,radius),
+                                   (contact[1]-dr.y).clamp(-radius,radius),
+                                   (contact[2]-dr.z).clamp(-0.4*radius,0.4*radius)];
                         world.drone_impulse(i, k, delta, arm);
                     }
                     break;

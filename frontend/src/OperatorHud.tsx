@@ -5,6 +5,7 @@ import {cargoLabel,is42,isLeague,type Frame,type MatchEvent,type Robot,type Team
 import {balanceInfantry,lowersChassis,directFold,inBalanceStance,postureWindow,launcherStage} from './pilotHud';
 import {runeAvailability,runeOperator} from './pilotRune';
 import {clock} from './media';
+import {publicNotice,teamNotice} from './matchNotices';
 
 type Entry={key:number;stamp:string;text:string;tone?:'own'|'warn'};
 type Channel='system'|'unit';
@@ -14,42 +15,51 @@ type Channel='system'|'unit';
 export class OperatorJournal{
   system:Entry[]=[];
   unit:Entry[]=[];
+  history:Entry[]=[];
+  get recent(){return this.history.slice(-6).reverse();}
   private key=0;
   private burst?:{time:number;damage:number;hits:number;key:number};
   constructor(private team:TeamId,private slot:number){}
-  receive(events:MatchEvent[],frame:Frame){
-    if(!events.length)return;
+  receive(events:MatchEvent[],frame:Frame,transitions:readonly {text:string;team:TeamId;stamp:string}[]=[]){
+    if(!events.length&&!transitions.length)return;
     const me=frame.robots.find(r=>r.team===this.team&&r.slot===this.slot);
     if(!me||me.red_card)return;
     for(const e of events){
       const time=e.time??frame.time;
       const write=(channel:Channel,text:string,tone?:Entry['tone'])=>{
-        this[channel]=[...this[channel].slice(-3),{key:++this.key,stamp:clock(frame.duration-time).replace(/^0/,''),text,tone}];
+        const entry={key:++this.key,stamp:clock(frame.duration-time).replace(/^0/,''),text,tone};
+        this[channel]=[...this[channel].slice(-3),entry];
+        if(e.type!=='hit')this.history.push(entry);
       };
       const mine=e.robot===me.id;
-      if(!mine&&!(e.type==='destroy'&&e.killer===me.id))continue;
-      if(e.type==='ammo_purchase'&&e.amount!=null&&e.cost!=null)
-        write('system',`${me.slot} 号${e.remote?'远程':''}兑换 ${e.amount} 发 ${is42(me.role)?42:17} mm 弹丸，消耗 ${e.cost} 金币`,'own');
+      const owner=e.type==='ammo_purchase'?frame.robots.find(r=>r.id===e.robot):undefined;
+      if(owner?.team===me.team&&e.amount!=null&&e.cost!=null)
+        write('system',`${owner.slot} 号${e.remote?'远程':''}兑换 ${e.amount} 发 ${is42(owner.role)?42:17} mm 弹丸，消耗 ${e.cost} 金币`,'own');
       if(e.type==='destroy'){
         const bot=frame.robots.find(b=>b.id===e.robot);
         if(!bot)continue;
         const actor=frame.robots.find(b=>b.id===e.killer);
         const label=(b:Robot)=>(b.team==='red'?'红':'蓝')+b.slot+' 号';
         write('unit',actor?`${label(actor)} 击毁 ${label(bot)}`:`${label(bot)} 被击毁`,bot.team===this.team?'warn':'own');
+        continue;
       }
-
-      if(e.type==='hit'&&e.damage!=null){
+      if(mine&&e.type==='hit'&&e.damage!=null){
         const old=this.burst;
         const continued=old&&time>=old.time&&time-old.time<.55&&this.unit.at(-1)?.key===old.key;
         this.burst={key:this.key+1,time,damage:e.damage+(continued?old.damage:0),hits:1+(continued?old.hits:0)};
         if(continued)this.unit=this.unit.slice(0,-1);
         write('unit',`受到 ${this.burst.hits} 次命中，损失 ${Math.round(this.burst.damage)} 点生命值`,'warn');
       }
-      if(e.type==='respawn')write('unit',isLeague(frame)?'自动复活 · 回到己方补给区解除虚弱':e.instant?'满血复活':'免费复活 · 返回基地或补给区解除虚弱','own');
-      if(e.type==='unit_pickup')write('unit','已取出能量单元','own');
-      if(e.type==='launcher_installed')write('unit','42 mm 发射机构已定装','own');
-      if(e.type==='ammo_delivered'&&e.amount!=null)write('system',`弹药已送达 · +${e.amount} 发`,'own');
-      if(e.type==='remote_heal')write('system','回血补给已送达','own');
+      else if(mine&&e.type==='respawn')write('unit',isLeague(frame)?'自动复活 · 回到己方补给区解除虚弱':e.instant?'满血复活':'免费复活 · 返回基地或补给区解除虚弱','own');
+      else {
+        const text=publicNotice(e,frame)||teamNotice(e,frame,me.team);
+        if(text)write('system',text,e.team&&e.team!==me.team?'warn':'own');
+      }
+    }
+    for(const {stamp,text,team} of transitions){
+      const entry:Entry={key:++this.key,stamp,text,tone:team===me.team?'own':'warn'};
+      this.history.push(entry);
+      this.system=[...this.system.slice(-3),entry];
     }
   }
 }

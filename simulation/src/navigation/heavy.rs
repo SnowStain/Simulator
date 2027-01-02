@@ -28,6 +28,9 @@ fn merge(a: &mut V, b: V) {
 #[derive(Default)]
 pub(super) struct Heavy {
     nav: Nav,
+    goal: Option<P>,
+    corner: Option<P>,
+    mission: &'static str,
     clear_base: bool,
     first_departure: Option<f64>,
     outbound_seconds: Option<f64>,
@@ -47,12 +50,16 @@ pub(super) struct Heavy {
     since: f64,
     back: f64,
     centering: bool,
+    grip_adjust: usize,
     defense: Defense,
     heal: bool,
     task: &'static str,
     index: usize,
     arrived: Option<f64>,
     started: f64,
+    siege_anchor: Option<(P, f64)>,
+    detour: Option<(P, f64)>,
+    alternate: bool,
 }
 struct View<'a> {
     r: &'a V,
@@ -102,11 +109,7 @@ impl Heavy {
             self.nav = Nav::default();
             self.progress = V::Null;
             self.centering = false;
-            out["revive"] = json!(
-                !yes(&r["red_card"]) && t < 330.
-                    && rmuc_sim::paid_revive_ready(t, n(&r["death_time"]))
-                    && n(&eco["resources"]) >= (t / 60.).ceil() * 80. + n(&r["level"]) * 20. + 100.
-            );
+            out["revive"]=json!(order.job=="revive_paid");
             return out;
         }
         let frame = &a["assembly_frames"][team];
@@ -141,6 +144,13 @@ impl Heavy {
             order,
             state: self,
         };
+        v.state.goal=None;
+        v.state.corner=None;
+        v.state.mission="service";
+        if order.job!="siege" {
+            v.state.siege_anchor=None;
+            v.state.detour=None;
+        }
         merge(&mut out, v.task());
         let busy = out.as_object_mut().unwrap().remove("_busy") == Some(V::Bool(true))
             || yes(&out["pick_unit"])
@@ -148,13 +158,27 @@ impl Heavy {
             || yes(&out["install_launcher"])
             || yes(&out["assembly_confirm"])
             || !r["unit_pickup"].is_null();
-        if yes(&out["track_launcher"]) {
+        // The 2712 aims with its hull. Let the crossing finish its turn
+        // before either the local lock or the commander's watch takes yaw.
+        if v.dual && v.state.nav.crossing.is_some() && out["heading"].is_number() {
+            out["track_launcher"]=json!(false);
+            out["fire"]=json!(false);
+            out.as_object_mut().unwrap().remove("plate_lock");
+        } else if yes(&out["track_launcher"]) {
             out["heading"] = out["aim"].clone();
         }
-        if !busy && !yes(&r["weak"]) && !yes(&r["tipped"]) && out.get("rescue").is_none() {
+        if r["launcher"]=="installed" && !matches!(v.state.mission,"service"|"artillery"|"demolish"|"siege")
+            && !order.visible.is_empty() && !busy && !yes(&r["weak"]) && !yes(&r["tipped"]) && out.get("rescue").is_none() {
             v.state.defense.spin(o, r, false, &mut out);
         }
         out
+    }
+}
+impl Heavy {
+    pub fn preview(&self,here:P)->(&'static str,Vec<P>){
+        let Some(goal)=self.goal else {return ("service",vec![here]);};
+        if let Some(corner)=self.corner {return (self.mission,vec![corner,goal]);}
+        (self.mission,self.nav.preview(goal))
     }
 }
 impl View<'_> {
@@ -169,6 +193,7 @@ impl View<'_> {
     }
     fn drive(&mut self, goal: P, tolerance: f64) -> V {
         let (r, t, p) = (self.r, self.t, self.p);
+        self.state.goal=Some(goal);
         let gap = dist(p, goal);
         if gap <= tolerance {
             return json!({"move":[0.,0.]});
@@ -182,7 +207,9 @@ impl View<'_> {
                     r,
                     goal,
                     t,
-                    &mates.iter().collect::<Vec<_>>(),
+                    &mates.iter().chain(list(&self.o["enemies"]).iter().filter(|m|
+                        list(&self.o["vision"][r["slot"].to_string()]["enemies"]).contains(&m["id"])
+                    )).collect::<Vec<_>>(),
                 );
                 if s.nav.crossing.is_some() {
                     out["_busy"] = json!(true);
@@ -191,7 +218,7 @@ impl View<'_> {
             }
             s.nav = Nav::default();
         }
-        let mut m = self.approach.approach_move(r, goal);
+        let mut m = self.approach.approach_move(r, goal,&mut s.corner);
         let mut out = json!({});
         let heading = n(&r["heading"]);
         if t >= s.until {
@@ -252,7 +279,7 @@ impl View<'_> {
         if yes(&r["weak"]) {
             return self.drive(self.zone("supply"), 0.35);
         }
-        let (work, h) = self.dock();
+        let (mut work, h) = self.dock();
         if active(c) && (self.dual || c["difficulty"] != 4) {
             if c["difficulty"] == 4 {
                 self.state.tried = true;
@@ -263,6 +290,26 @@ impl View<'_> {
                 }
                 if self.dual && c["difficulty"] == 3 {
                     return self.dual_flip(h);
+                }
+                if !self.dual && c["difficulty"]==3 {
+                    // A side-mounted wrist can reach insertion but run out
+                    // of travel in P or Q. Move the chassis, not the core.
+                    const OFFSETS:[f64;7]=[0.,0.08,0.16,0.24,0.32,0.4,0.46];
+                    if c["blocked_reason"]=="arm_out_of_reach"
+                        && self.t-self.state.since>=1.5 && !self.state.progress.is_null() {
+                        self.state.grip_adjust=(self.state.grip_adjust+1)%OFFSETS.len();
+                        self.state.since=self.t;
+                        self.state.centering=true;
+                    }
+                    if self.state.grip_adjust>0 {
+                        let side=dot(sub(self.grip(),work),self.y).signum();
+                        let offset=OFFSETS[self.state.grip_adjust];
+                        work=plus(plus(work,-offset.min(0.05),self.x),side*offset,self.y);
+                        if c["blocked_reason"].is_null() {
+                            self.state.centering=false;
+                            return self.assemble(h);
+                        }
+                    }
                 }
                 if let Some(cmd) = self.realign(work, h) {
                     return cmd;
@@ -277,10 +324,25 @@ impl View<'_> {
             return self.assemble(h);
         }
         self.state.progress = V::Null;
+        self.state.grip_adjust=0;
         self.state.centering = false;
         self.state.back = 0.;
         let launcher = r["launcher"].as_str().unwrap_or("locked");
         self.state.rescue.retain(|_, start| t - *start <= 75.);
+        if launcher=="installed" && matches!(self.order.job,"suppress"|"demolish"|"siege") {
+            return self.combat();
+        }
+        if launcher=="installed" && self.order.job=="artillery" {
+            self.state.defense.end_duel();
+            self.state.mission="artillery";
+            self.state.heal=n(&r["hp"]) < n(&r["max_hp"])*if self.state.heal {0.78}else{0.3};
+            if self.state.heal {
+                self.state.mission="recover";
+                return self.drive(self.zone("supply"),0.35);
+            }
+            let goal=self.post();
+            return self.drive(goal,0.18);
+        }
         if self.count == 0 && launcher != "installing" {
             let tipped = list(&self.o["robots"])
                 .iter()
@@ -340,6 +402,7 @@ impl View<'_> {
         let level = if matches!(launcher, "installed" | "fitted") {
             let other = &self.o["assemblies"][self.other];
             if !self.dual
+                || self.count==0 && matches!(self.order.job,"cover"|"push"|"siege"|"base"|"regroup"|"rally")
                 || done(4)
                 || self.state.tried
                 || t >= 285.
@@ -540,7 +603,7 @@ impl View<'_> {
             s.since = self.t;
             s.progress = progress;
         }
-        if self.t - s.since >= 5. {
+        if self.t - s.since >= 5. && s.grip_adjust==0 {
             s.since = self.t;
             s.back = self.t + 0.55;
             s.centering = true;
@@ -685,21 +748,26 @@ impl View<'_> {
         let mut here = false;
         let mut nearest = self.zone("supply");
         let mut best = f64::INFINITY;
-        for (team, kind, radius) in [
-            (self.team, "base", 1.6),
-            (self.team, "supply", 1.),
-            (self.team, "high_point", 1.),
-            (self.team, "outpost", 1.),
-            (self.other, "outpost", 1.),
+        for (team, kind) in [
+            (self.team, "base"),
+            (self.team, "supply"),
+            (self.team, "high_point"),
+            (self.team, "outpost"),
+            (self.other, "outpost"),
         ] {
             let key = format!("{team}_{kind}");
             let pos = &self.o["positions"][&key];
             if kind == "outpost" && (pos["controller"] != self.team || pos["control"] != "full") {
                 continue;
             }
-            let p = zone(self.a, &key);
+            if kind=="base" && n(&self.o["darts"][team]["base_disabled_until"])>self.t {continue;}
+            let p = if kind=="outpost" {
+                // Clear the side brace with a 550 mm square chassis.
+                let [x,y]=post_shop(self.a,team);
+                [x+if team=="red" {0.18} else {-0.18},y]
+            } else {zone(self.a,&key)};
             let d = dist(p, self.p);
-            here |= d <= radius;
+            here |= list(&self.r["last_raw_zones"]).iter().any(|z|z==key.as_str());
             if d < best {
                 best = d;
                 nearest = p;
@@ -725,7 +793,12 @@ impl View<'_> {
             if amount > 0 {
                 out["buy_ammo"] = json!({"amount":amount,"remote":false});
             }
-        } else if self.left() >= n(&p["remote_batch"])
+        } else if self.order.refill_at.is_none() && self.left() >= n(&p["remote_batch"])
+            && !(n(&r["ammo"])<3. && [self.team,self.other].into_iter().any(|owner| {
+                let post=&self.o["positions"][format!("{owner}_outpost")];
+                post["controller"]==self.team && post["control"]=="full"
+                    && dist(self.p,post_shop(self.a,owner))<6.
+            }))
             && funds >= n(&p["remote_cost"])
             && self.t - n(&r["last_shot_time"]).max(n(&r["last_damage_time"])) >= 6.2
         {
@@ -735,7 +808,7 @@ impl View<'_> {
     fn post(&mut self) -> P {
         let (task,points)=(self.order.job,self.order.points);
         let s = &mut self.state;
-        if s.task != task {
+        if s.task != task || s.index>=points.len() {
             s.task = task;
             s.index = 0;
             s.started = self.t;
@@ -755,10 +828,12 @@ impl View<'_> {
     fn combat(&mut self) -> V {
         let r = self.r;
         let mut out = json!({});
-        self.buy(&mut out, 3., 60.);
         let (here, shop, d) = self.shops();
+        let assault=matches!(self.order.job,"siege"|"demolish"|"suppress");
+        self.buy(&mut out, if assault && here {12.}else{6.}, 0.);
         let needs = self.left() > 0. && list(&r["pending_ammo"]).is_empty();
-        self.state.heal = n(&r["hp"]) < n(&r["max_hp"]) * if self.state.heal { 0.78 } else { 0.3 };
+        let suppress=self.order.job=="suppress";
+        self.state.heal = !suppress && n(&r["hp"]) < n(&r["max_hp"]) * if self.state.heal { 0.78 } else { 0.3 };
         if self.state.heal {
             self.state.defense.end_duel();
             merge(&mut out, self.drive(self.zone("supply"), 0.35));
@@ -767,20 +842,88 @@ impl View<'_> {
         let pos = &self.o["positions"][format!("{}_outpost", self.other)];
         let vulnerable = (pos["controller"] != self.other || pos["control"] != "full")
             && n(&self.o["bases"][self.other]["hp"]) > 0.;
-        let refill = needs && !here && (d <= 12. || r["ammo"] == 0)
+        let refill = (!assault || r["ammo"]==0) && needs && !here && (d <= 12. || r["ammo"] == 0)
             && n(&r["ammo"]) < 3. && out.get("buy_ammo").is_none();
-        let goal = if refill { shop } else { self.post() };
-        merge(&mut out, self.drive(goal, if refill { 0.3 } else { 0.5 }));
+        self.state.mission=if refill {"recover"}else{self.order.job};
+        let mut goal = if refill { shop } else if let Some(card)=self.order.refill_at {
+            local(self.a,self.team,card)
+        } else { self.post() };
+        let siege=self.order.job=="siege" && !refill;
+        let depth=local(self.a,self.team,self.p)[0];
+        if siege && depth<21. && self.state.nav.crossing.is_none() {
+            let s=&mut self.state;
+            let (anchor,since)=*s.siege_anchor.get_or_insert((self.p,self.t));
+            if dist(anchor,self.p)>0.7 {
+                s.siege_anchor=Some((self.p,self.t));
+            } else if self.t-since>3.5 {
+                // A successful local unstick can still return to the same
+                // obstacle. Re-enter on a different lane via normal routing.
+                let low=(local(self.a,self.team,self.p)[1]<7.5) ^ s.alternate;
+                let via=if depth<13. {if low {[12.25,4.85]}else{[12.2,10.3]}}
+                    else if low {[19.85,5.45]}else{[20.05,9.4]};
+                s.detour=Some((local(self.a,self.team,via),self.t+3.));
+                s.alternate=!s.alternate;
+                s.siege_anchor=Some((self.p,self.t));
+            }
+            if let Some((via,until))=s.detour {
+                if self.t<until && dist(self.p,via)>0.6 {goal=via;}
+                else {s.detour=None;}
+            }
+        } else {
+            self.state.detour=None;
+            self.state.siege_anchor=None;
+        }
         weapon::heavy(
             self.o,
             r,
             self.model["muzzle_speed_mps"].as_f64().unwrap_or(15.6),
             self.other,
             vulnerable,
-            self.order.focus.as_deref(),
+            self.order.fire_target.as_deref(),
+            suppress,
             &mut out,
         );
-        if refill || yes(&out["_busy"]) {
+        // A visible lower plate does not guarantee clearance for a 42 mm
+        // round past the open shells. Finish the approach facing the slit.
+        let on_card=siege && vulnerable && list(&r["last_raw_zones"]).iter().filter_map(V::as_str)
+            .any(|z|z.strip_suffix("_base")==Some(self.other));
+        if on_card && yes(&self.o["bases"][self.other]["armor_open"])
+            && self.order.fire_target.as_deref().and_then(|id|id.strip_suffix("_base"))==Some(self.other) {
+            if len(vel(r))>0.25 || wrap(n(&out["aim"])-n(&r["aim"])).abs()>0.025
+                || (n(&out["pitch"])-n(&r["pitch"])).abs()>0.02 {
+                out["fire"]=json!(false);
+            }
+        }
+        // At the captured post, settle for an opening burst at an actually
+        // visible upper plate. Keep moving if it disappears or we are already
+        // traversing the stairs. Never wait here for the lower panels.
+        let upper = siege && vulnerable && !yes(&self.o["bases"][self.other]["armor_open"])
+            && self.t-self.state.started < 2.5 && self.state.nav.crossing.is_none()
+            && yes(&r["grounded"]) && out["plate_lock"]["face"].as_u64().is_some_and(|f|f>=3)
+            && out["plate_lock"]["id"].as_str().and_then(|id|id.strip_suffix("_base"))==Some(self.other)
+            && list(&r["last_raw_zones"]).iter().filter_map(V::as_str).any(|z|
+                z.strip_suffix("_central")==Some(self.other) || z.strip_suffix("_outpost")==Some(self.other));
+        if upper {
+            self.state.goal=Some(goal);
+            merge(&mut out,brake(n(&r["heading"])));
+        } else {
+            let mut motion=self.drive(goal, if refill { 0.12 } else if siege { 0.23 } else { 0.5 });
+            merge(&mut motion,out);
+            out=motion;
+        }
+        // Keep a short burst for close range while advancing. A stopped
+        // gun with a valid plate can keep firing from its present position.
+        if siege && !on_card && n(&r["ammo"])<=4. && (len(vel(r))>0.35
+            || self.state.nav.crossing.is_some()) && n(&self.o["remaining"])>8.
+            && n(&self.o["bases"][self.other]["hp"])>400. {
+            out["fire"]=json!(false);
+        }
+        if let Some(watch)=self.order.watch.filter(|_|(suppress || self.order.job=="siege") && out.get("plate_lock").is_none()) {
+            let [dx,dy]=sub(watch,xy(r));
+            out["aim"]=json!(dy.atan2(dx));
+            out["pitch"]=json!((-n(&r["z"])).atan2(dx.hypot(dy)).clamp(-0.25,0.));
+        }
+        if suppress || matches!(self.order.job,"demolish"|"siege") || refill || yes(&out["_busy"]) || matches!(self.order.job,"cover"|"push"|"regroup"|"rally") {
             self.state.defense.end_duel();
         } else {
             let enemies: Vec<_> = list(&self.o["enemies"]).iter().filter(|e|
@@ -825,7 +968,7 @@ fn third_load_leaves_the_rack_on_the_measured_schedule() {
             r["x"] = json!(p[0]);
             r["y"] = json!(p[1]);
             ai.decide(&r, &o, &a, model, rules, None, &mut field,
-                &rmuc_sim::uc_command::Order{job:"support",points:&[[14.9,5.]],focus:None,watch:None,visible:vec![]})
+                &rmuc_sim::uc_command::Order{job:"support",points:&[[14.9,5.]],focus:None,fire_target:None,crossfire_interval:None,watch:None,visible:vec![],pursue:None,reserve:0,save_for_heavy:false,defer_reload:false,refill_at:None,captain:None,scout_focus:false})
         };
         step(15., home, 1, false);
         let approach = step(25., plus(work, 0.3, axis), 1, false);

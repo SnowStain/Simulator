@@ -7,10 +7,10 @@ const {chromium}=require('playwright');
 
 async function test(){
   const cwd=scratch('settlement-');
-  const exe=path.resolve('player/target/release/artinx-player'+(process.platform==='win32'?'.exe':''));
-  const child=spawn(exe,['--dist',path.resolve('frontend/dist'),'--dedicated','--host','127.0.0.2','--port','0'],
+  const exe=path.resolve(process.env.CARGO_TARGET_DIR||'player/target','release','artinx-player'+(process.platform==='win32'?'.exe':''));
+  const child=spawn(exe,['--dist',path.resolve(process.env.DRIVE_DIST||'frontend/dist'),'--dedicated','--host','127.0.0.2','--port','0'],
     {cwd,windowsHide:true,env:{...process.env,RMUC_USER_DATA:cwd},stdio:['ignore','pipe','inherit']});
-  let browser,page,probe;
+  let browser,page,viewer,probe;
   try{
     const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
     const host=(await lines.next()).value.split(' ').pop();
@@ -46,12 +46,12 @@ async function test(){
     await control('confirm_profile');
     await page.locator('.pilot-act-resume').click();
     await page.waitForFunction(()=>window.soulDiagnostics?.().tick>5);
-    const viewer=await browser.newPage({viewport:{width:1366,height:768}});
+    viewer=await browser.newPage({viewport:{width:1366,height:768}});
     viewer.setDefaultTimeout(60000);
     viewer.on('pageerror',e=>{errors.push(e.message);console.log(e.message)});
     await viewer.goto(url);
     await viewer.getByRole('button',{name:'进入观战'}).first().click();
-    await viewer.getByText('实况画面',{exact:true}).waitFor();
+    await viewer.getByText('实况画面 · AI 16 强',{exact:true}).waitFor();
     await viewer.keyboard.down('Tab');
     await viewer.locator('.br-player').first().waitFor();
     assert.equal(await viewer.locator('.br-player').count(),2);
@@ -92,8 +92,13 @@ async function test(){
     console.log('Tab and spectator Ping OK');
     await page.keyboard.up('Tab');
     await api('host/referee',{grant,sequence:1,match_id,command:{kind:'forfeit',team:'blue'}});
-    await page.locator('.vic-next').click();
-    await viewer.locator('.vic-next').click();
+    // Both victory screens advance automatically. Don't wait for one before observing the other.
+    await Promise.all([page,viewer].map(async tab=>{
+      await tab.locator('.vic-next').waitFor({state:'attached'});
+      await tab.locator('.vic-next:visible, .res-actions').first().waitFor();
+      if(await tab.locator('.vic-next').isVisible())await tab.locator('.vic-next').click();
+      await tab.locator('.res-actions').waitFor();
+    }));
     await viewer.locator('.res-actions').getByRole('button',{name:'返回房间'}).click();
     await viewer.locator('.lan-head').waitFor();
     console.log('Victory and spectator return OK');
@@ -128,6 +133,7 @@ async function test(){
     assert.deepEqual(errors,[]);
     console.log('PASS settlement, same seats and second round');
   }catch(e){
+    if(viewer)console.log((await viewer.locator('body').innerText()).slice(-500));
     if(page)console.log((await page.locator('body').innerText()).slice(-500));
     throw e;
   }finally{probe?.close();await browser?.close();child.kill();}

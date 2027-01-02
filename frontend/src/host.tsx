@@ -9,6 +9,8 @@ import {Signature} from './player/Identity';
 import {clock,roleTitle,sides,teamTitle} from './player/formation';
 import {request} from './player/transport';
 import {ArmorPicker} from './player/ArmorPicker';
+import {DifficultyPicker} from './player/DifficultyPicker';
+import type {AiDifficulty} from './player/aiDifficulty';
 import {CompetitionPicker} from './player/CompetitionPicker';
 import {SEASON_MAPS,PLAYER_TEAM_NAMES,competitionTitle,RMUL_MAP,formatControl,type TeamId} from './types';
 import {secondsLeft,type Live,type Panel,type Unit} from './hostTypes';
@@ -155,6 +157,13 @@ function Host(){
     catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
   }
+  async function changeDifficulty(ai_difficulty:AiDifficulty){
+    if(!panel||panel.busy||panel.self_service||cloudDesk||panel.difficulty_revision===undefined)return;
+    setBusy(true);setError('');
+    try{setPanel(await request<Panel>('/api/host/difficulty',{ai_difficulty,difficulty_revision:panel.difficulty_revision}));}
+    catch(e){setError((e as Error).message);}
+    finally{setBusy(false);poll();}
+  }
   async function changeMap(league:boolean){
     setBusy(true);setError('');
     try{setPanel(await request<Panel>('/api/host/map',{map:league?RMUL_MAP:SEASON_MAPS['2027']}));poll();}
@@ -163,7 +172,7 @@ function Host(){
   }
   async function start(){
     setBusy(true);setError('');
-    try{setPanel(await request<Panel>('/api/host/start',{detailed_mechanisms:mechanisms}));poll();}
+    try{setPanel(await request<Panel>('/api/host/start',{detailed_mechanisms:mechanisms,difficulty_revision:panel?.difficulty_revision}));poll();}
     catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
   }
@@ -197,6 +206,8 @@ function Host(){
         </div>:<div><small>其他电脑打开玩家地址</small>
           <div className="url"><code>{panel.url}</code><button onClick={copy}>{copied?'已复制':'复制'}</button></div>
         </div>}
+        {panel.map!==RMUL_MAP&&<DifficultyPicker value={panel.ai_difficulty} room onChange={changeDifficulty}
+          disabled={cloudDesk||!!panel.self_service||panel.busy||busy||offline||panel.difficulty_revision===undefined}/>}
         {!panel.busy&&!panel.self_service&&<div className="host-mechanisms">
           {panel.armor_style&&<ArmorPicker value={panel.armor_style} disabled={busy||offline} onChange={changeArmor}/>}
           <label><input type="checkbox" role="switch" checked={mechanisms} onChange={e=>setMechanisms(e.currentTarget.checked)} aria-describedby="host-physics-warning"/>开启物理模拟</label>
@@ -214,7 +225,7 @@ function Host(){
         PLAYER_TEAM_NAMES[live.winner]+' 获胜':panel.error?'比赛中断':'平局'}</strong>
         {sides.map(s=><span key={s}>{teamTitle(s)}{live.teams[s].control!=null&&'　控制度 '+formatControl(live.teams[s].control)}{live.map!==RMUL_MAP&&'　基地 '+int(live.teams[s].base)}　伤害 {int(live.teams[s].attack_damage)}　击杀 {live.teams[s].kills}</span>)}</section>}
       {live&&panel.busy&&watch&&!judging&&visible&&!offline&&<Suspense fallback={<p>正在加载战场…</p>}>
-        <Watch onHome={returnHome} key={live.match_id} match={live.match_id} thresholds={panel.thresholds}/>
+        <Watch onHome={returnHome} key={live.match_id} match={live.match_id} difficulty={panel.ai_difficulty} thresholds={panel.thresholds}/>
       </Suspense>}
       {live&&panel.busy&&judging&&<RefereeControls key={live.match_id} live={live} grant={grant??claim}
         offline={offline||busy} refresh={poll} revoke={()=>{setDirect(false);setGrant(null);setError('裁判权限已失效，请重新选择裁判');}}/>}

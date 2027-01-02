@@ -9,7 +9,7 @@ function loadModule(file,imports){
   return context.exports;
 }
 const team=loadModule('teamMaterials.ts',{});
-const dartScene=loadModule('dartScene.ts',{'./teamMaterials':team});
+const dartScene=loadModule('dartScene.ts',{'./teamMaterials':team,'./matchNotices':loadModule('matchNotices.ts',{})});
 const {updateDartFlights,isGuidedDart,dartFeeds}=dartScene;
 const utils='three/examples/jsm/utils/BufferGeometryUtils.js';
 const guided=loadModule('guidedDart.ts',{[utils]:require(utils)});

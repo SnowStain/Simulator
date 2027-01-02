@@ -3,6 +3,9 @@
 use super::*;
 use rapier3d::na::{Isometry3, UnitQuaternion, Vector3};
 use rapier3d::prelude::{ColliderBuilder, ColliderHandle, RigidBodyBuilder, RigidBodyHandle, SharedShape};
+#[path = "dart_guard.rs"]
+mod guard;
+pub(crate) use guard::DartGuard;
 
 const OPEN: f64 = 7.0;
 const FIRE: f64 = 30.0;
@@ -34,6 +37,26 @@ impl Target {
     fn moving(self) -> bool {
         matches!(self, Self::RandomMoving | Self::TerminalMoving)
     }
+
+    // Half-spread in usable detector half-widths and the fraction of target
+    // displacement the guidance loop can correct during a 2.2 s flight.
+    fn guidance(self, pilot: Option<crate::AiDifficulty>) -> (f64, f64) {
+        let Some(level) = pilot else {
+            return (1.1, match self {
+                Self::RandomMoving => 0.896559,
+                Self::TerminalMoving => 0.7347545,
+                _ => 0.,
+            });
+        };
+        let i = level.air_index();
+        match self {
+            Self::Outpost => ([1.49, 1.24, 1.105, 1.055][i], 0.),
+            Self::Fixed => ([1.291, 1.118, 1.054, 1.0][i], 0.),
+            Self::RandomFixed => ([1.77, 1.35, 1.17, 1.085][i], 0.),
+            Self::RandomMoving => ([1.50, 1.28, 1.14, 1.04][i], [0.579, 0.785, 0.870, 0.955][i]),
+            Self::TerminalMoving => ([2.70, 1.58, 1.21, 1.10][i], [0.208, 0.608, 0.763, 0.854][i]),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -43,6 +66,8 @@ struct Flight {
     due: f64,
     aim: f64,
     error: [f64; 2],
+    #[serde(skip)]
+    correction: f64,
     #[serde(skip)]
     infrared: bool,
 }
@@ -106,12 +131,7 @@ impl DartArc {
         // the actual carriage through their different relocation schedules.
         // Preserve the paired-shot calibration in usable plate widths.
         // Late relocation leaves less time to correct.
-        let correction = match f.target {
-            Target::RandomMoving => 0.896559,
-            Target::TerminalMoving => 0.7347545,
-            _ => 0.,
-        };
-        let blend = correction * u * u * (3. - 2. * u);
+        let blend = f.correction * u * u * (3. - 2. * u);
         let aim = f.aim + (detector - f.aim) * blend;
         self.point(u, aim + f.error[1], f.error[0])
     }
@@ -137,6 +157,7 @@ pub(crate) struct Darts {
     blocked: [f64; 2],
     base_disabled_until: f64,
     blind_until: f64,
+    blind_target: Option<Target>,
     pause_until: f64,
     paused_rune: f64,
     paused_crossings: BTreeMap<String, (f64, f64)>,
@@ -307,7 +328,8 @@ impl Engine {
         self.darts.get_mut(team).unwrap().spent.push(SpentDart {body, target:f.target, fired:f.fired, contact});
     }
 
-    pub(super) fn direct_fleet(&self, actions: &mut [Action]) {
+    pub(super) fn direct_fleet(&mut self, actions: &mut [Action]) {
+        self.scan_dart_approaches();
         let now = self.time();
         for (r, action) in self.robots.iter().zip(actions) {
             if r.drones.is_empty() || !r.alive || r.red_card || r.drones.iter().all(|d|d.assignment.is_none()) { continue; }
@@ -333,9 +355,19 @@ impl Engine {
                     // Stagger patrols around an ellipse confined to the opposing half.
                     let angle = std::f64::consts::TAU * (now/30. + k as f64/r.drones.len() as f64);
                     let cx = if enemy=="blue" { 0.75 } else { 0.25 };
-                    [(cx + 0.18*angle.cos())*self.court.width, (0.5 + 0.38*angle.sin())*self.court.height, 2.0]
+                    if k == 0 && dr.air_skill.is_some() {
+                        // The reserve scans the home approaches, leaving the
+                        // forward scout free to keep reporting enemy movement.
+                        [(1.-cx + 0.07*angle.cos())*self.court.width,
+                            (0.5 + 0.16*angle.sin())*self.court.height, 2.0]
+                    } else {
+                        [(cx + 0.18*angle.cos())*self.court.width, (0.5 + 0.38*angle.sin())*self.court.height, 2.0]
+                    }
+                } else if dr.air_skill.is_some() {
+                    let Some(guard) = &dr.guard else { continue };
+                    guard.goal
                 } else {
-                    // Cover separate points along the approach. Move across the
+                    // Legacy player autopilot. Cover separate points along the approach. Move across the
                     // line only on detection. A late order can miss a fast dart.
                     // The apex is out of reach. Space the guards down the
                     // descending branch, starting at the flight controller limit.
@@ -424,34 +456,190 @@ impl Engine {
         }
     }
 
+    /// Mirror the pilot's ground video interruptions. The autonomous sentry
+    /// has its own onboard controller. A permanent barrel lock has no mask.
+    pub fn uc_blind(&self,r:&Robot)->bool {
+        self.season==2027 && !self.is_rmul() && r.alive && !r.red_card
+            && matches!(r.slot,1|3|4) && (self.darts[&r.team].blind_until>self.time()
+                || r.fpv_blocked_until>self.time() || r.overheated && !r.heat_permanent_lock)
+    }
+
+    pub(crate) fn uc_dart_window(&self, enemy: &str) -> bool {
+        self.darts[enemy].blind_until > self.time()
+    }
+
+    fn ai_dart_target(&self, team: &str) -> Target {
+        let enemy = opponent(team);
+        let base = &self.bases[enemy];
+        let now = self.time();
+        let remaining = self.duration - now;
+        // Choose before opening. A base target cannot be changed mid-window.
+        if base.hp <= 200. {
+            Target::Fixed
+        } else if base.hp <= 300. {
+            Target::RandomFixed
+        } else if base.hp > 800. && (base.hp <= 1250. || remaining < 45.
+            || self.bases[team].hp + 800. < base.hp) {
+            Target::TerminalMoving
+        } else if base.hp <= 800. || self.rune_enabled(enemy)
+            || (!base.armor_open && (now >= 240. || self.controls(&format!("{enemy}_outpost"),team))) {
+            Target::RandomMoving
+        } else {
+            Target::RandomFixed
+        }
+    }
+
     /// Put AI orders on the same one-shot channel as a human commander.
     /// Only the host and offline worker call this, never the replay reader.
-    pub fn command_ai_hangars(&self, modes: &Value, commands: &mut Value) {
-        if self.season != 2027 { return; }
+    pub fn command_ai_hangars(&self, modes: &Value, commands: &mut Value, commander:&crate::uc_command::Commander) {
+        if self.season != 2027 || self.is_rmul() { return; }
+        // Strip provenance from input before adding any authoritative orders.
+        // In particular the offline worker accepts pre-populated human orders.
+        if let Some(orders) = commands.get_mut("commander").and_then(Value::as_array_mut) {
+            for order in orders {
+                if let Some(obj) = order.as_object_mut() { obj.remove("ai_hangar"); }
+            }
+        }
         let now = self.time();
         for r in &self.robots {
             if r.role != "aerial" || !r.alive || r.red_card || modes[&r.team][r.slot.to_string()] != "ai" {
                 continue;
             }
             let team = &r.team;
+            let skill = self.ai_difficulty(team).map(crate::AiDifficulty::air_index);
             let mut submit = |slot: u32, action: Value| {
                 if commands.get("commander").is_none() { commands["commander"] = json!([]); }
                 let Some(orders) = commands["commander"].as_array_mut() else { return };
                 if orders.iter().any(|o| o["team"] == *team && o["slot"] == slot) { return; }
-                orders.push(json!({"team":team,"slot":slot,"request_id":format!("cpu-{team}-{slot}-{}",self.tick),"action":action}));
+                let mut order = json!({"team":team,"slot":slot,"request_id":format!("cpu-{team}-{slot}-{}",self.tick),"action":action});
+                if skill.is_some() { order["ai_hangar"] = json!(true); }
+                orders.push(order);
             };
-            // A fleet assignment persists across physics steps and lift queues.
-            // Do not reissue it every tick or disturb a returning aircraft.
-            if self.tick % 20 == 0 && r.drones.iter().any(|d|
-                d.assignment.is_none() && d.state != "disabled" && d.battery_wh > 0.) {
-                submit(r.slot, json!({"drone_mode":"attack"}));
+            let incoming = &self.darts[opponent(team)];
+            let response = skill.map_or(0., |i| [3.0, 1.8, 0.9, 0.4][i]);
+            let alert = !incoming.flights.is_empty() || incoming.fired < 4
+                && now + EPS >= incoming.start + response
+                && matches!(incoming.phase(now).0, "opening" | "open");
+            let usable = |d: &&season2027::Drone| d.state != "disabled" && d.battery_wh > 0.;
+            // The first strike group is already due home at the first gate.
+            // Stagger its departure so a fresh aircraft can cover the descent.
+            if let Some(i) = skill.filter(|_| alert) {
+                // Leave a scout on the full deck. Small groups protect a
+                // single point, seasoned crews layer the descent corridor.
+                let fleet = r.drones.iter().filter(usable);
+                let count = fleet.clone().count();
+                let guards = [1, 2, 3, 3][i].min(count);
+                for (rank, d) in fleet.enumerate() {
+                    let task = if rank < guards { "intercept" }
+                        else if rank == guards { "scout" } else { "attack" };
+                    if d.assignment.as_deref() != Some(task) {
+                        submit(r.slot, json!({"drone_order":{"index":d.index,"mode":task}}));
+                        break;
+                    }
+                }
+            } else if alert || r.drone_mode=="intercept" {
+                let mission = if alert { "intercept" } else { "attack" };
+                let mut fleet = r.drones.iter().filter(usable);
+                if r.drone_mode != mission && fleet.clone().next().is_some() {
+                    submit(r.slot, json!({"drone_mode":mission}));
+                } else if alert {
+                    // On a full four-seat hangar keep the lowest guard on
+                    // reconnaissance. A low interception over the base can
+                    // knock that airframe across the end line (R51).
+                    let scout = fleet.clone().nth(3).map(|d| d.index);
+                    if let Some(d) = fleet.find(|d| {
+                        let task = if Some(d.index)==scout {"scout"} else {"intercept"};
+                        d.assignment.as_deref()!=Some(task)
+                    }) {
+                        let task = if Some(d.index)==scout {"scout"} else {"intercept"};
+                        submit(r.slot,json!({"drone_order":{"index":d.index,"mode":task}}));
+                    }
+                }
+            } else {
+                let fleet=r.drones.iter().filter(usable);
+                let count=fleet.clone().count();
+                let scout=if count>1 {fleet.clone().nth(1).map(|d|d.index)} else {None};
+                // The 3 s dispatch delay is longer than a dart flight.
+                // Keep a home patrol while a gate credit can be used.
+                let screen = skill.is_some() && count >= 3 && !incoming.disabled && incoming.fired < 4
+                    && (incoming.credits(now + 12.) > 0 || matches!(incoming.phase(now).0, "opening" | "open"));
+                for d in fleet.skip(usize::from(now<18. && count>1)) {
+                    let mission=if Some(d.index)==scout || screen && d.index==1 {"scout"}else{"attack"};
+                    if d.assignment.as_deref()!=Some(mission) {
+                        submit(r.slot,json!({"drone_order":{"index":d.index,"mode":mission}}));
+                        break;
+                    }
+                }
             }
             let d = &self.darts[team];
-            if d.disabled || d.fired >= 4 || (now < 240. && d.fired >= 2) { continue; }
-            match d.phase(now).0 {
-                "closed" if d.credits(now) > 0 => submit(8, json!({"dart_open":"fixed"})),
-                "open" if d.flights.is_empty() && now >= d.blocked[(d.target == Target::Outpost) as usize] =>
-                    submit(8, json!({"dart_fire":true})),
+            if d.disabled || d.fired>=4 {continue;}
+            let call=commander.fire_support(team);
+            let (phase,_,left)=d.phase(now);
+            // Budget two rounds per opening, including a delayed first gate.
+            // Vary the reserve deadline without consuming match physics RNG.
+            let window=if phase=="open" {d.used} else {d.used+1};
+            if d.fired>=2*window {continue;}
+            let release=if window==1 {30.} else {240.};
+            let variation=(self.seed.wrapping_mul(31).wrapping_add(if team=="red" {17}else{43})
+                .wrapping_add(23*window as i64)).rem_euclid(41) as f64;
+            let enemy=opponent(team);
+            let hp=self.bases[enemy].hp;
+            let emergency=hp<=300. || self.duration-now<=26.;
+            let rapid=self.ai_difficulty(team)==Some(crate::AiDifficulty::Infinity);
+            let counter=(self.runes[enemy].mode=="large" || rapid) && self.rune_enabled(enemy);
+            // An advanced crew can answer a gate alert before the ground
+            // line makes contact. Use the same detector delay as the guards.
+            let respond=rapid && (alert || call.prepare && call.forming);
+            let support=call.engaged || call.strike || emergency || counter || respond;
+            // At the lower levels confirm contact before committing the gate.
+            // A coordinated crew starts the seven-second opening on approach.
+            let contact = if skill == Some(0) { call.engaged } else { call.forming };
+            let approach = match skill {
+                Some(0) => call.strike,
+                Some(1) => call.strike || call.prepare && call.forming,
+                _ => call.prepare || call.strike,
+            };
+            let due=now>=release+55.+variation;
+            // A successful moving shot blinds for ten seconds. Give the ground
+            // line time to exploit that hit before committing a second round.
+            // A miss has no such delay. Leave room to finish before gate closure.
+            let chaining=d.fired%2==1 && d.target.moving()
+                && self.darts[enemy].blind_until>now+FLIGHT
+                && left>4.8 && self.duration-now>FLIGHT+1. && !counter
+                && hp>if d.target==Target::TerminalMoving {1250.} else {800.};
+            // Wait for the first incoming dart to resolve. Time our impact
+            // for restored video so the assault pair can exploit all ten seconds.
+            // Don't forfeit a launch, a rune cancellation or a finishing shot.
+            let regroup=rapid && !emergency && !counter && hp>1250.
+                && left>if d.fired%2==0 {10.}else{4.8}
+                && (d.blind_until>now+FLIGHT || alert && !incoming.flights.is_empty());
+            match phase {
+                "closed" if d.credits(now)>0 && (emergency || due || counter || contact || respond
+                    || now>=release+2.+variation*0.24 && approach) => {
+                    let mut target=self.ai_dart_target(team);
+                    // The choice is latched for this gate. Preserve the cheap
+                    // finishing shots, then prefer a reliable rune cancellation.
+                    if hp>1250. && (counter || call.forming || respond || rapid && call.engaged) {
+                        target=if !counter && call.terminal && (!rapid || call.strike) {Target::TerminalMoving}
+                               else {Target::RandomMoving};
+                    } else if (call.prepare || call.strike) && target==Target::RandomFixed && hp>800. {
+                        target=Target::RandomMoving;
+                    }
+                    // Lower-confidence crews favour a dependable moving shot
+                    // unless a terminal strike is the only single-hit finish.
+                    if hp > 1250. && !emergency && !counter {
+                        if skill == Some(0) && !call.engaged && !call.strike {
+                            target = Target::RandomFixed;
+                        } else if matches!(skill, Some(0 | 1)) && target == Target::TerminalMoving {
+                            target = Target::RandomMoving;
+                        }
+                    }
+                    submit(8,json!({"dart_open":target}));
+                }
+                "open" if !chaining && !regroup && d.flights.is_empty() && now>=d.blocked[(d.target==Target::Outpost) as usize]
+                    && (support || left<=if d.fired%2==0 {10.}else{4.8}
+                        || due && left<=if d.fired%2==0 {24.}else{16.}) =>
+                    submit(8,json!({"dart_fire":true})),
                 _ => {}
             }
         }
@@ -487,6 +675,7 @@ impl Engine {
                 "remaining":4-d.fired,"hits":d.hits,"target":d.target,"can_switch":d.switchable && phase=="open",
                 "window":d.window(now),"blocked_until":d.blocked[(d.target==Target::Outpost) as usize],
                 "offset":offset,"settled":settled,"flights":flights,"spent":spent,"blind_until":d.blind_until,
+                "blind_target":d.blind_target.filter(|_| d.blind_until > now),
                 "pause_until":d.pause_until,"base_disabled_until":d.base_disabled_until,"outpost_disabled_until":0.0});
         }
         result
@@ -496,11 +685,16 @@ impl Engine {
             d.disabled = true;
         }
     }
-    pub(super) fn dart_order(
+    #[cfg(test)]
+    fn dart_order(&mut self, team: &str, kind: &str, value: &Value) -> Result<(f64, f64), String> {
+        self.dart_order_with_pilot(team, kind, value, None)
+    }
+    pub(super) fn dart_order_with_pilot(
         &mut self,
         team: &str,
         kind: &str,
         value: &Value,
+        pilot: Option<crate::AiDifficulty>,
     ) -> Result<(f64, f64), String> {
         let now = self.time();
         let d = self.darts.get(team).ok_or("队伍无效")?;
@@ -516,8 +710,9 @@ impl Engine {
                 return Err("闸门未完全开启或发射时间已结束".into());
             }
             let aim = d.detector(now).0;
-            let error = [(self.random() - 0.5) * 2.2 * SLOPE_LIMIT,
-                         (self.random() - 0.5) * 2.2 * SIDE_LIMIT];
+            let (spread, correction) = d.target.guidance(pilot);
+            let error = [(self.random() - 0.5) * (2. * spread) * SLOPE_LIMIT,
+                         (self.random() - 0.5) * (2. * spread) * SIDE_LIMIT];
             let random = self.random();
             let d = self.darts.get_mut(team).unwrap();
             if d.target.moving() {
@@ -530,6 +725,7 @@ impl Engine {
                 due: now + FLIGHT,
                 aim,
                 error,
+                correction,
                 infrared: true,
             });
             let payload = json!({"team":team,"target":d.target,"remaining":4-d.fired});
@@ -672,6 +868,7 @@ impl Engine {
         let victim = self.darts.get_mut(enemy).unwrap();
         if !out { victim.base_disabled_until = now + 30.; }
         victim.blind_until = victim.blind_until.max(now) + blind;
+        victim.blind_target = Some(target);
         if target == Target::RandomFixed {
             victim.pause_until = victim.blind_until;
             if self.runes[enemy].status == "active" {
@@ -756,7 +953,7 @@ impl Engine {
     pub(super) fn base_buffs_enabled(&self, team: &str) -> bool {
         self.darts.get(team).is_none_or(|d| d.base_disabled_until <= self.time())
     }
-    pub(super) fn rune_enabled(&self, team: &str) -> bool {
+    pub(crate) fn rune_enabled(&self, team: &str) -> bool {
         let r = &self.runes[team];
         let d = &self.darts[team];
         r.status == "active" && (self.time() >= d.pause_until || r.active_until != d.paused_rune)
@@ -796,12 +993,123 @@ mod tests {
         d.flights.last_mut().unwrap().error = [0., 0.];
     }
     #[test]
+    fn blind_ground_seats_stop_but_sentry_and_permanent_lock_keep_control() {
+        let mut m=game();
+        at(&mut m,50.);
+        let c=crate::uc_command::Commander::default();
+        m.dart_hit("blue",Target::Fixed);
+        for slot in [1,3,4,7] {
+            let i=m.robots.iter().position(|r|r.team=="red"&&r.slot==slot).unwrap();
+            let masked=|e:&Engine|c.blind_action(e,&e.robots[i]);
+            if slot==7 {assert!(masked(&m).is_none());continue;}
+            let stop=masked(&m).unwrap();
+            assert_eq!(stop,json!({"fire":false,"brake":true,"move":[0.,0.]}));
+            m.robots[i].armor_hit_times[0]=49.8;
+            if slot==1 {assert_eq!(masked(&m).unwrap(),stop);continue;}
+            let spin=masked(&m).unwrap();
+            assert!(spin["yaw_rate"].as_f64().unwrap()>0.);
+            assert_eq!(spin["move"],json!([0.,0.]));
+        }
+        at(&mut m,61.);
+        let i=m.robots.iter().position(|r|r.id=="red-1").unwrap();
+        assert!(!m.uc_blind(&m.robots[i]));
+        m.robots[i].overheated=true;
+        assert!(m.uc_blind(&m.robots[i]));
+        m.robots[i].heat_permanent_lock=true;
+        assert!(!m.uc_blind(&m.robots[i]));
+        m.robots[i].fpv_blocked_until=65.;
+        assert!(m.uc_blind(&m.robots[i]));
+    }
+    #[test]
+    fn infinity_synchronizes_impact_with_video_recovery_but_counters_a_rune_now() {
+        let mut m=game();
+        m.set_ai_difficulty(crate::AiDifficulty::Infinity);
+        open(&mut m,"random_moving");
+        m.dart_order("blue","dart_open",&json!("random_moving")).unwrap();
+        let fire=|e:&Engine| {
+            let mut cmd=json!({});
+            e.command_ai_hangars(&json!({"red":{"6":"ai"}}),&mut cmd,&Default::default());
+            cmd["commander"].as_array().is_some_and(|rows|
+                rows.iter().any(|row|row["slot"]==8 && row["action"]["dart_fire"]==true))
+        };
+        at(&mut m,38.);
+        m.dart_hit("blue",Target::RandomMoving);
+        assert!(!fire(&m));
+        let rune=m.runes.get_mut("blue").unwrap();
+        rune.status="active".into();
+        rune.mode="small".into();
+        rune.active_until=60.;
+        assert!(fire(&m));
+        m.runes.get_mut("blue").unwrap().status="idle".into();
+        at(&mut m,48.-FLIGHT-0.1);
+        assert!(!fire(&m));
+        at(&mut m,48.-FLIGHT+0.1);
+        assert!(fire(&m));
+    }
+    #[test]
+    fn ai_clash_counters_large_rune_and_spaces_the_followup() {
+        let mut m = game();
+        let commands = |e: &Engine| {
+            let mut cmd = json!({});
+            e.command_ai_hangars(&json!({"red":{"6":"ai"}}), &mut cmd, &Default::default());
+            cmd["commander"].as_array().and_then(|rows| rows.iter()
+                .find(|row| row["slot"] == 8)).map(|v|v["action"].clone())
+        };
+        at(&mut m, 190.);
+        let rune = m.runes.get_mut("blue").unwrap();
+        rune.status = "active".into();
+        rune.active_until = 240.;
+        rune.mode = "large".into();
+        m.bases.get_mut("red").unwrap().hp = 5000.;
+        assert_eq!(commands(&m), Some(json!({"dart_open":"random_moving"})));
+        m.dart_order("red", "dart_open", &json!("random_moving")).unwrap();
+        at(&mut m, 197.);
+        assert_eq!(commands(&m), Some(json!({"dart_fire":true})));
+        m.dart_order("red", "dart_fire", &json!(true)).unwrap();
+        // Replay a hit. The other dart tests cover flight and receiver geometry.
+        m.darts.get_mut("red").unwrap().flights.clear();
+        at(&mut m, 199.2);
+        m.dart_hit("red", Target::RandomMoving);
+        assert!(!m.rune_enabled("blue"));
+        // Even with a late-game launch request, wait until the second dart
+        // would arrive at the end of the previous blind interval.
+        m.duration = 225.;
+        at(&mut m, 206.9);
+        assert_eq!(commands(&m), None);
+        at(&mut m, 207.1);
+        assert_eq!(commands(&m), Some(json!({"dart_fire":true})));
+    }
+    #[test]
+    fn ai_gate_targets_and_live_interception() {
+        let mut m = game();
+        for (hp, target) in [(200., Target::Fixed), (300., Target::RandomFixed),
+            (700., Target::RandomMoving), (1100., Target::TerminalMoving)] {
+            m.bases.get_mut("blue").unwrap().hp = hp;
+            assert!(m.ai_dart_target("red") == target);
+        }
+        let mut m = game();
+        let modes = json!({"red":{"6":"player"},"blue":{"6":"ai"}});
+        let mut caught = false;
+        for tick in 0..1360 {
+            if tick == 600 { open(&mut m, "fixed"); }
+            if tick == 740 || tick == 840 { launch(&mut m, tick as f64 * DT); }
+            let mut cmd = json!({});
+            m.command_ai_hangars(&modes, &mut cmd, &Default::default());
+            m.advance(&cmd);
+            caught |= m.events.iter().any(|v|v["type"]=="dart_miss" && v["team"]=="red" && v["drone"].is_string());
+            let hangar = m.robots.iter().find(|r| r.id=="blue-6").unwrap();
+            if tick == 600 { assert_eq!(hangar.drone_mode, "intercept"); }
+            if tick == 1350 { assert_eq!(hangar.drone_mode, "attack"); }
+        }
+        assert!(caught);
+    }
+    #[test]
     fn ai_hangar_flies_and_uses_both_gate_windows_without_taking_a_player_seat() {
         let mut m = game();
         let modes = json!({"red":{"6":"ai"},"blue":{"6":"player"}});
         let step = |m: &mut Engine| {
             let mut command = json!({});
-            m.command_ai_hangars(&modes, &mut command);
+            m.command_ai_hangars(&modes, &mut command, &Default::default());
             m.advance(&command);
         };
         for _ in 0..220 { step(&mut m); }
@@ -811,13 +1119,17 @@ mod tests {
         for (start, fired) in [(30.,2),(240.,4)] {
             at(&mut m,start);
             step(&mut m);
+            assert_eq!(m.dart_frame()["red"]["phase"],"closed");
+            // Without a ground offensive both windows still have a deadline.
+            at(&mut m,start+96.);
+            step(&mut m);
             assert_eq!(m.dart_frame()["red"]["phase"],"opening");
             for _ in 0..720 { step(&mut m); }
             assert_eq!(m.darts["red"].fired, fired);
             assert_eq!(m.darts["blue"].used, 0);
         }
         let mut idle = json!({});
-        m.command_ai_hangars(&json!({"red":{"6":"idle"},"blue":{"6":"off"}}), &mut idle);
+        m.command_ai_hangars(&json!({"red":{"6":"idle"},"blue":{"6":"off"}}), &mut idle, &Default::default());
         assert_eq!(idle, json!({}));
     }
 
@@ -849,6 +1161,89 @@ mod tests {
             }
             assert_eq!(hits, expected, "{name}");
             println!("{name} {hits}/1000");
+        }
+    }
+    #[test]
+    fn graded_dart_calibration_both_sides() {
+        use crate::AiDifficulty::*;
+        // Exercise the real receiver, settled state, sampled trajectory and
+        // infrared contact. Do not infer a hit just from the sampled errors.
+        let mut m = game();
+        for (target, expected) in [
+            ("fixed", [60., 80., 90., 100.]),
+            ("random_fixed", [32., 55., 73., 85.]),
+            ("random_moving", [20., 40., 60., 85.]),
+            ("terminal_moving", [6., 20., 40., 60.]),
+        ] {
+            for pilot in [Group, Top16, Top8, Final] {
+                let mut hits = [0; 2];
+                for i in 0..10000 {
+                    m.events.clear();
+                    m.referee_recent_events.clear();
+                    m.rng = i;
+                    let color = (i % 2) as usize;
+                    let team = ["red", "blue"][color];
+                    for side in ["red", "blue"] {
+                        let carriage = m.darts[side].carriage;
+                        *m.darts.get_mut(side).unwrap() = Darts { carriage, ..Default::default() };
+                        m.bases.get_mut(side).unwrap().hp = 5000.;
+                    }
+                    at(&mut m, 30.);
+                    m.dart_order(team, "dart_open", &json!(target)).unwrap();
+                    let t = 37. + (i % 600) as f64 * DT;
+                    at(&mut m, t);
+                    m.dart_order_with_pilot(team, "dart_fire", &json!(true), Some(pilot)).unwrap();
+                    at(&mut m, t + FLIGHT);
+                    m.advance_darts();
+                    hits[color] += m.darts[team].hits as u32;
+                    at(&mut m, t + FLIGHT + SPENT_SECONDS);
+                    m.advance_darts();
+                }
+                let actual = f64::from(hits.iter().sum::<u32>()) / 100.;
+                println!("{pilot:?} {target} {hits:?} of 5000 per side = {actual}%");
+                assert!((actual - expected[pilot.index()]).abs() <= 2.);
+                if target == "fixed" && pilot == Final { assert_eq!(hits, [5000, 5000]); }
+            }
+        }
+    }
+
+    #[test]
+    fn graded_hangar_orders_preserve_human_launch_and_intercept_timing() {
+        use crate::AiDifficulty::*;
+        for pilot in [Group, Top16, Top8, Final] {
+            let mut m = game();
+            m.set_ai_difficulty(pilot);
+            let modes = json!({"red":{"6":"player"},"blue":{"6":"ai"}});
+            open(&mut m, "terminal_moving");
+            let at_alert = 30. + [3., 1.8, 0.9, 0.4][pilot.index()];
+            for (when, should_cover) in [(at_alert - DT, false), (at_alert, true)] {
+                at(&mut m, when);
+                let mut cmd = json!({});
+                m.command_ai_hangars(&modes, &mut cmd, &Default::default());
+                let cover = cmd["commander"].as_array().unwrap().iter().any(|order|
+                    order["team"] == "blue" && order["ai_hangar"] == true
+                    && order["action"]["drone_order"]["mode"] == "intercept");
+                assert_eq!(cover, should_cover);
+            }
+            // Reusing the CPU request format and sending the private marker
+            // must never give a human a different guidance loop.
+            at(&mut m, 37.);
+            let mut cmd = json!({"commander":[{"team":"red","slot":8,"request_id":"cpu-red-8-740",
+                "ai_hangar":true,"action":{"dart_fire":true}}]});
+            m.command_ai_hangars(&modes, &mut cmd, &Default::default());
+            m.advance(&cmd);
+            assert_eq!(m.darts["red"].flights[0].correction, 0.7347545);
+            let drone = &m.robots.iter().find(|r| r.id=="blue-6").unwrap().drones[0];
+            assert_eq!(drone.air_skill, Some(pilot));
+            // The same gate in a hosted AI seat instead uses the locked tier.
+            let mut m = game();
+            m.set_ai_difficulty(pilot);
+            open(&mut m, "terminal_moving");
+            at(&mut m, 60.);
+            let mut cmd = json!({});
+            m.command_ai_hangars(&json!({"red":{"6":"ai"}}), &mut cmd, &Default::default());
+            m.advance(&cmd);
+            assert_eq!(m.darts["red"].flights[0].correction, Target::TerminalMoving.guidance(Some(pilot)).1);
         }
     }
     #[test]
@@ -1179,10 +1574,13 @@ mod tests {
         m.dart_hit("red", Target::TerminalMoving);
         assert!(!m.robots[i].alive && m.robots[i].respawn_required > 0.);
         assert_eq!(m.darts["blue"].blind_until, 68.);
+        assert_eq!(m.dart_frame()["blue"]["blind_target"], "terminal_moving");
+        assert!(m.dart_frame()["red"]["blind_target"].is_null());
         assert_eq!(m.bases["blue"].hp, hp - 2350.);
         assert!(m.teams["red"].attack_damage > 2350.);
         assert_eq!(m.teams["blue"].attack_damage, 0.);
         at(&mut m,77.95);
+        assert!(m.dart_frame()["blue"]["blind_target"].is_null());
         assert!(!m.base_buffs_enabled("blue"));
         at(&mut m,78.);
         assert!(m.base_buffs_enabled("blue"));

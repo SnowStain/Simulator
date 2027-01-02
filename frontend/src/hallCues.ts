@@ -10,13 +10,20 @@ export function hallCues(){
     uHallCue:{value:new Vector4(0,0,0,0)},
     // Winner colour and mix. A tie uses the warm white of the finals ribbon.
     uFinalWash:{value:new Vector4(0,0,0,0)},
-    // Only the robot lens sees the onboard camera's white balance.
+    // Both venues share the onboard white balance across all match cameras.
     uDriverView:{value:0},
     // Travel in metres of each half of the two sliding safety gates.
     uGateTravel:{value:0},
   };
 }
 export type HallCues=ReturnType<typeof hallCues>;
+export function matchWhiteBalance(status:Frame['status']|undefined,stage:Prematch['stage']|undefined,
+                                  onboard:boolean){
+  if(!status||status==='finished')return 0;
+  if(onboard)return 1;
+  return (stage?stage==='countdown':status==='running')?1:0;
+}
+
 const smooth=MathUtils.smoothstep;
 export const gateStroke=1.321;
 

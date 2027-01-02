@@ -310,11 +310,19 @@ impl Engine {
                                     break;
                                 }
                                 // The three inclined plates overhang the column.
-                                // Use the same finite faces and guard radius as
+                                // Use the same finite faces and guard geometry as
                                 // strike scoring, even while not cleared to strike.
                                 if p[2]-base.z < 1.02 {
                                     for plate in self.field_plates_2027(base,false) {
                                         if plate.face<3 { continue; }
+                                        if plate.face > 3 {
+                                            let Some(hit) = self.physics.as_ref().unwrap().drone_plate_contact(i, k, p, &plate)
+                                                else { continue };
+                                            let push = hit.normal1.into_inner() * (0.0001 - hit.dist);
+                                            contact = Some((push.into(), true, 0., base.x, base.y));
+                                            crown = true;
+                                            break;
+                                        }
                                         let (u,v,depth) = coordinates(&plate,p);
                                         if depth > -radius && depth < radius
                                             && u.abs() <= plate.width/2.+radius*0.5

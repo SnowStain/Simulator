@@ -75,9 +75,8 @@ html:not(.handset) .operator-ground .operator-board :is(.bc-clock-row,.bc-coins)
 .operator-board .mm-bot.sel circle{stroke:#ffde60;stroke-width:2}
 .operator-ground .operator-board .bc-killfeed{display:none}
 /* Keep one centred row of referee messages between the role strip and the aim mode. */
-.operator-ground .operator-board .bc-notices{inset:24.5% 0 auto;display:flex;align-items:center;justify-content:center;gap:8px}
-.operator-ground .operator-board .bc-toasts{zoom:.62;padding-bottom:0}
-.operator-ground .operator-board .bc-toasts:empty{display:none}
+.operator-ground .operator-board .bc-notices{top:22%}
+.operator-ground .operator-board .bc-toasts{zoom:.62;top:26%}
 .operator-ground .operator-board .bc-banner{padding:6px 30px;font-size:24px}
 
 /* Ground instruments. The commander keeps independent optics and view controls. */

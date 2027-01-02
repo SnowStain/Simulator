@@ -2,6 +2,7 @@ import {askSoul} from '../decision.mjs';
 import {labelPrivateRobot,rigLabel} from './lineupNames';
 import {isAimControl} from './privateOptics';
 import {groundSight,visionSight} from '../scope';
+import {focalLength} from '../hikOptics';
 import {tr} from './options';
 import {activeRigs,keyGroups,motionLabel,buttonLabel,roomKeys,roomRigs,bindKeys,seatKey,type Rig} from './privateRig';
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
@@ -10,6 +11,7 @@ import {CommanderStation} from '../CommanderStation';
 import {SeriesRecap} from './SeriesRecap';
 import {liveRound} from './leagueSeries';
 import {DriveRecap} from './DriveRecap';
+import {difficultyName} from './aiDifficulty';
 import {DriveMenu,SeatOptions} from '../DriveHud';
 import {useGimbalSensitivity} from '../GimbalSensitivity';
 import {CourtScene} from '../CourtScene';
@@ -91,7 +93,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
   const nativeAim=useMemo(()=>controlled?new Set(controlled.links.filter(l=>isAimControl(controlled,l.joint)).map(l=>l.joint.name)):undefined,[controlled]);
   const [trialView,setTrialView]=useState<'video'|'aim'|'exterior'>('video');
   const [trialAngle,setTrialAngle]=useState(-Math.PI/3);
-  const inspectMounts=!!(config.test_drive&&controlled);
+  const inspectMounts=!!config.test_drive;
   const [bank,setBank]=useState(0);
   const groups=useMemo(()=>controlled?keyGroups(controlled):undefined,[controlled]);
   useEffect(()=>bindKeys(controlled,setBank),[controlled]);
@@ -192,19 +194,17 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
         if(seen.has(key))return false;
         seen.add(key);return true;
       });
-      if(!touch&&!config.spectate)journal.receive(events,next.frame);
       if(events.length&&allEvents.current.length<40000)allEvents.current.push(...events);
       stats.frame(next.frame);
       stats.events(events);
-      director.frame(next.frame);
       const self=next.frame.robots.find(r=>r.team===config.team&&r.slot===config.slot);
       const listener=watchRef.current==='fpv'
         ?next.frame.robots.find(r=>r.id===listeningTo.current)??next.frame.robots[0]
         :watchRef.current||self?.role==='aerial'?undefined:self;
       const calls=director.events(events,next.frame);
+      if(!config.spectate)journal.receive(events,next.frame,director.transitions);
       // The banner follows the event even when speech is queued or muted.
       for(const call of calls){
-        if(listener&&call.killer!==listener.id&&call.victim!==listener.id)continue;
         try{audio.announce(call,noop);}catch{}
       }
       const previous=state?.frame.robots.find(r=>r.id===self?.id);
@@ -300,7 +300,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
   const loading=live?.loading;
   const paused=!!live?.paused||online===false;
   const finished=!!frame&&(frame.status==='finished'||!live?.busy);
-  const post=usePlayerPost(live,ending,allEvents.current,stats,images,audio);
+  const post=usePlayerPost(live,ending,allEvents.current,stats,images,audio,config.ai_difficulty?'AI '+difficultyName(config.ai_difficulty):undefined);
   useEffect(()=>{audio.setPaused(paused&&!finished);if(finished)audio.drones(null);},[audio,paused,finished]);
   useEffect(()=>{if(audio.enabled&&countdown!==null&&countdown>0)audio.countdown(countdown);},[audio,countdown]);
   useEffect(()=>{
@@ -380,9 +380,9 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
       </>}
       {!touch&&drawn&&!stage&&!watching&&!commander&&!robot.red_card&&<OperatorLog journal={journal}/>}
       {drawn&&entered&&!ending&&!loading&&!paused&&!open&&!stage&&!watching&&!robot.red_card&&frame.status==='running'&&
-        <BattleReport key={robot.id} frame={frame} robot={robot} images={images} pin={pin} onPin={setPin}/>}
+        <BattleReport key={robot.id} history={journal.history} frame={frame} robot={robot} images={images} pin={pin} onPin={setPin}/>}
       {drawn&&!stage&&watching&&<>
-        <WatchControls {...{canvas,frame,focus,setFocus,images,side}} mode={camera} setMode={setCamera} setSide={switchSide}
+        <WatchControls history={director.history} {...{canvas,frame,focus,setFocus,images,side}} mode={camera} setMode={setCamera} setSide={switchSide}
           actions={[
             {label:paused?'继续比赛':'暂停',run:()=>menu(!paused)},
             {label:'返回首页',run:leaveForHome},
@@ -426,11 +426,11 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
         paused={paused} onError={setNotice} fullscreen={fullscreen} onFullscreen={toggle} countdown={countdown} countdownSample={stage?.sample} broadcastCountdown={!!stage} portrait={portrait}
         matchId={connection.matchId} onExit={stop} sound={sound} onSound={onSound} sensitivity={sensitivity} sendInput={connection.input} jumpMarks={jumpMarks} feedback={audio}/>}
     </SeatOptions.Provider>}
-    {inspectMounts&&!finished&&!watching&&!open&&<>
+    {inspectMounts&&robot&&robot.role!=='aerial'&&!finished&&!watching&&!open&&<>
       {trialView==='aim'&&<div className="rig-aim-frame" aria-hidden="true"/>}
       <div className="rig-lenses">
         <button aria-pressed={trialView==='video'} onClick={()=>setTrialView('video')}>VT03 图传</button>
-        <button aria-pressed={trialView==='aim'} onClick={()=>setTrialView('aim')}>自瞄相机</button>
+        <button aria-pressed={trialView==='aim'} onClick={()=>setTrialView('aim')}>自瞄相机 · {focalLength(robot.role)} mm</button>
         <button aria-pressed={exterior} onClick={()=>setTrialView('exterior')}>第三人称</button>
         {exterior&&<div className="rig-exterior-turn">
           <button aria-label="向左环绕机体" onClick={()=>setTrialAngle(a=>a-Math.PI/4)}>↶ 45°</button>
@@ -448,7 +448,7 @@ export default function PlayerMatch({effects,setEffects,onMusic,connection,confi
     {!finished&&(!entered||ending||online===false||loading)&&<Loading
       message={ending?(config.spectate?'正在结束观战':'正在结束驾驶'):online===false?'连接中断，正在重连':drawn&&loading?`等待场地就绪　${loading.loaded} / ${loading.total}`:drawn?'场地就绪':!frame?'正在连接对局':'正在加载比赛场地'}
       step={ending||online===false?0:drawn?4:!frame?1:robot?3:2}
-      detail={competitionTitle(config.season,config.map)+'　/　'+(config.spectate?'纯观战':teamTitle(config.team)+' '+PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号')}
+      detail={competitionTitle(config.season,config.map)+'　/　'+(config.spectate?'纯观战':teamTitle(config.team)+' '+PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号')+(config.ai_difficulty?'　/　AI '+difficultyName(config.ai_difficulty):'')}
       complete={drawn&&!loading&&!ending&&online!==false}>
       {!ending&&(!drawn||online===false||loading)&&<button onClick={leaveForHome}>返回首页</button>}
       {!ending&&(!drawn||online===false||loading)&&<button onClick={stop}>{config.spectate?'退出观战':'退出驾驶'}</button>}

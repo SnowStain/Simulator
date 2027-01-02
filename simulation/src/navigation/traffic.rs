@@ -248,6 +248,7 @@ impl Traffic {
         orders: &V,
         patrols: &V,
         interval: u64,
+        commander: &rmuc_sim::uc_command::Commander,
     ) {
         for r in &e.robots {
             if r.role == "aerial" || !r.alive || !r.powered || r.deployed || !r.grounded {
@@ -275,7 +276,7 @@ impl Traffic {
             if len(m) < 0.01 || list(&a["move"]).len() != 2 || m.iter().any(|x| x.abs() > 1.) {
                 continue;
             }
-            if let Some(adjusted) = self.avoid(e, r, m, model, interval) {
+            if let Some(adjusted) = self.avoid(e, r, m, model, interval, commander) {
                 if patrol {
                     a["brake"] = json!(true);
                 }
@@ -287,7 +288,8 @@ impl Traffic {
             }
         }
     }
-    fn avoid(&self, e: &Engine, r: &Robot, m: P, model: &V, interval: u64) -> Option<P> {
+    fn avoid(&self, e: &Engine, r: &Robot, m: P, model: &V, interval: u64,
+             commander: &rmuc_sim::uc_command::Commander) -> Option<P> {
         let me = Body::from(r);
         let magnitude = len(m);
         let pace = magnitude.min(1.);
@@ -299,19 +301,23 @@ impl Traffic {
             (n(&model["brake_force_max_n"]) / r.mass_kg).min(9.81 * n(&model["tire_friction"]));
         let horizon = reaction + 1. / n(&model["velocity_gain_per_s"]) + speed / (2. * brake);
         let stop = speed * (reaction + speed / (2. * brake));
+        let clearing = commander.clearing_lane(e, r);
         let allies = e
             .robots
             .iter()
             .filter(|m| m.team == r.team && m.id != r.id && m.role != "aerial")
-            .map(|m| (Body::from(m), 0.));
+            // The sidestep is already clearance-checked. Braking both
+            // chassis here would trap the pair in the lane.
+            .filter(|m| !(clearing && m.slot == 1 && m.role == "heavy"))
+            .map(|m| (Body::from(m), 0., r.role == "heavy" && commander.clearing_lane(e, m)));
         let foes = self
             .seen
             .get(&r.id)
             .filter(|(stamp, _)| e.tick - stamp < interval)
             .into_iter()
-            .flat_map(|(stamp, foes)| foes.iter().map(move |&m| (m, (e.tick - stamp) as f64 * DT)));
+            .flat_map(|(stamp, foes)| foes.iter().map(move |&m| (m, (e.tick - stamp) as f64 * DT, false)));
         let mut risks = vec![];
-        for (other, age) in allies.chain(foes) {
+        for (other, age, yielding) in allies.chain(foes) {
             if (other.z - me.z).abs() > other.h.max(me.h) {
                 continue;
             }
@@ -319,7 +325,7 @@ impl Traffic {
             let gap = other.r + me.r;
             let d = len(delta);
             if d <= gap + horizon * (speed.max(target) + len(other.v)) {
-                risks.push((delta, other.v, gap, d));
+                risks.push((delta, other.v, gap, d, yielding));
             }
         }
         if risks.is_empty() {
@@ -328,20 +334,20 @@ impl Traffic {
         let contact = |v: P| {
             risks
                 .iter()
-                .filter_map(|&(p, velocity, gap, d)| {
+                .filter_map(|&(p, velocity, gap, d, yielding)| {
                     let delta = sub(v, velocity);
                     let closing = dot(delta, p);
                     if closing <= 0. {
                         return None;
                     }
                     let t = horizon.min(closing / dot(delta, delta));
-                    (len(plus(p, -t, delta)) < gap).then_some((t, p, gap, d))
+                    (len(plus(p, -t, delta)) < gap).then_some((t, p, gap, d, yielding))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         };
         let desired = u.map(|v| v * target);
         if speed > 0. {
-            if let Some((_, p, gap, d)) = contact(me.v) {
+            if let Some((_, p, gap, d, _)) = contact(me.v) {
                 if d - gap <= stop {
                     if speed <= brake * DT
                         && d < gap
@@ -354,7 +360,12 @@ impl Traffic {
                 }
             }
         }
-        let (_, p, gap, d) = contact(desired)?;
+        let (_, p, gap, d, yielding) = contact(desired)?;
+        if yielding {
+            // Let the escort clear before advancing, without steering
+            // the heavy into the same escape corridor.
+            return Some([0.; 2]);
+        }
         let angle = p[1].atan2(p[0]);
         let travel = speed.max(target.min(reaction * n(&model["motor_force_max_n"]) / r.mass_kg));
         let tangent = ((gap + reaction * travel) / d).min(1.).asin();
@@ -376,5 +387,83 @@ impl Traffic {
             }
         }
         Some([0.; 2])
+    }
+}
+
+#[test]
+fn infantry_and_sentry_open_lane_for_either_heavy() {
+    use rmuc_sim::{uc_command::Commander, Deployment};
+    for (team, slot, model, heavy) in [
+        ("red", 3, 305, 2711), ("blue", 4, 2733, 2712), ("red", 7, 2771, 2711),
+    ] {
+        let sign = if team == "red" { 1. } else { -1. };
+        let other = if team == "red" { "blue" } else { "red" };
+        let mut e = Engine::new_with_terrain(42, 420., "rmuc2027", Some([
+            (team.into(), vec![Deployment{slot:1, model:heavy}, Deployment{slot, model}]),
+            (other.into(), vec![Deployment{slot:7, model:2771}]),
+        ].into()), None, true).unwrap();
+        let leader = format!("{team}-1");
+        let ally = format!("{team}-{slot}");
+        let x = 14. - sign * 9.1;
+        let y = 7.5 - sign * 1.75;
+        let heading = if sign > 0. {0.} else {std::f64::consts::PI};
+        e.apply_training_scenario(&json!({"robots":{
+            (leader.clone()):{"x":x,"y":y,"heading":heading},
+            (ally.clone()):{"x":x+sign*1.2,"y":y,"heading":heading}
+        }})).unwrap();
+        e.advance(&json!({"player_drive":true,"player_field":true}));
+        let mut traffic = Traffic::new(&json!(e.court));
+        let mut c = Commander::default();
+        let base = json!({(team):{"1":{"move":[sign*0.35,0.]},(slot.to_string()):{
+            "move":[0.,0.],"brake":true,"yaw_rate":4.,"aim":2.3
+        }}});
+        let i = e.robots.iter().position(|r| r.id == leader).unwrap();
+        let j = e.robots.iter().position(|r| r.id == ally).unwrap();
+        let check_hold = |e: &Engine, mut actions: V, free: bool| {
+            let before = actions.clone();
+            Commander::default().yield_to_heavy(e, &mut actions, |_| free);
+            assert_eq!(actions, before);
+        };
+        check_hold(&e, base.clone(), false);
+        let mut parked = base.clone();
+        parked[team]["1"]["brake"] = true.into();
+        check_hold(&e, parked, true);
+        let mut reversing = base.clone();
+        reversing[team]["1"]["move"] = json!([-sign,0.]);
+        check_hold(&e, reversing, true);
+        for op in ["rune_target", "rune_start", "jump", "rescue"] {
+            let mut active = base.clone();
+            active[team][slot.to_string()][op] = true.into();
+            check_hold(&e, active, true);
+        }
+        if slot != 7 {
+            let prior = e.robots[j].fpv_blocked_until;
+            e.robots[j].fpv_blocked_until = e.time() + 1.;
+            check_hold(&e, base.clone(), true);
+            e.robots[j].fpv_blocked_until = prior;
+        }
+        let mut stepped = false;
+        let mut passed = false;
+        for _ in 0..60 {
+            let mut actions = base.clone();
+            c.yield_to_heavy(&e, &mut actions, |_| true);
+            traffic.apply(&e, &mut actions, &V::Null, &V::Null, &V::Null, 2, &c);
+            let a = &actions[team][slot.to_string()];
+            if c.clearing_lane(&e, &e.robots[j]) {
+                stepped |= n(&a["move"][1]).abs() > 0.1;
+                assert!(a.get("yaw_rate").is_none());
+                assert_eq!(a["aim"], 2.3);
+            }
+            e.advance(&actions);
+            if sign*(e.robots[i].x - e.robots[j].x) > 0.25 {
+                passed = true;
+                break;
+            }
+        }
+        assert!(stepped && passed, "{ally} stepped={stepped}, heavy ({:.2},{:.2}), ally ({:.2},{:.2})",
+            e.robots[i].x, e.robots[i].y, e.robots[j].x, e.robots[j].y);
+        let mut resumed = base.clone();
+        c.yield_to_heavy(&e, &mut resumed, |_| true);
+        assert_eq!(resumed, base);
     }
 }

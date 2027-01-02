@@ -32,7 +32,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use rmuc_sim::{Engine, RMUL_MAP, RMUL_SECONDS, RMUL_SLOTS};
+use rmuc_sim::{AiDifficulty, Engine, AI_DIFFICULTY_VERSION, RMUL_MAP, RMUL_SECONDS, RMUL_SLOTS};
 use serde_json::{json, Value as V};
 use std::{
     fs,
@@ -47,6 +47,23 @@ static DATA: LazyLock<V> =
 const SIDES: [&str; 2] = ["red", "blue"];
 fn rules() -> &'static V {
     &DATA["health"]["seasons"]["2027"]
+}
+fn health() -> V {
+    let mut result = DATA["health"].clone();
+    result["ai_difficulty_version"] = json!(AI_DIFFICULTY_VERSION);
+    result
+}
+fn requested_difficulty(q: &V) -> Result<AiDifficulty, String> {
+    if !q["ai_difficulty"].is_string() {
+        return Err("无效的 AI 难度".into());
+    }
+    serde_json::from_value(q["ai_difficulty"].clone()).map_err(|_| "无效的 AI 难度".into())
+}
+fn initial_difficulty(league: bool, q: &V) -> Result<AiDifficulty, String> {
+    if league || q.get("ai_difficulty").is_none() {
+        return Ok(AiDifficulty::default());
+    }
+    requested_difficulty(q)
 }
 fn requested_map(q: &V) -> Result<bool, String> {
     match q.get("map") {
@@ -138,6 +155,8 @@ impl Seat {
 struct Room {
     league: bool,
     matrix_armor: bool,
+    ai_difficulty: AiDifficulty,
+    difficulty_revision: u64,
     cloud: cloud::Lobby,
     dedicated: bool,
     log: Vec<V>,
@@ -155,11 +174,11 @@ struct Room {
     players_at_start: V,
     orders: Vec<V>,
 }
+const WATCH_LIMIT: usize = 4;
 struct App {
     directory: Mutex<cloud::Directory>,
     url: String,
     instance: u64,
-    watchers: Arc<tokio::sync::Semaphore>,
     room: Mutex<Room>,
     tx: watch::Sender<Option<Arc<Packet>>>,
     preview: V,
@@ -170,10 +189,10 @@ struct Packet {
     prematch: bool,
     revision: u64,
     base: Arc<String>,
-    live: String,
+    live: Option<Arc<lan_delta::View>>,
     player_views: [Option<Arc<lan_delta::View>>; 2],
     receiving: Vec<(String, usize, Option<(u64, u64)>)>,
-    watch: Option<String>,
+    watch: Option<Arc<lan_delta::View>>,
 }
 type Shared = Arc<App>;
 fn reply(r: Result<V, String>) -> Response {
@@ -188,6 +207,51 @@ fn profile_ok(slot: &str, v: &V) -> bool {
         && ["burst", "cooling"].iter().any(|s| v["weapon"] == *s)
 }
 impl Room {
+    fn write_difficulty(&self, value: &mut V) {
+        if !self.league {
+            value["ai_difficulty"] = json!(self.ai_difficulty);
+            value["ai_difficulty_version"] = json!(AI_DIFFICULTY_VERSION);
+        }
+    }
+    fn write_lobby_difficulty(&self, value: &mut V) {
+        self.write_difficulty(value);
+        if !self.league {
+            value["difficulty_revision"] = json!(self.difficulty_revision);
+        }
+    }
+    fn check_difficulty(&self, q: &V) -> Result<(), String> {
+        if self.league {
+            return Ok(());
+        }
+        // Old clients can ready or start an unchanged lobby. After a change
+        // even a late request from a previously ready player must be rejected.
+        let current = match q.get("difficulty_revision") {
+            Some(v) => v.as_u64() == Some(self.difficulty_revision),
+            None => self.difficulty_revision == 0,
+        };
+        if !current {
+            return Err("AI 难度已更改，请刷新房间并重新准备".into());
+        }
+        Ok(())
+    }
+    fn choose_difficulty(&mut self, q: &V) -> Result<(), String> {
+        if self.league || self.busy {
+            return Err("只能在 RMUC 备战时选择 AI 难度".into());
+        }
+        if q.get("difficulty_revision").is_none() {
+            return Err("请刷新房间后选择 AI 难度".into());
+        }
+        self.check_difficulty(q)?;
+        let level = requested_difficulty(q)?;
+        if level != self.ai_difficulty {
+            self.ai_difficulty = level;
+            self.difficulty_revision += 1;
+            for seat in &mut self.players {
+                seat.ready = false;
+            }
+        }
+        Ok(())
+    }
     fn armor_style(&self) -> &'static str {
         if self.matrix_armor { "matrix" } else { "classic" }
     }
@@ -322,17 +386,19 @@ impl Room {
         let mut result = json!({"busy":self.busy,"dedicated":self.dedicated,"you":i.map(|k|&self.players[k].public),"players":self.players.iter().enumerate().map(|(j,p)|{let mut v=p.public.clone();v["ready"]=json!(p.ready);v["host"]=json!(j==0);v}).collect::<Vec<_>>()});
         result["map"] = json!(self.map());
         result["armor_style"] = json!(self.armor_style());
+        self.write_lobby_difficulty(&mut result);
         for (row, seat) in result["players"].as_array_mut().unwrap().iter_mut().zip(&self.players) {
             row["ping"] = seat.ping.summary(Instant::now());
             row["rigs_synced"] = json!(self.rigs_synced(seat));
         }
         if i.is_none() && self.busy {
             result["watch_match"] = json!(self.id);
-            result["watch_free"] = json!(4)
+            result["watch_free"] = json!(WATCH_LIMIT - self.cloud.watching())
         }
         if let Some(index) = i {
             if self.busy {
                 result["match"] = json!({"match_id":self.id,"sequence":self.players[index].sequence,"players":self.players_at_start});
+                self.write_difficulty(&mut result["match"]);
             }
             // Only a seated driver's state poll may fetch missing packages.
             // Start responses contain IDs only. A fresh page can recover via state.
@@ -462,6 +528,10 @@ impl Room {
             true,
             series,
         )?.with_player_mechanisms(detailed_mechanisms);
+        let test_drive = !self.lan && q["test_drive"] == true;
+        if !self.league && !test_drive {
+            e.set_ai_difficulty(self.ai_difficulty);
+        }
         let mut sentry = json!({});
         for p in &self.players {
             if rules()["roles"][p.slot()] == "aerial" {
@@ -498,8 +568,11 @@ impl Room {
         }
         e.configure_sentries_2027(Some(&sentry), None)?;
         let mut sched = navigation::Scheduler::default();
-        sched.setup(&e, &json!({"interval":2,"orders":orders,"seats":seats}))?;
+        sched.setup(&e, &json!({"interval":2,"orders":orders,"seats":seats,"modes":modes}))?;
         self.id = uid();
+        // A fast rematch subscription must not see the previous final packet
+        // while the simulation thread is preparing this round's first frame.
+        app.tx.send_replace(None);
         self.players_at_start = json!(self.players.iter().filter(|_| !spectate).map(|p| &p.public).collect::<Vec<_>>());
         let driver = json!({"spectate":spectate,"team":user.team(),"slot":user.public["slot"],"season":"2027","lineup":lineups[user.team()],"lineups":lineups,"modes":modes,"players":self.players_at_start});
         let init = e.dynamic_snapshot();
@@ -509,13 +582,15 @@ impl Room {
         if layouts != json!({}) { meta["private_armor"] = layouts; }
         meta["detailed_mechanisms"] = json!(detailed_mechanisms);
         meta["armor_style"] = json!(self.armor_style());
+        if !test_drive { self.write_difficulty(&mut meta); }
         if let Some(s) = series { meta["rmul_series"] = s.clone(); }
-        let credentials = json!({"ok":true,"match_id":self.id,"player_id":user.token});
+        let mut credentials = json!({"ok":true,"match_id":self.id,"player_id":user.token});
+        if !test_drive { self.write_difficulty(&mut credentials); }
         self.log.clear();
         self.orders.clear();
         self.sequence = 0;
         self.busy = true;
-        if !self.lan && q["test_drive"] == true {
+        if test_drive {
             meta["test_drive"] = json!(true);
             self.stage = 3;
         } else {
@@ -570,6 +645,8 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
     let mut error = None;
     let mut cache = [V::Null, V::Null];
     let mut recent = [lan_delta::Recent::default(), lan_delta::Recent::default()];
+    let mut watch_recent = lan_delta::Recent::default();
+    let mut host_recent = lan_delta::Recent::default();
     let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 3));
     loop {
         let now = Instant::now();
@@ -661,27 +738,32 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
             })
             .map(|p| (p.token.clone(), usize::from(p.team() == "blue"), p.sampled_input))
             .collect();
-        let render = |s: V| json!({"type":"snapshot","state":s}).to_string();
+        let watching=meta["driver"]["spectate"]==true;
         let player_views = std::array::from_fn(|i| {
             if !receiving.iter().any(|(_, side, _)| *side == i) {
                 return None;
             }
             let mut v = state.clone();
-            if meta["driver"]["spectate"] == true { v["radar_side"] = json!("watch"); } else { intel::project(&mut v, Some(SIDES[i]), &mut cache[i], &base["court"]); }
+            if watching {
+                v["radar_side"]=json!("watch");
+                v["frame"]["ai_routes"]=scheduler.watch_routes(&e,&destinations);
+            } else { intel::project(&mut v, Some(SIDES[i]), &mut cache[i], &base["court"]); }
             Some(recent[i].publish(v,room.rev))
         });
-        let watch = if app.watchers.available_permits() < 4
+        let watch = if room.cloud.streaming()
             || receiving.len() != room.players.len()
             || done
         {
             let mut v = state.clone();
             intel::project(&mut v, None, &mut V::Null, &base["court"]);
             v["radar_side"] = json!("watch");
+            v["frame"]["ai_routes"]=scheduler.watch_routes(&e,&destinations);
             if let Some(m) = v["metadata"].as_object_mut() {
                 m.retain(|k, _| {
                     matches!(
                         k.as_str(),
                         "skins" | "armor_style" | "season" | "map" | "match_id" | "duration" | "dt"
+                            | "ai_difficulty" | "ai_difficulty_version"
                     )
                 });
             }
@@ -693,7 +775,7 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
                     )
                 });
             }
-            Some(render(v))
+            Some(watch_recent.publish(v, room.rev))
         } else {
             None
         };
@@ -705,11 +787,7 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
             player_views,
             receiving,
             watch,
-            live: if room.dedicated {
-                render(state)
-            } else {
-                String::new()
-            },
+            live: room.dedicated.then(|| host_recent.publish(state, room.rev)),
         })));
         if done {
             let completed = !room.stop && error.is_none();
@@ -806,7 +884,7 @@ fn play(app: Shared, mut e: Engine, mut scheduler: navigation::Scheduler, meta: 
         }
         drop(room);
         if e.court.name != RMUL_MAP {
-            e.command_ai_hangars(&meta["driver"]["modes"], &mut cmd);
+            e.command_ai_hangars(&meta["driver"]["modes"], &mut cmd, &scheduler.commander);
         }
         let mut patrols = vec![];
         if !destinations.is_empty() {
@@ -1018,6 +1096,7 @@ fn process(app: &Shared, path: &str, q: &V) -> Result<V, String> {
         {
             return Err("无效机位或型号".into());
         }
+        room.ai_difficulty = initial_difficulty(league, q)?;
         room.league = league;
         room.matrix_armor = false;
         if q.get("armor_style").is_some() { room.choose_armor(q)?; }
@@ -1092,6 +1171,8 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
     }
     if !room.busy && !room.dedicated && room.players.is_empty() && !room.cloud.has_creator() {
         room.matrix_armor = false;
+        room.ai_difficulty = AiDifficulty::default();
+        room.difficulty_revision = 0;
     }
     if path == "lan/state" {
         return Ok(room.lobby(i, !cloud));
@@ -1194,8 +1275,15 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
             }
             room.choose_armor(q)?;
         }
+        "lan/difficulty" => {
+            if cloud || room.dedicated || i != Some(0) {
+                return Err("仅房主可以选择 AI 难度".into());
+            }
+            room.choose_difficulty(q)?;
+        }
         "lan/ready" => {
             let k = i.ok_or("机位已释放")?;
+            room.check_difficulty(q)?;
             let ready = q["ready"].as_bool().ok_or("驾驶指令格式错误")?;
             if ready && !room.rigs_synced(&room.players[k]) {
                 return Err("私人机体尚未接收完成，请稍后准备".into());
@@ -1207,6 +1295,7 @@ fn lan_action(app: &Shared, room: &mut Room, path: &str, q: &V, cloud: bool) -> 
             i = None
         }
         "lan/start" if (!room.dedicated || cloud) && i == Some(0) => {
+            room.check_difficulty(q)?;
             if room.players.iter().any(|p| !p.ready) {
                 return Err("请等待所有玩家准备".into());
             }
@@ -1227,7 +1316,7 @@ async fn info(State(app): State<Shared>, Path(path): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
     match path.as_str() {
         "health" => {
-            let mut h = DATA["health"].clone();
+            let mut h = health();
             h["lan"] = json!(app.lan);
             h["local_discovery"] = json!(!app.lan);
             h["local_hosting"] = json!(!app.lan);
@@ -1426,15 +1515,75 @@ fn binary_snapshot_window_recovers_on_mobile_links() {
     }
 }
 
+fn driver_packet(
+    app: &Shared, p: &Packet, auth: Option<&V>, previous: &mut Option<Arc<lan_delta::View>>,
+    flow: bool, mobile: bool, binary: bool,
+) -> Option<Message> {
+    let mut patch = Vec::new();
+    let recipient = p.receiving.iter()
+        .find(|(token, _, _)| auth.is_none_or(|q| q["player_id"] == *token));
+    let mut live = recipient
+        .and_then(|(_, i, _)| p.player_views[*i].as_ref())
+        .map(|v| if mobile {
+            lan_delta::encode_wire(v, previous, binary.then_some(&mut patch), auth.is_some_and(|q| q["pose_version"] == 2))
+        } else {
+            lan_delta::encode_full(v, previous)
+        })
+        .or_else(|| {
+            *previous = None;
+            p.watch.as_ref().map(|v| v.full())
+        })?;
+    let mut setup = None;
+    if let Some(q) = auth {
+        let mut room = app.room.lock().unwrap();
+        if room.id != p.id { return None; }
+        if room.busy {
+            let i = room.find(q).ok()?;
+            room.players[i].seen = Instant::now();
+            if room.stage == 3 && live.ends_with('}') && room.players.iter().any(|p| p.private_rig.is_some()) {
+                let mut keys = json!({});
+                for p in &room.players {
+                    if p.private_rig.is_some() {
+                        keys[format!("{}-{}",p.team(),p.slot())] = json!(p.rig_keys);
+                    }
+                }
+                live.pop();
+                live.push_str(&format!(r#","rig_keys":{keys}}}"#));
+            }
+            let seat = &room.players[i];
+            if p.prematch {
+                let count = room.players.iter().filter(|p| p.loaded).count();
+                setup = Some((seat.profile.clone(), seat.skip, seat.confirmed, count, room.players.len()));
+            }
+        }
+    }
+    // Per-seat serialization must not hold up other drivers' input.
+    if let Some((selection, skipped, confirmed, loaded, total)) = setup {
+        let mut v: V = serde_json::from_str(&live).unwrap();
+        let state = &mut v["state"];
+        if state["prematch"].is_null() { return None; }
+        state["prematch"]["selection"] = selection;
+        state["prematch"]["skipped"] = json!(skipped);
+        state["prematch"]["confirmed"] = json!(confirmed);
+        if loaded < total {
+            state["loading"] = json!({"loaded":loaded,"total":total});
+        }
+        live = v.to_string();
+    }
+    // Attach the sampled input to this recipient's envelope only.
+    // Keep team projections and the delta baseline shared.
+    if flow {
+        if let Some((_, _, Some((sequence, tick)))) = recipient {
+            if live.ends_with('}') {
+                live.pop();
+                live.push_str(&format!(r#","input_ack":{{"sequence":{sequence},"tick":{tick}}}}}"#));
+            }
+        }
+    }
+    Some(lan_delta::packet(live, patch))
+}
+
 async fn stream_user(mut ws: WebSocket, app: Shared, mode: u8, session: Option<String>) {
-    let _watch = if mode == 2 {
-        let Ok(guard) = app.watchers.clone().try_acquire_owned() else {
-            return;
-        };
-        Some(guard)
-    } else {
-        None
-    };
     let mut rx = app.tx.subscribe();
     let mut current = String::new();
     let auth = if app.lan && mode != 1 {
@@ -1446,30 +1595,39 @@ async fn stream_user(mut ws: WebSocket, app: Shared, mode: u8, session: Option<S
         let Ok(q) = serde_json::from_str::<V>(&raw) else {
             return;
         };
-        let room = app.room.lock().unwrap();
-        if mode == 0
-            && session.as_ref().is_some_and(|id| {
-                !room
-                    .players
-                    .iter()
-                    .any(|p| &p.session == id && q["player_id"] == p.token)
-            })
-        {
-            return;
-        }
-        // A reconnecting seated player may still need the terminal snapshot.
-        if (!room.busy && mode != 0) || mode == 0 && room.find(&q).is_err() || q["match_id"] != room.id {
-            return;
+        if mode == 0 {
+            let room = app.room.lock().unwrap();
+            // A reconnecting seated player may still need the terminal snapshot.
+            let Ok(i) = room.find(&q) else { return };
+            if q["match_id"] != room.id || session.as_ref().is_some_and(|id| &room.players[i].session != id) {
+                return;
+            }
         }
         Some(q)
     } else {
         None
     };
-    let flow = auth.as_ref().is_some_and(|q| q["flow"] == true);
+    let _watch = if mode == 2 {
+        let token = {
+            let mut room = app.room.lock().unwrap();
+            if room.busy && auth.as_ref().is_some_and(|q| q["match_id"] == room.id) {
+                room.cloud.watch(session.as_deref())
+            } else { None }
+        };
+        if token.is_none() {
+            let _ = ws.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008, reason: "watch unavailable".into(),
+            }))).await;
+            return;
+        }
+        token
+    } else { None };
+    let mut flow = auth.as_ref().is_some_and(|q| q["flow"] == true);
     let local_driver = !app.lan && mode == 0;
     let mut local_flow = false;
-    let mobile = mode == 0 && flow && auth.as_ref().is_some_and(|q| q["mobile_delta"] == 1);
-    let binary = mobile && auth.as_ref().is_some_and(|q| q["binary_delta"] == 1);
+    let mobile = flow && auth.as_ref().is_some_and(|q| q["mobile_delta"] == 1);
+    let mut binary = mobile && auth.as_ref().is_some_and(|q| q["binary_delta"] == 1);
+    let mut compact = auth.as_ref().is_some_and(|q| q["pose_version"] == 2);
     let mut previous = None;
     const WINDOW: usize = 3;
     let mut pending = std::collections::VecDeque::with_capacity(WINDOW);
@@ -1493,78 +1651,35 @@ async fn stream_user(mut ws: WebSocket, app: Shared, mode: u8, session: Option<S
                     return;
                 }
             }
-            let mut patch = Vec::new();
-            let view = match mode {
-                1 => Some(p.live.clone()),
-                2 => p.watch.clone(),
-                _ => p
-                    .receiving
-                    .iter()
-                    .find(|(token, _, _)| auth.as_ref().is_none_or(|q| q["player_id"] == *token))
-                    .and_then(|(_, i, _)| p.player_views[*i].as_ref())
-                    .map(|v| if mobile {
-                        lan_delta::encode_wire(v, &mut previous, binary.then_some(&mut patch))
+            let outgoing = match mode {
+                1 => {
+                    let Some(view) = &p.live else { return };
+                    if binary {
+                        lan_delta::spectator(view, &mut previous, compact)
                     } else {
-                        lan_delta::encode_full(v, &mut previous)
-                    })
-                    .or_else(|| {
-                        previous = None;
-                        p.watch.clone()
-                    }),
+                        Message::Text(view.full().into())
+                    }
+                }
+                2 => {
+                    let Some(view) = &p.watch else {
+                        if rx.changed().await.is_err() { return; }
+                        continue;
+                    };
+                    if binary {
+                        lan_delta::spectator(view, &mut previous, compact)
+                    } else {
+                        Message::Text(lan_delta::encode_full(view, &mut previous).into())
+                    }
+                }
+                _ => {
+                    let Some(message) = driver_packet(&app, &p, auth.as_ref(), &mut previous, flow, mobile, binary) else {
+                        return;
+                    };
+                    message
+                }
             };
-            let Some(mut live) = view else {
-                if rx.changed().await.is_err() {
-                    return;
-                }
-                continue;
-            };
-            if let Some(q) = auth.as_ref().filter(|_| mode == 0) {
-                let mut room = app.room.lock().unwrap();
-                if room.busy {
-                    let Ok(i) = room.find(q) else { return };
-                    room.players[i].seen = Instant::now();
-                    if room.stage == 3 && live.ends_with('}') && room.players.iter().any(|p| p.private_rig.is_some()) {
-                        let mut keys = json!({});
-                        for p in &room.players {
-                            if p.private_rig.is_some() {
-                                keys[format!("{}-{}",p.team(),p.slot())] = json!(p.rig_keys);
-                            }
-                        }
-                        live.pop();
-                        live.push_str(&format!(r#","rig_keys":{keys}}}"#));
-                    }
-                    let seat = &room.players[i];
-                    if room.stage < 3 {
-                        let mut v: V = serde_json::from_str(&live).unwrap();
-                        let state = &mut v["state"];
-                        if state["prematch"].is_null() {
-                            return;
-                        }
-                        state["prematch"]["selection"] = seat.profile.clone();
-                        state["prematch"]["skipped"] = json!(seat.skip);
-                        state["prematch"]["confirmed"] = json!(seat.confirmed);
-                        let count = room.players.iter().filter(|p| p.loaded).count();
-                        if count < room.players.len() {
-                            state["loading"] = json!({"loaded":count,"total":room.players.len()})
-                        }
-                        live = v.to_string()
-                    }
-                }
-            }
-            // Attach the sampled input to this recipient's envelope only.
-            // Keep team projections and the delta baseline shared.
-            if let Some(q) = auth.as_ref().filter(|_| flow && mode == 0) {
-                if let Some((_, _, Some((sequence, tick)))) =
-                    p.receiving.iter().find(|(token, _, _)| q["player_id"] == *token)
-                {
-                    if live.ends_with('}') {
-                        live.pop();
-                        live.push_str(&format!(r#","input_ack":{{"sequence":{sequence},"tick":{tick}}}}}"#));
-                    }
-                }
-            }
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(2), ws.send(lan_delta::packet(live, patch)))
+                tokio::time::timeout(Duration::from_secs(2), ws.send(outgoing))
                     .await,
                 Ok(Ok(()))
             ) {
@@ -1619,8 +1734,15 @@ async fn stream_user(mut ws: WebSocket, app: Shared, mode: u8, session: Option<S
                     }
                 }
                 msg = ws.recv() => match msg {
-                    Some(Ok(Message::Text(body))) if flow || local_driver => {
+                    Some(Ok(Message::Text(body))) if flow || local_driver || mode == 1 => {
                         if let Ok(ack) = serde_json::from_str::<V>(&body) {
+                            // Legacy host monitors never send a hello. Start with
+                            // full frames until this viewer opts in explicitly.
+                            if mode == 1 && ack["flow"] == true {
+                                flow = true;
+                                binary = ack["mobile_delta"] == 1 && ack["binary_delta"] == 1;
+                                compact = ack["pose_version"] == 2;
+                            }
                             if local_driver && ack["flow"] == true {
                                 local_flow = true;
                             }
@@ -1714,7 +1836,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         directory: Default::default(),
         url: url.clone(),
         instance: Uuid::new_v4().as_u128() as u64,
-        watchers: Arc::new(tokio::sync::Semaphore::new(4)),
         room: Mutex::new(Room {
             lan,
             dedicated,

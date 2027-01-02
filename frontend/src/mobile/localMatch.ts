@@ -37,7 +37,7 @@ export async function localMatch(plan:Formation,catalog:Catalog):Promise<DriverC
   const {metadata,init:base}=trainingSetup(plan,catalog);
   const init={...base,...privateHardware(plan)};
   const matchId=crypto.getRandomValues(new Uint32Array(4)).join('-');
-  const record:TrainingRecord={matchId,start:{...init,modes:plan.modes,driver:{team:plan.team,slot:plan.slot}},metadata,steps:[],duration:0};
+  const record:TrainingRecord={matchId,start:{...init,modes:plan.modes,driver:{team:plan.team,slot:plan.slot,spectate:plan.spectate}},metadata,steps:[],duration:0};
   let pendingStep:Step|undefined;
   const league=init.map===RMUL_MAP;
   // RMUL §3.1.2. The bundled profiles.json is for RMUC.

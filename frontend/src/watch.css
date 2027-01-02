@@ -11,8 +11,6 @@
 .watch-score b:last-child{color:#89c8ff}
 .watch-score strong{font-size:19px}
 .watch-remote .watch-exit{margin-left:auto}
-.watch .ghost-guide{position:absolute;z-index:2;left:50%;transform:translateX(-50%);bottom:16px;background:#100b20e6;color:#e1daef;padding:9px 16px;border-left:3px solid var(--signal,#c7f96d);width:max-content;max-width:96%;font-size:13px;line-height:1.55;pointer-events:none}
-.watch .ghost-guide b{color:white}
 .watch .viewport:has(.ghost-guide) canvas{cursor:crosshair;outline:none}
 .watch .command-gimbal{pointer-events:none;cursor:default}
 .watch .watch-respawn{position:absolute;top:44%;left:50%;transform:translate(-50%,-50%);padding:10px 16px;color:#fff;background:#070a16db;z-index:9;white-space:nowrap}
@@ -35,4 +33,4 @@
   .watch .viewport.operator-ground .pilot-cap{bottom:235px;width:300px}
   .watch .viewport.operator-ground .pilot-readout{left:80%}
 }
-@media(max-width:1000px){.watch-remote nav{gap:5px;padding:6px}.watch-score{margin-left:0;gap:8px}.watch-remote :is(button,select){font-size:13px;padding:7px 10px}.watch .ghost-guide{font-size:12px;bottom:6px;padding:6px 8px}}
+@media(max-width:1000px){.watch-remote nav{gap:5px;padding:6px}.watch-score{margin-left:0;gap:8px}.watch-remote :is(button,select){font-size:13px;padding:7px 10px}}

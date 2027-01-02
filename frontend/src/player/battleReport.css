@@ -61,3 +61,7 @@
 .br-meter i{display:block;height:100%;background:var(--report-signal)}
 .br-meter:after{content:"";position:absolute;left:50%;top:-3px;height:15px;width:3px;background:#edfaff}
 .br-foot b{color:var(--report-gold);margin:0 8px}
+.br-recent{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px 16px;margin:12px 0;font-size:17px}
+.br-recent span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.br-recent time{font-variant-numeric:tabular-nums;color:var(--report-muted);margin-right:9px}
+.br-recent .warn{color:#ffad88}.br-recent .own{color:var(--report-signal)}

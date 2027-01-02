@@ -92,7 +92,8 @@ const fragmentShader=/* glsl */`
 
 // One quad and four instanced attributes. No texture, scene copy or
 // per-camera CPU culling. Positions may be local to a rig or world space.
-export function stripBatch(capacity:number,driver={value:0}){
+export function stripBatch(capacity:number,driver={value:0},
+  emit?:(a:T.Vector3,b:T.Vector3,w:T.Vector3,c:T.Color,gain:number)=>void){
   const g=new T.InstancedBufferGeometry();
   // Keep the unit quad out of CAD bounds, including precise vertex queries.
   g.setAttribute('position',new T.BufferAttribute(new Float32Array(12),3));
@@ -118,11 +119,13 @@ export function stripBatch(capacity:number,driver={value:0}){
   g.instanceCount=0;
   const a=new T.Vector3(),b=new T.Vector3(),w=new T.Vector3();
   let count=0;
-  function add(matrix:T.Matrix4,from:T.Vector3,to:T.Vector3,halfWidth:T.Vector3,c:T.Color,gain:number){
-    if(gain<=0||count>=capacity)return;
+  function add(matrix:T.Matrix4,from:T.Vector3,to:T.Vector3,halfWidth:T.Vector3,c:T.Color,gain:number,halo=true){
+    if(gain<=0||(!halo&&!emit))return;
     a.copy(from).applyMatrix4(matrix);
     b.copy(to).applyMatrix4(matrix);
     w.addVectors(from,halfWidth).applyMatrix4(matrix).sub(a);
+    emit?.(a,b,w,c,gain);
+    if(!halo||count>=capacity)return;
     const i=count++*stride;
     values[i]=a.x;values[i+1]=a.y;values[i+2]=a.z;
     values[i+3]=b.x;values[i+4]=b.y;values[i+5]=b.z;

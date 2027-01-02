@@ -26,6 +26,18 @@ fn incoming(o: &V, r: &V) -> bool {
     })
 }
 
+// Same control channel and chassis cap as pilotHud.chassisSpinRate.
+pub(super) fn spin_command(model:&V,r:&V,out:&mut V,factor:f64,balance:bool) {
+    let boost=n(&r["supercap_energy_j"])>250.;
+    let base=if balance || boost {12.} else {(n(&model["turret_yaw_rate_rad_s"])*0.9*1.9).min(12.)};
+    out.as_object_mut().unwrap().remove("heading");
+    out["yaw_rate"]=json!(base*factor);
+    if boost {
+        out["power"]=json!(200);
+        out["yaw_boost"]=json!(1);
+    }
+}
+
 impl Defense {
     pub fn end_duel(&mut self) {
         self.dueling = false;
@@ -60,14 +72,8 @@ impl Defense {
             out["fire"] = json!(false);
         }
         let model = &o["robot_models"][r["model_slot"].to_string()];
-        out.as_object_mut().unwrap().remove("heading");
-        let base = (n(&model["turret_yaw_rate_rad_s"]) * 55.).round() / 100.;
-        let factor = if tdt {
-            1. + 0.4 * (TAU * t / 2.4).sin()
-        } else {
-            1.
-        };
-        out["yaw_rate"] = json!(base * factor);
+        let factor=if tdt {0.8+0.2*(TAU*t/2.4).sin()} else {1.};
+        spin_command(model,r,out,factor,false);
     }
 
     pub fn separate(&mut self, f: &mut Field, r: &V, enemies: &[&V], t: f64, out: &mut V) -> bool {
@@ -265,8 +271,8 @@ mod tests {
             assert!(n(&a["move"][0]) > 0.);
             a
         };
-        assert!((n(&sample(0.6)["yaw_rate"]) - 6.16).abs() < 1e-8);
-        assert!((n(&sample(1.8)["yaw_rate"]) - 2.64).abs() < 1e-8);
+        assert!((n(&sample(0.6)["yaw_rate"]) - 12.0).abs() < 1e-8);
+        assert!((n(&sample(1.8)["yaw_rate"]) - 7.2).abs() < 1e-8);
         assert!(n(&sample(0.7)["move"][1]) > 0. && n(&sample(2.1)["move"][1]) < 0.);
     }
 

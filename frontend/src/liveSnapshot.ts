@@ -6,6 +6,7 @@ import {inflateSync} from 'fflate';
 const poseKeys=['robots','outposts','runes','projectiles','radar'];
 export function binarySnapshots(){
   const decoder=new TextDecoder('utf-8',{fatal:true});
+  const bits=new DataView(new ArrayBuffer(8));
   let scratch=new Uint8Array(0);
   // A binary patch only replaces existing values. Reuse the exact wire key
   // order along that chain. New objects (including literal replacements)
@@ -60,6 +61,18 @@ export function binarySnapshots(){
           case 4:
             if(!Array.isArray(old[key])||old[key].length*8>size-at)throw Error('snapshot vector');
             copy[key]=old[key].map(number);break;
+          case 5:case 6:case 7:{
+            // Reuse only identical high bytes. No interpolation or rounding.
+            const width=tag%8;
+            if(!Number.isFinite(old[key])||at+width>size)throw Error('snapshot prefix');
+            bits.setFloat64(0,old[key],true);
+            bits.setUint32(0,view.getUint32(at,true),true);
+            for(let i=4;i<width;i++)bits.setUint8(i,data[at+i]);
+            at+=width;
+            const n=bits.getFloat64(0,true);
+            if(!Number.isFinite(n))throw Error('snapshot number');
+            copy[key]=n;break;
+          }
           default:throw Error('snapshot tag');
         }
       }
@@ -310,7 +323,7 @@ export function subscribeSnapshots(path:string,accept:(state:ServerState)=>void,
     };
     if(subscription)stream.onopen=()=>{
       if(!disposed&&socket===stream)stream.send(JSON.stringify(mobileDelta?
-        {...subscription.hello,mobile_delta:1,binary_delta:binary?1:undefined}:subscription.hello));
+        {...subscription.hello,mobile_delta:1,binary_delta:binary?1:undefined,pose_version:binary?2:undefined}:subscription.hello));
     };
     const deliver=(message:SnapshotResult)=>{
       if(!message||disposed||stream!==socket)return;

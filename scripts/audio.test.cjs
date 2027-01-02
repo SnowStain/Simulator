@@ -146,14 +146,17 @@ test('the judged plate hit replaces the generic contact, without hiding other im
  const hit={type:'hit',tick:12,team:'red',x:2,y:3,z:.4},duplicate={...hit,type:'impact'},wall={...duplicate,x:4},later={...duplicate,tick:13};
  const list=audibleEvents([hit,duplicate,wall,later]);assert.equal(list.length,3);assert.ok(!list.includes(duplicate));assert.ok(list.includes(wall));assert.ok(list.includes(later));
 });
-test('first person keeps spatial effects while limiting notifications to the occupied robot',()=>{
+test('first person receives field announcements and keeps personal control sounds local',()=>{
  const me={id:'blue-3',role:'infantry',team:'blue'},heavy={...me,id:'blue-1',role:'heavy'};
  const event={type:'assembly_success',team:'blue'};
- assert.equal(playlist.cockpitSound(event,me),false);
+ assert.equal(playlist.cockpitSound(event,me),true);
  assert.equal(playlist.cockpitSound(event,heavy),true);
- assert.equal(playlist.cockpitSound({...event,team:'red'},heavy),false);
- for(const type of ['shot','impact','hit','collision','explosion'])assert.equal(playlist.cockpitSound({type,robot:'red-4'},me),true);
- for(const type of ['respawn','level_up','ammo_purchase','destroy']){
+ assert.equal(playlist.cockpitSound({...event,team:'red'},heavy),true);
+ for(const type of ['shot','impact','hit','collision','explosion','respawn','destroy','dart_gate_open','dart_hit','dart_launch','radar_double','rune_activated'])assert.equal(playlist.cockpitSound({type,robot:'red-4'},me),true);
+ const failed={type:'assembly_failed',team:'blue',robot:heavy.id};
+ assert.equal(playlist.cockpitSound(failed,me),false);
+ assert.equal(playlist.cockpitSound(failed,heavy),true);
+ for(const type of ['level_up','ammo_purchase']){
    assert.equal(playlist.cockpitSound({type,robot:'blue-4'},me),false);
    assert.equal(playlist.cockpitSound({type,robot:me.id},me),true);
  }
@@ -929,6 +932,14 @@ test('announcements serialize, upgrade pending multi-kills, and play ace after p
  assert.deepEqual(shown,['first-blood']);assert.deepEqual(Array.from(a.diagnostics.announcer.queued),['penta-kill','aced']);
  finishVoice(a);assert.deepEqual(shown,['first-blood','penta-kill']);finishVoice(a);assert.deepEqual(shown,['first-blood','penta-kill','aced']);finishVoice(a);
  assert.equal(a.diagnostics.announcer.cue,null);assert.equal(a.diagnostics.announcer.starts,3);
+});
+test('a stale voice waiting behind a kill is not played later',async()=>{
+ const a=harness();await a.enable();await flush();
+ a.announce(announcement('first-blood'),()=>{});
+ a.announce(announcement('double-kill'),()=>assert.fail('expired kill'));
+ a.context.advance(4);finishVoice(a);
+ assert.equal(a.diagnostics.announcer.starts,1);
+ assert.equal(a.diagnostics.announcer.queued.length,0);
 });
 test('all kill announcements leave music volume, playback and the user volume control independent',async()=>{
  const a=harness();a.bgm('match','game-1');await a.enable();await flush();const starts=a.diagnostics.starts;

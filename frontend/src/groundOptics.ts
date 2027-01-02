@@ -1,5 +1,6 @@
 import {MeshBVH} from 'three-mesh-bvh';
 import {heavyCamera} from './heavyCamera';
+import {focalLength,type FocalMm} from './hikOptics';
 import * as T from 'three';
 import type {Robot} from './types';
 import type {VisionPose} from './scope';
@@ -30,12 +31,14 @@ export function bindGroundOptics(asset:T.Object3D){
   // Lens datums from scripts/hik_camera.test.cjs and omni_drive.mjs.
   // NJUST mounts the camera on the barrel shroud. TDT mounts it after roll and trim.
   const detector=connector?.name==='HCLauncher'?heavyCamera(connector):undefined;
-  const visionMount=detector??get('AimCamera')??get('OriginAimLens')??
+  const hik=get('HikCamera');
+  const visionMount=hik??detector??get('AimCamera')??get('OriginAimLens')??
     (kind==='NJUST'?get('OpticFrame'):kind==='TDT'?pitch:kind==='omni'?cad:undefined);
   const visionOffset=new T.Vector3();
   if(kind==='NJUST')visionOffset.set(.031,-.001,0);
   if(kind==='TDT')visionOffset.set(.155,-.029,0);
   if(kind==='omni')visionOffset.set(.1397,.033,-.065);
+  if(hik)visionOffset.setScalar(0);
   const offset=new T.Vector3(),local=new T.Quaternion(),delta=new T.Quaternion();
   let mount=optical;
   // Earlier TDT exports either lacked the lens or parented it to the chassis.
@@ -71,7 +74,7 @@ export function bindGroundOptics(asset:T.Object3D){
   const muzzle=new T.Vector3(),direction=new T.Vector3(),reference=new T.Vector3();
   const base=new T.Vector3();
   const vision=new T.Vector3(),visionForward=new T.Vector3(),visionUp=new T.Vector3();
-  const pose={detectorReady:true,base,position,rotation,forward,muzzle,direction,reference,vision,visionForward,visionUp};
+  const pose={detectorReady:true,focalMm:undefined as FocalMm|undefined,base,position,rotation,forward,muzzle,direction,reference,vision,visionForward,visionUp};
   // VT03 is level relative to the large yaw stage. Only GunPitch elevates.
   function steer(yaw:number,elevation:number){
     if(kind!=='TDT'&&pan&&tilt){
@@ -110,6 +113,7 @@ export function bindGroundOptics(asset:T.Object3D){
     }
     forward.copy(X).applyQuaternion(rotation);
     pose.detectorReady=!detector||!working;
+    pose.focalMm=hik?.userData.focalMm??focalLength(r.role);
     if(visionMount&&!(detector&&working)){
       visionMount.updateWorldMatrix(true,false);
       vision.copy(visionOffset).applyMatrix4(visionMount.matrixWorld);
@@ -192,7 +196,7 @@ export function visionObstacles(rigs:Map<string,T.Object3D>,observer:string){
   const links:Link[]=[];
   let obstruction=false;
   const test=(part:T.Object3D,link?:Link)=>{
-    if(obstruction||!(part instanceof T.Mesh))return;
+    if(obstruction||!(part instanceof T.Mesh)||part.userData.clearOpticalWindow)return;
     const g=part.geometry as T.BufferGeometry;
     if(link&&!link.dynamic){
       if(!ray.ray.intersectsSphere(link.bound)||ray.ray.origin.distanceToSquared(link.bound.center)>(ray.far+link.bound.radius)**2)return;

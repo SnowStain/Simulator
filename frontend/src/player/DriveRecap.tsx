@@ -3,13 +3,14 @@ import {ControlScore} from '../ControlScore';
 import {verdict} from '../matchStats';
 import {competitionTitle,isLeague,PLAYER_TEAM_NAMES,type Frame,type Robot,type TeamId,type Season} from '../types';
 import {clock} from './formation';
+import {difficultyName,type AiDifficulty} from './aiDifficulty';
 
 export function DriveRecap({frame,robot,config,error,result,children}:{
-  frame:Frame;robot?:Robot;config:{season:Season;map?:string;team:TeamId;slot:number;spectate?:boolean};
+  frame:Frame;robot?:Robot;config:{season:Season;map?:string;team:TeamId;slot:number;spectate?:boolean;ai_difficulty?:AiDifficulty};
   error?:string|null;result:string;children:ReactNode
 }){
   return <div className="drive-recap"><div>
-      <div className="bay-caption">{competitionTitle(config.season,config.map)}　/　{config.spectate?'纯观战':PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号'}</div>
+      <div className="bay-caption">{competitionTitle(config.season,config.map)}　/　{config.spectate?'纯观战':PLAYER_TEAM_NAMES[config.team]+' '+config.slot+' 号'}{config.ai_difficulty&&'　/　AI '+difficultyName(config.ai_difficulty)}</div>
       <h2>{result}</h2>
       <ControlScore frame={frame}/>
       {isLeague(frame)&&!error&&<p>{verdict(frame).detail}</p>}

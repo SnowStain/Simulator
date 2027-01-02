@@ -11,6 +11,7 @@ import {audibleEvents} from '../audioPlaylist';
 import type {SoulAudio} from '../media';
 import type {CameraMode,Frame,RenderFeed} from '../types';
 import {lastTraining,type TrainingRecord} from './localMatch';
+import {difficultyName} from '../player/aiDifficulty';
 import '../player/history.css';
 
 const noop=()=>{};
@@ -72,7 +73,7 @@ function Playback({record,audio,close,onHome}:{onHome:()=>void;record:TrainingRe
       {error?<p role="alert">{error}</p>:!frame?<p>正在载入回放…</p>:<>
         <CourtScene matchId={record.matchId} frame={frame} feed={feed} mode={mode} selected={focus} audio={audio} pilot={lens.pilot} onSelect={mode==='ghost'||lens.pilot?noop:select} onCanvas={mount} onRender={noop}/>
         <WatchScore frame={frame} director={director} fpvId={lens.pilot}/>
-        {ready&&<WatchControls side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frame} mode={mode} setMode={setMode} focus={focus} setFocus={select}/>}
+        {ready&&<WatchControls history={director.history} side={lens.side} setSide={lens.setSide} canvas={canvas} frame={frame} mode={mode} setMode={setMode} focus={focus} setFocus={select}/>}
       </>}
     </div>
     <div className="soul-transport">
@@ -80,6 +81,7 @@ function Playback({record,audio,close,onHome}:{onHome:()=>void;record:TrainingRe
       <button disabled={!frame||ended} onClick={()=>play(!playing)}>{ended?'已结束':playing?'暂停':'播放'}</button>
       <button onClick={replay}>重播</button>
       <time>{(frame?.time??0).toFixed(1)} / {record.duration.toFixed(1)} s</time>
+      {record.metadata.ai_difficulty&&<small>AI {difficultyName(record.metadata.ai_difficulty)}</small>}
       <select aria-label="倍速" value={speed} onChange={e=>rate(Number(e.target.value))}>{[.5,1,2].map(s=><option key={s} value={s}>{s}×</option>)}</select>
       {touch&&<Hold label="战况" code="Tab"/>}
       <select aria-label="视角" value={mode} onChange={e=>{setMode(e.target.value as CameraMode);e.currentTarget.blur();}}>
@@ -105,7 +107,8 @@ export default function TrainingHistory({onHome,onBattle,audio,sound}:Props){
   return <main className="bay training-history">
     <MenuBar className="archive-heading" title="比赛回放" back={onHome}/>
     <section>
-      <h2>{lastTraining?'最近一场单人比赛 · '+lastTraining.duration.toFixed(1)+' 秒':'还没有单人比赛记录'}</h2>
+      <h2>{lastTraining?'最近一场单人比赛 · '+lastTraining.duration.toFixed(1)+' 秒':'还没有单人比赛记录'}
+        {lastTraining?.metadata.ai_difficulty&&' · AI '+difficultyName(lastTraining.metadata.ai_difficulty)}</h2>
       <p>仅保留本次打开游戏后的最近一场单人比赛。离开离线页面后记录会清除。</p>
       <nav>
         <button onClick={onBattle}>单人游戏</button>

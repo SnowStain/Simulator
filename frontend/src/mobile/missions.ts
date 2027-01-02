@@ -4,7 +4,8 @@ import {Patrol} from './patrol';
 import {Defense} from './defense';
 import {Navigator,course,dist,xy,local,zone,other,tunnelFit,rm26,type Point} from './routes';
 
-export type TeamOrder={job:string;points:Point[];focus:string|null;watch:Point|null;visible:string[]};
+export type TeamOrder={job:string;points:Point[];focus:string|null;fire_target?:string|null;watch:Point|null;visible:string[];pursue?:string;reserve?:number;save_for_heavy?:boolean;
+  defer_reload?:boolean;refill_at?:Point;crossfire_interval?:number;plates?:Record<string,{id:string;face:number;point:[number,number,number]}>};
 type Station={team:TeamId;kind:'resource';units:number;pick_point:number[];pick_dir:number[]}
   |{team:TeamId;kind:'workbench';dock_point:Point};
 type PlayerField={field_geometry:{fixtures:Station[]}};
@@ -13,6 +14,28 @@ const away:Point[]=[[17.2,5.65],[17.2,8.75]];
 const support:Point[]=[[15.35,10.1],[13.85,4.8],[16.1,4.65]];
 const siege:Point[]=[[19.85,5.45],[20.05,9.4],[22.25,6.1]];
 const stay:Point=[0,0];
+export function refillPost(f:Frame,r:Robot,limit:number,mission?:Mission){
+  if(!f.positions||r.weak||r.role==='sentry')return;
+  let best:Point|undefined;
+  for(const owner of [r.team,other(r.team)]){
+    const id=owner+'_outpost',post=f.positions[id];
+    if(post?.controller!==r.team||post.control!=='full')continue;
+    const p=zone(f.court,id);
+    if(r.role==='heavy')p[0]+=owner==='red'?.18:-.18;
+    p[1]+=owner==='red'?-.8:.8;
+    const d=dist(xy(r),p);
+    if(d>=limit)continue;
+    if(mission&&!(mission.job==='recover'&&mission.goal&&dist(p,mission.goal)<.01)
+      &&!course(f,r).plan(r,p,f.robots).length)continue;
+    best=p;
+    limit=d;
+  }
+  return best;
+}
+// Match the native ground controller. A squad is assigned one station until
+// the commander changes the allowed points. Patrols can cycle between stops.
+export const stations=new Set(['rally','regroup','capture','push','hold','cover','bypass','breach',
+  'raid','siege','open','escort','disrupt','suppress','demolish','pin_low','pin_high','artillery']);
 
 function pointInfantry(f:Frame,friends:Robot[]){
   const infantry=friends.filter(m=>m.role==='infantry').map(robot=>({robot,fit:tunnelFit(f,robot)}));
@@ -51,6 +74,9 @@ export class Mission{
   private lastProgress=0;
   private retreat=0;
   private centering=false;
+  private gripAdjust=0;
+
+  openingBurst(now:number){return this.job==='siege'&&now-this.since<2.5;}
 
   decide(f:Frame,r:Robot,resupply=false,runeGoal?:Point,order?:TeamOrder){
     const a=f.court,team=r.team,enemy=other(team),now=f.time;
@@ -62,7 +88,7 @@ export class Mission{
         return action;
       }
     }
-    if(r.role==='heavy'&&!r.weak){
+    if(r.role==='heavy'&&!r.weak&&!((order?.job==='siege'||order?.job==='demolish'||order?.job==='artillery'||order?.job==='suppress')&&r.launcher==='installed')){
       const action=this.transport(f,r);
       if(action){this.servicing=true;return action;}
     }
@@ -76,6 +102,15 @@ export class Mission{
     const tunnel=tunnelFit(f,r);
     const choose=(job:string,points:Point[])=>{
       if(this.nav.crossing&&this.goal)return this.goal;
+      if(order&&stations.has(job)&&this.goal){
+        const current=points.findIndex(p=>dist(local(a,team,p),this.goal!)<.01);
+        if(current>=0){
+          if(this.job!==job)this.since=now;
+          this.job=job;
+          this.index=current;
+          return this.goal;
+        }
+      }
       if(job!==this.job||!this.goal||!points.some(p=>dist(local(a,team,p),this.goal!)<.01)){
         this.job=job;this.index=0;this.since=now;this.arrived=undefined;
         // A useful flank can be on this side of the next tunnel. Count the
@@ -103,13 +138,27 @@ export class Mission{
       return this.goal=local(a,team,points[this.index]);
     };
     let goal:Point;
-    if(r.weak||resupply)goal=choose('recover',guard?[[2.1,12.48]]:[[1.65,13.45]]);
-    else if(order&&(order.job==='base'||order.job==='open'))goal=choose(order.job,order.points);
-    else if(!order&&(guard||r!==lead)&&(base.controller!==team||base.active.includes(enemy)))goal=choose('base',[[3.85,7.5],[3.2,6.15],[3.2,8.85]]);
-    else if(runeGoal){
+    const firingRune=runeGoal&&f.runes?.[team]?.status==='activating'&&!this.nav.crossing&&!r.weak;
+    if(!firingRune&&(r.weak||resupply)){
+      const homeShop:Point=guard?[2.1,12.48]:[1.65,13.45];
+      const post=!this.healing&&refillPost(f,r,dist(xy(r),local(a,team,homeShop)),this);
+      goal=choose('recover',[post?local(a,team,post):homeShop]);
+    }
+    else if(!firingRune&&order&&['base','open','disrupt','suppress','demolish','artillery'].includes(order.job))goal=choose(order.job,order.points);
+    else if(!firingRune&&!order&&(guard||r!==lead)&&(base.controller!==team||base.active.includes(enemy)))goal=choose('base',[[3.85,7.5],[3.2,6.15],[3.2,8.85]]);
+    else if(runeGoal&&(!this.nav.crossing||!this.goal)){
       this.job='rune';
       this.goal=goal=runeGoal;
       if(dist(xy(r),goal)<=.30)this.nav=new Navigator();
+    }
+    else if(order?.refill_at)goal=choose(order.job,[order.refill_at]);
+    else if(order?.job==='siege'&&r.role==='infantry'&&r.ammo>0&&order.points.length===1
+        &&f.bases[enemy].armor_open&&r.last_raw_zones?.includes(enemy+'_base')){
+      const lane=order.points[0],sight:Point=[23.98,lane[1]<7.5?7.28:7.72];
+      const shifted=this.goal&&dist(this.goal,local(a,team,sight))<.01;
+      const stalled=dist(xy(r),local(a,team,lane))<.35&&Math.hypot(r.vx,r.vy)<.25
+        &&now-(r.last_shot_time??-1e9)>1.2&&r.heat+20<=r.max_heat&&order.fire_target===enemy+'_base';
+      goal=choose(order.job,shifted||stalled?[sight]:order.points);
     }
     else if(order)goal=choose(order.job,order.points);
     else if(guard&&rm26(r)&&tunnel&&!contest&&covered&&attack.active.includes(team))
@@ -127,7 +176,7 @@ export class Mission{
     // The heavy crosses the 4-seat's spawn lane on its way to the resource rack.
     if(r.role==='infantry'&&(now<1.2||r.slot===4&&now<3&&friends.some(m=>m.role==='heavy'&&
       dist(xy(r),xy(m))<1.6&&local(a,team,xy(m))[1]<9.55)))return {move:stay};
-    return this.nav.drive(f,r,goal);
+    return this.nav.drive(f,r,goal,this.job==='recover'&&r.role==='heavy'?.12:.23);
   }
 
   private transport(f:Frame,r:Robot){
@@ -208,12 +257,15 @@ export class Mission{
     this.job='assembly';
     const [x,y]=zone(a,team+'_assembly'),{x_axis:[fx,fy],y_axis:[sx,sy]}=a.assembly_frames![team];
     let work:Point=[x-.10*fx,y-.10*fy],heading=Math.atan2(fy,fx);
-    if(r.model_slot===2712){
+    const dual=r.model_slot===2712;
+    if(dual){
       const {origin,initial_pose}=a.assembly_frames![team],front=dist(origin as Point,[x,y]);
       work=[origin[0]+front*fx+initial_pose[1]*sx,origin[1]+front*fy+initial_pose[1]*sy];
       heading=Math.atan2(-fy,-fx)+Math.PI/4;
-      if(level===3&&core.stage==='inserting'){
-        // Follow the pin through the flip and rotation, as in 2712 grip_xy.
+    }
+    if(level===3&&core.stage==='inserting'){
+        // Follow the same P/Q grip as the desktop controller.
+        const {origin}=a.assembly_frames![team],front=dist(origin as Point,[x,y]);
         const rad=(a:number)=>a*Math.PI/180;
         const [px,py,,theta,phi,alpha]=core.current_pose;
         const yaw=Math.atan2(fy,fx)+rad(theta),p=rad(core.flipped??0),q=rad(core.rotation);
@@ -225,6 +277,7 @@ export class Mission{
         const gx=origin[0]+px*fx+py*sx+Math.cos(yaw)*horizontal-Math.sin(yaw)*lateral;
         const gy=origin[1]+px*fy+py*sy+Math.sin(yaw)*horizontal+Math.cos(yaw)*lateral;
         const offset=(gx-origin[0])*sx+(gy-origin[1])*sy;
+        if(dual){
         const aligned:Point=[origin[0]+front*fx+offset*sx,origin[1]+front*fy+offset*sy];
         const rotating=['rotating','verifying','complete'].includes(core.operation);
         if(rotating)heading=Math.atan2(gy-r.y,gx-r.x)+Math.PI/4;
@@ -232,12 +285,25 @@ export class Mission{
         const within=rotating&&dist(xy(r),[gx,gy])<=dist(aligned,[gx,gy])+margin;
         work=!within&&(core.blocked_reason==='arm_out_of_reach'||core.operation==='flipping')&&
           dist(xy(r),aligned)>margin?aligned:xy(r);
-      }
+        }else{
+          const offsets=[0,.08,.16,.24,.32,.4,.46];
+          if(core.blocked_reason==='arm_out_of_reach'&&this.progress&&now-this.lastProgress>=1.5){
+            this.gripAdjust=(this.gripAdjust+1)%offsets.length;
+            this.lastProgress=now;
+            this.centering=true;
+          }
+          if(this.gripAdjust){
+            const travel=offsets[this.gripAdjust],along=Math.sign((gx-work[0])*sx+(gy-work[1])*sy)*travel;
+            work=core.blocked_reason?[work[0]-Math.min(.05,travel)*fx+along*sx,work[1]-Math.min(.05,travel)*fy+along*sy]:xy(r);
+          }
+        }
+    }else{
+      this.gripAdjust=0;
     }
     if(core.stage==='inserting'){
       const progress=[core.difficulty,core.attempt,core.operation,core.operation_progress.toFixed(2),core.rotation.toFixed(1),core.confirm_progress_s.toFixed(2)].join('/');
       if(progress!==this.progress){this.lastProgress=now;this.progress=progress;}
-      if(now-this.lastProgress>5){this.retreat=now+.55;this.lastProgress=now;this.centering=true;}
+      if(!this.gripAdjust&&now-this.lastProgress>5){this.retreat=now+.55;this.lastProgress=now;this.centering=true;}
       if(now<this.retreat)work=[work[0]+.16*fx,work[1]+.16*fy];
     }else{this.progress='';this.retreat=0;this.centering=false;}
     const unlock=f.rulebook_rules.assembly.unlock_times_s[level-1];

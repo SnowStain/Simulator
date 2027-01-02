@@ -1,4 +1,4 @@
-import type {Frame,TeamId} from './types';
+import type {Court,Frame,TeamId} from './types';
 import {pointInPolygon} from './terrain';
 export const FORTRESS_HOLD_SECONDS=20;
 // 2027 holds the enemy fortress for 10 s; the count only needs presence on the card once activated.
@@ -11,6 +11,21 @@ export interface FortressCapture {attacker:TeamId;defender:TeamId;robot:string;h
 
 // The season travels on the frame; older replays only carry the court name.
 const season2027=(f:Frame)=>f.season==='2027'||f.court?.name==='rmuc2027';
+
+// STEP V1.1 has five painted corners (end, apex, end). The sixth,
+// facing the base, is opposite the middle mark. Keep the RFID polygon intact.
+export function fortressOutline(zone:Court['zones'][number]){
+ const p=zone.polygon;
+ if(p?.length===15){
+  const [x,y]=p[7];
+  return [p[1],p[4],p[7],p[10],p[13],[2*zone.x-x,2*zone.y-y]];
+ }
+ if(p?.length===6)return p;
+ return Array.from({length:6},(_,i)=>{
+  const a=i*Math.PI/3;
+  return [zone.x+zone.radius*Math.cos(a),zone.y+zone.radius*Math.sin(a)];
+ });
+}
 
 // The enemy robot currently standing on `defender`'s fortress card, with its running hold. Only a
 // current, valid occupation counts: retained progress on a robot that has left the card (or one that

@@ -4,6 +4,7 @@ import {leagueZoneTint} from './leagueField';
 import {TEAMS} from './matchStats';
 import {readRadar} from './radarIntel';
 import {touch} from './mobile/device';
+import {TacticalRoutes} from './TacticalRoutes';
 
 // One chassis as the pilot's map may draw it: identity, side and a position that can be a little stale.
 type GhostBot=Pick<Robot,'id'|'slot'|'team'|'x'|'y'|'alive'|'role'>;
@@ -107,6 +108,7 @@ export function MiniMap({frame,selected,team,ghosts,pin,layered=false}:{frame:Fr
       return <Structures key={t} team={t} bx={x(b.x)} by={y(b.y)} ox={o&&x(o.x)} oy={o&&y(o.y)}
         owner={outpostHolder(frame,t)} down={!!o&&o.hp<=0}/>;
     })}
+    {!team&&!league&&frame.ai_routes&&<TacticalRoutes frame={frame} width={W} height={H}/>}
     {bots.map(r=>{
       if(!r.alive&&r.role!=='aerial')return null;
       const track=radar?.online?radar.tracks[r.id]:undefined;

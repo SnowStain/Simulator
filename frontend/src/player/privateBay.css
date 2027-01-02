@@ -169,7 +169,7 @@
   .rig-lenses button{font-size:12px;padding:5px 8px}
   .rig-lenses{top:14%}
 }
-.rig-aim-frame{position:absolute;z-index:6;pointer-events:none;left:50%;top:0;transform:translateX(-50%);height:100%;aspect-ratio:1;box-sizing:border-box;border:2px solid #64e5ffb0;box-shadow:0 0 0 100vw #0d0b1cdd}
+.rig-aim-frame{position:absolute;z-index:6;pointer-events:none;left:50%;top:50%;transform:translate(-50%,-50%);height:min(100%,75vw);aspect-ratio:4/3;box-sizing:border-box;border:2px solid #64e5ffb0;box-shadow:0 0 0 100vmax #0d0b1c}
 @media(max-width:1140px){
   .rig-bay .rig-workspace{grid-template-columns:minmax(0,1fr) min(45vw,420px)}
   .rig-status{right:50%;transform:translateX(50%);bottom:3%}

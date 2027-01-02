@@ -4,6 +4,7 @@ version = "0.3.0"
 edition = "2021"
 
 [features]
+uc-review = []
 serial-mechanisms = []
 desktop-mechanisms = ["rapier3d/parallel"]
 

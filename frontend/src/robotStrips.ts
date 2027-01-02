@@ -44,6 +44,7 @@ function chassisPairs(mesh:T.Mesh,windows:Window[]){
 
 export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof armorLights>){
   const windows:Window[]=[];
+  let separateBar:Window|undefined;
   const plates:T.Mesh[]=[];
   const mask=armor?.mask??{value:0};
   const tip=new T.Vector3();
@@ -67,7 +68,9 @@ export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof 
       const half=vec(0,level ? .009 : (max.y-min.y)*.5,0);
       if(level){
         // The dual arm already has a dedicated HP panel.
-        if(mesh.parent?.name!=='DualBar')windows.push({mesh,from:at(max.z),to:at(min.z),half,level});
+        const bar={mesh,from:at(max.z),to:at(min.z),half,level};
+        if(mesh.parent?.name==='DualBar')separateBar=bar;
+        else windows.push(bar);
       }else{
         let inner=max.z;
         const p=g.attributes.position;
@@ -101,10 +104,22 @@ export function robotStrips(root:T.Object3D,url:string,armor?:ReturnType<typeof 
     if(pair.length!==2)return;
     const [a,b]=pair;
     plates[face]=a.mesh;
-    return {mesh:a.mesh,point:a.from.clone().add(a.to).add(b.from).add(b.to).multiplyScalar(.25)};
+    const left=a.from.clone().lerp(a.to,.5),right=b.from.clone().lerp(b.to,.5);
+    return {mesh:a.mesh,point:right.lerp(left,.5),left};
   });
-  const health=windows.find(w=>w.level);
+  const health=separateBar??windows.find(w=>w.level);
   function draw(batch:StripBatch){
+    // The dual arm draws its own halo. Still expose the physical lit
+    // interval to the floor and to neighbouring machines.
+    if(separateBar?.level?.value){
+      const {mesh,from,to,half,level}=separateBar;
+      const m=mesh.material as T.MeshStandardMaterial;
+      let parent:T.Object3D|null=mesh;
+      while(parent&&parent.visible)parent=parent.parent;
+      if(!parent&&m.visible&&m.emissiveIntensity>0)
+        batch.add(mesh.matrixWorld,from,tip.lerpVectors(from,to,level!.value),half,m.emissive,
+          m.emissiveIntensity/(m.emissiveIntensity+.64),false);
+    }
     // Traversal appends all windows of a mesh together. Resolve visibility
     // and intensity once per mesh for this pose (up to eight windows).
     for(let i=0;i<windows.length;){

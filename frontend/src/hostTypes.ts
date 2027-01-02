@@ -13,7 +13,7 @@ export type Report={type:string;reason?:string;before?:unknown;after?:unknown};
 export type Entry={index:number;command:Decision;tick:number|null;events:Report[]};
 export type Live={map?:string;match_id:string;tick:number;time:number;winner:TeamId|null;reason:string|null;
   teams:Record<TeamId,Side>;robots:Unit[];running:boolean;log:Entry[]};
-export type Panel={map?:string;armor_style?:import('./types').ArmorStyle;url:string;stage:string;busy:boolean;seats:Seat[];total:number;ready:number;
+export type Panel=import('./player/aiDifficulty').RoomDifficulty&{map?:string;armor_style?:import('./types').ArmorStyle;url:string;stage:string;busy:boolean;seats:Seat[];total:number;ready:number;
   self_service?:boolean;
   watching:number;watch_limit:number;browser:boolean;thresholds:number[];usage:{cpu:number|null;used:number;total:number}|null;
   remaining:number|null;error:string|null;match:Live|null};

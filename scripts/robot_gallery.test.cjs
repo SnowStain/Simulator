@@ -483,7 +483,8 @@ for(const id of [305,2733,2734,2735,2736,2737,2738,2771,2773,2774,2775,2776])tes
     const before=count(scene.getObjectByName('GunPitch'));
     const root=prepareRobotScene(scene,url,false);
     const get=name=>{const node=root.getObjectByName(name);assert.ok(node,id+' '+name);return node;};
-    if(id===2774)assert.equal(count(get('GunPitch')),before);
+    // The original TDT pitch batch also held the old guard and objective.
+    if(id===2774)assert.equal(count(get('GunPitch')),before-9648+count(get('HikCamera')));
     const drive=bindLauncherRollers(root);
     const wheels=id===2774?[0,1,2].map(i=>get('TdtFriction'+i))
       :id===2734?[get('DriveLeft'),get('DriveRight')]
@@ -515,8 +516,8 @@ for(const id of [305,2733,2734,2735,2736,2737,2738,2771,2773,2774,2775,2776])tes
       verify(motor,donor.motors);
       if(id===305||id===2771){
         // Replace exactly the two stock wheel solids and both end covers.
-        const original=2*912+1632;
-        assert.equal(count(get('GunPitch')),before-original+count(motor)+count(wheels[0])+count(wheels[1]));
+        const original=2*912+1632,oldOptics=1416;
+        assert.equal(count(get('GunPitch')),before-original-oldOptics+count(get('HikCamera'))+count(motor)+count(wheels[0])+count(wheels[1]));
       }
       for(const wheel of wheels){
         const p=wheel.geometry.attributes.position;

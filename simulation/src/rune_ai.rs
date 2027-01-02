@@ -1,4 +1,4 @@
-//! One operator per side, shared by the desktop and offline UC controllers.
+//! One operator per side, with a nearby infantry able to take a separate lamp.
 //! Only edit ordinary driver inputs. A replay needs no policy state.
 use super::*;
 
@@ -16,6 +16,9 @@ struct Plan {
     requested: Option<f64>,
     blocked: Option<(usize, f64)>,
     blocked_station: Option<([f64; 2], f64)>,
+    // Source and lamp of shots that may still register with the referee.
+    pending: Vec<(usize, usize)>,
+    support: Option<(usize, [f64; 2])>,
 }
 
 const HOLD_S: f64 = 2.;
@@ -37,20 +40,32 @@ fn station(e: &Engine, team: &str, range: f64) -> [f64; 2] {
 }
 
 impl RunePlanner {
+    pub fn operator_slot(&self, e: &Engine, team: &str) -> Option<u32> {
+        self.sides.iter().filter_map(|plan| plan.operator)
+            .map(|i| &e.robots[i]).find(|r| r.team == team).map(|r| r.slot)
+    }
+
     pub fn goal(&self, e: &Engine, team: &str, slot: u32) -> Option<[f64; 2]> {
         self.sides.iter().find_map(|plan| {
-            let r = &e.robots[plan.operator?];
-            (r.team == team && r.slot == slot).then_some(plan.goal)
+            let matches = |i: usize| e.robots[i].team == team && e.robots[i].slot == slot;
+            if plan.operator.is_some_and(matches) { return Some(plan.goal); }
+            plan.support.and_then(|(i, point)| matches(i).then_some(point))
         })
     }
 
     pub fn apply(&mut self, e: &Engine, commands: &mut Value, available: impl Fn(&Robot) -> bool) {
+        self.apply_coordinated(e, commands, &Default::default(), |r, _| available(r));
+    }
+
+    // The second argument permits holding an existing firing position despite a
+    // new strategic assignment. Manual input and physical limits still apply.
+    pub fn apply_coordinated(&mut self, e: &Engine, commands: &mut Value, commander: &crate::uc_command::Commander, available: impl Fn(&Robot, bool) -> bool) {
         if !e.player_field || e.season != 2027 || e.is_rmul() {
             return;
         }
         for (side, team) in self.sides.iter_mut().zip(["red", "blue"]) {
             let actions = &mut commands[team];
-            if !side.drive(e, team, actions, &available) {
+            if !side.drive(e, team, actions, commander.rune_release(e,team), &available) {
                 *side = Plan::default();
             }
         }
@@ -63,7 +78,8 @@ impl Plan {
         e: &Engine,
         team: &str,
         actions: &mut Value,
-        available: &impl Fn(&Robot) -> bool,
+        release: bool,
+        available: &impl Fn(&Robot, bool) -> bool,
     ) -> bool {
         let state = &e.runes[team];
         let now = e.time();
@@ -87,8 +103,7 @@ impl Plan {
             return false;
         }
         let base = &e.positions[&format!("{team}_base")];
-        if base.controller != team
-            || base.active.iter().any(|s| s != team)
+        if starting && (base.controller != team || base.active.iter().any(|s| s != team))
             || actions.as_object().is_some_and(|a| {
                 a.values()
                     .any(|v| v["rune_start"] == true || v.get("rune_target").is_some())
@@ -106,43 +121,54 @@ impl Plan {
                 self.operator = None;
             }
         }
+        self.pending.retain(|&(i, _)| e.projectiles.iter().any(|p| p.source == e.robots[i].id));
         let ready = |i: usize| {
             let r = &e.robots[i];
+            let committed = !starting && self.operator == Some(i);
             r.team == team
                 && matches!(r.role.as_str(), "infantry" | "sentry")
-                && available(r)
-                && r.alive
-                && !r.red_card
-                && !r.weak
-                && r.powered
+                && can_operate(e, r)
                 && !self.blocked.is_some_and(|(j, until)| i == j && now < until)
-                && !r.tipped
-                && !r.self_righting
-                && r.hp >= r.max_hp * 0.35
-                && now - r.last_damage_time > 1.5
-                && !r.overheated
-                && !r.heat_permanent_lock
-                && !r.overspeed_locked
-                && !r.overspeed_permanent_lock
-                && !r.launcher_fault
+                && (committed || r.hp >= r.max_hp * 0.35 && now - r.last_damage_time > 1.5)
                 && r.ammo >= if starting { 12 } else { 1 }
                 && (self.operator == Some(i) || r.grounded && r.transform_progress <= 1e-8)
+                && available(r, committed || self.operator == Some(i) && self.preparing.is_some())
         };
-        if !self.operator.is_some_and(ready) {
+        let needs_replacement = !self.operator.is_some_and(ready);
+        let still_travelling = starting && self.preparing.is_none()
+            && e.tick % 10 == 0 && self.operator.is_some_and(|i| {
+                let r=&e.robots[i];
+                dist(r.x,r.y,self.goal[0],self.goal[1])>3.
+            });
+        if needs_replacement || still_travelling {
             let blocked = self.blocked_station
                 .filter(|(_, until)| now < *until)
                 .map(|(point, _)| point);
-            let choice = (0..e.robots.len())
-                .filter(|&i| ready(i))
-                .filter_map(|i| choose_station(e, &e.robots[i], blocked).map(|(cost, goal)| (cost, i, goal)))
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            self.operator = choice.map(|(_, i, goal)| {
-                self.goal = goal;
-                i
+            // A waiting gunner with a clear line can shoot from here. Do not
+            // send a second robot across the map just to stand on a preset.
+            let stationed = e.robots.iter().enumerate().find_map(|(i,r)| {
+                (r.team == team && r.role == "infantry" && can_operate(e,r)
+                    && !self.blocked.is_some_and(|(j, until)| i == j && now < until)
+                    && r.ammo >= if starting { 12 } else { 1 }
+                    && r.hp >= r.max_hp * 0.35 && now-r.last_damage_time>1.5
+                    && available(r,true) && idle_in_lane(e,i,actions,true))
+                    .then_some((i, [r.x,r.y]))
             });
-            self.dispatched = now;
-            self.preparing = None;
+            if needs_replacement || stationed.is_some() {
+                let choice = stationed.or_else(|| (0..e.robots.len())
+                    .filter(|&i| ready(i))
+                    .filter_map(|i| choose_station(e, &e.robots[i], blocked).map(|(cost, goal)| (cost, i, goal)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, i, goal)| (i, goal)));
+                self.operator = choice.map(|(i, goal)| {
+                    self.goal = goal;
+                    i
+                });
+                self.dispatched = now;
+                self.preparing = None;
+            }
         }
+        let previous_support = self.support.take();
         let Some(i) = self.operator else { return true };
         let r = &e.robots[i];
         let [gx, gy] = self.goal;
@@ -153,29 +179,13 @@ impl Plan {
             || !r.grounded
             || r.upright <= 0.95
             || r.transform_progress > 1e-8
-            || a["transform"] == true
-            || a.get("jump").is_some()
-            || a.get("climb").is_some()
-            || e.robots.iter().any(|t| {
-                t.team != team
-                    && t.alive
-                    && t.role != "aerial"
-                    && dist(r.x, r.y, t.x, t.y) <= 6.
-                    && e.visible(r, t)
-            })
+            || starting && (a["transform"] == true || a.get("jump").is_some()
+                || a.get("climb").is_some() || in_contact(e, r, a))
         {
             self.preparing = None;
             return true;
         }
-        let hub = &e.court.rune;
-        let x = hub["x"].as_f64().unwrap() - r.x;
-        let y = hub["y"].as_f64().unwrap() - r.y;
-        let z = hub["z"].as_f64().unwrap() - r.z - r.muzzle_height_m;
-        let mut order =
-            json!({"move":[0.,0.],"brake":true,"aim":y.atan2(x),"pitch":z.atan2(x.hypot(y)),"fire":false});
-        if let Some(buy) = a.get("buy_ammo") {
-            order["buy_ammo"] = buy.clone();
-        }
+        let mut order = face_hub(e, r, a);
         // The route follower stops within 23 cm. Trim the last few centimetres
         // here, especially on the near highland where lateral error matters most.
         if dist(r.x, r.y, gx, gy) > 0.09 {
@@ -187,7 +197,7 @@ impl Plan {
         }
         let settled = r.vx.hypot(r.vy) < 0.2;
         if starting {
-            if !settled || !shooting_lane(e, i) {
+            if !release || !settled || !shooting_lane(e, i) {
                 self.preparing = None;
             } else if now - *self.preparing.get_or_insert(now) >= HOLD_S
                 && e.tick % 2 == 0
@@ -197,38 +207,112 @@ impl Plan {
                 order["rune_start"] = json!(true);
             }
         } else {
-            let points = e.rune_target_points(team);
-            let arm = state
-                .lit
-                .iter()
-                .copied()
-                .filter(|&k| e.pilot_rune_visible(&r.id, k))
-                .min_by(|&a, &b| points[a][2].total_cmp(&points[b][2]));
-            if let Some(arm) = arm {
-                let deadline = if state.pair_deadline > 0. {
-                    state.pair_deadline
-                } else {
-                    state.hit_deadline
-                };
-                let end = state.started + rules["activation_timeout_s"].as_f64().unwrap();
-                let [tx, ty, tz] = points[arm];
-                let speed = muzzle_speed(e, r);
-                // Allow for drag and one simulation tick. Do not send a second
-                // shot while the previous one can still change the light.
-                let flight = dist(r.x, r.y, tx, ty).hypot(tz - r.z) / speed * 1.1 + DT;
-                order["fire"] = json!(
-                    settled
-                        && now + flight < deadline.min(end)
-                        && r.heat + e.specs[&r.role].heat_per_shot <= r.max_heat
-                        && !e.projectiles.iter().any(|p| p.source == r.id)
-                );
-                order["rune_target"] = json!({"arm":arm,"hit_deadline":state.hit_deadline,
-                    "pair_deadline":state.pair_deadline,"last_shot_time":r.last_shot_time});
-            }
+            self.aim(e, i, &mut order);
         }
         *a = order;
+        // One shot per lamp. A second gun can finish a large pair, or cover
+        // a lamp the operator cannot see. Never pull a moving or fighting unit.
+        if !starting && (previous_support.is_some() || state.lit.iter().any(|arm| !self.reserved(*arm))) {
+            for (j, mate) in e.robots.iter().enumerate() {
+                let continuing = previous_support.is_some_and(|(k,_)| k==j);
+                if i == j || mate.team != team || mate.role != "infantry"
+                    || !continuing && state.lit.iter().all(|arm| self.reserved(*arm))
+                    || !can_operate(e, mate) || !available(mate, true)
+                    || !idle_in_lane(e, j, actions, false)
+                {
+                    continue;
+                }
+                let action = &mut actions[mate.slot.to_string()];
+                let mut assist = face_hub(e, mate, action);
+                self.aim(e, j, &mut assist);
+                if continuing || state.lit.len()==2 || assist.get("rune_target").is_some() {
+                    *action = assist;
+                    self.support = Some((j, [mate.x, mate.y]));
+                    break;
+                }
+            }
+        }
         true
     }
+
+    fn reserved(&self, arm: usize) -> bool {
+        self.pending.iter().any(|&(_, target)| target == arm)
+    }
+
+    fn aim(&mut self, e: &Engine, i: usize, order: &mut Value) {
+        let r = &e.robots[i];
+        let state = &e.runes[&r.team];
+        let points = e.rune_target_points(&r.team);
+        let Some(arm) = state.lit.iter().copied()
+            .filter(|&k| !self.reserved(k) && e.pilot_rune_visible(&r.id, k))
+            .min_by(|&a, &b| points[a][2].total_cmp(&points[b][2])) else { return };
+        let deadline = if state.pair_deadline > 0. {state.pair_deadline} else {state.hit_deadline};
+        let end = state.started + e.rules["rune"]["activation_timeout_s"].as_f64().unwrap();
+        let [tx, ty, tz] = points[arm];
+        let flight = dist(r.x, r.y, tx, ty).hypot(tz-r.z) / muzzle_speed(e, r) * 1.1 + DT;
+        let fire = r.vx.hypot(r.vy) < 0.2 && e.time() + flight < deadline.min(end)
+            && r.heat + e.specs[&r.role].heat_per_shot <= r.max_heat
+            && !e.projectiles.iter().any(|p| p.source == r.id);
+        if fire {
+            self.pending.push((i,arm));
+        }
+        order["fire"] = json!(fire);
+        order["rune_target"] = json!({"arm":arm,"hit_deadline":state.hit_deadline,
+            "pair_deadline":state.pair_deadline,"last_shot_time":r.last_shot_time});
+    }
+}
+
+fn can_operate(e:&Engine, r:&Robot) -> bool {
+    r.alive && !r.red_card && !r.weak && r.powered && !r.tipped && !r.self_righting
+        && r.ammo > 0 && !e.uc_blind(r) && !r.overheated && !r.heat_permanent_lock
+        && !r.overspeed_locked && !r.overspeed_permanent_lock && !r.launcher_fault
+        && r.commander_marker.is_none()
+}
+
+// A reported body without a hittable plate should not keep an idle gun
+// waiting indefinitely. Preserve real target tracking and point-blank defence.
+fn in_contact(e: &Engine, r: &Robot, a: &Value) -> bool {
+    a["fire"] == true || a["plate_lock"].is_object() || e.robots.iter().any(|t| {
+        t.team != r.team && t.alive && !t.red_card && !t.invulnerable && t.role != "aerial"
+            && dist(r.x, r.y, t.x, t.y) <= 2. && e.visible(r, t)
+    })
+}
+
+fn idle_in_lane(e:&Engine, i:usize, actions:&Value, primary:bool) -> bool {
+    let r=&e.robots[i];
+    let a=&actions[r.slot.to_string()];
+    if !r.grounded || r.upright <= 0.95 || r.transform_progress > 1e-8
+        || r.vx.hypot(r.vy)>=0.2 || a["transform"]==true
+        || a.get("jump").is_some() || a.get("climb").is_some()
+        || !a["move"].is_array() || a["move"][0].as_f64().unwrap_or(1.)
+            .hypot(a["move"][1].as_f64().unwrap_or(1.)) > 0.05
+    {
+        return false;
+    }
+    let hub=&e.court.rune;
+    let x=hub["x"].as_f64().unwrap()-r.x;
+    let y=hub["y"].as_f64().unwrap()-r.y;
+    let range=x.hypot(y);
+    if range>TRAPEZOID+ARRIVAL_M {return false;}
+    if primary {
+        // A main gun needs a reliable full sweep. A helper may shoot from
+        // either side of that line after checking the actual lamp and speed.
+        let (s,c)=hub["axis_yaw"].as_f64().unwrap().sin_cos();
+        if (y*c-x*s).abs()>range*2_f64.to_radians().sin() {return false;}
+    }
+    !in_contact(e,r,a) && shooting_lane(e,i)
+}
+
+fn face_hub(e:&Engine,r:&Robot,a:&Value)->Value {
+    let hub = &e.court.rune;
+    let x = hub["x"].as_f64().unwrap() - r.x;
+    let y = hub["y"].as_f64().unwrap() - r.y;
+    let z = hub["z"].as_f64().unwrap() - r.z - r.muzzle_height_m;
+    let mut order = json!({"move":[0.,0.],"brake":true,"aim":y.atan2(x),"pitch":z.atan2(x.hypot(y)),"fire":false});
+    if let Some(buy) = a.get("buy_ammo") {
+        order["buy_ammo"] = buy.clone();
+    }
+    order
 }
 
 fn muzzle_speed(e: &Engine, r: &Robot) -> f64 {
@@ -447,6 +531,125 @@ mod tests {
                 assert_eq!(e.runes[team].status, "active", "{team} {model}");
             }
         }
+    }
+
+    #[test]
+    fn a_committed_gunner_finishes_despite_damage_and_a_new_home_order() {
+        for large in [false, true] {
+            let mut e = game();
+            if large { e.tick = 3600; }
+            let mut ai = RunePlanner::default();
+            let cmd = crate::uc_command::Commander::default();
+            let mut interrupted = false;
+            for _ in 0..450 {
+                let taken = e.runes["blue"].hit_count > 0;
+                let mut orders = json!({"red":{},"blue":{"3":{"move":[0.,0.],"fire":false}}});
+                if taken {
+                    interrupted = true;
+                    let t = e.time();
+                    let gun = e.robots.iter_mut().find(|r|r.id=="blue-3").unwrap();
+                    gun.last_damage_time = t;
+                    gun.hp = gun.max_hp * 0.25;
+                    e.positions.get_mut("blue_base").unwrap().active=vec!["red".into()];
+                    orders["blue"]["3"]=json!({"move":[1.,0.],"fire":true,"aim":0.});
+                }
+                ai.apply_coordinated(&e,&mut orders,&cmd,|r,on_station|r.id=="blue-3" && (!taken || on_station));
+                if taken {
+                    assert_eq!(orders["blue"]["3"]["brake"],true);
+                    assert!(ai.goal(&e,"blue",3).is_some());
+                }
+                e.advance(&orders);
+                if e.runes["blue"].status=="active" {break;}
+            }
+            assert!(interrupted);
+            assert_eq!(e.runes["blue"].status,"active");
+            let mut done=json!({"red":{},"blue":{}});
+            ai.apply(&e,&mut done,|_|true);
+            assert!(ai.goal(&e,"blue",3).is_none());
+        }
+    }
+
+    #[test]
+    fn an_idle_infantry_shares_large_lamps_without_double_tapping() {
+        paired_gunners(true);
+    }
+
+    #[test]
+    fn an_idle_infantry_holds_fire_while_a_single_lamp_is_already_covered() {
+        paired_gunners(false);
+    }
+
+    fn paired_gunners(large: bool) {
+        let seats = vec![Deployment{slot:3,model:2733},Deployment{slot:7,model:2771}];
+        let teams = [("red".into(), seats.clone()),("blue".into(), seats)].into();
+        let mut e = Engine::new_with_terrain(42,420.,"rmuc2027",Some(teams),None,true).unwrap();
+        let [x,y] = station(&e,"red",TRAPEZOID);
+        let yaw = e.court.rune["axis_yaw"].as_f64().unwrap();
+        let (s,c)=yaw.sin_cos();
+        let [hx,hy]=station(&e,"red",0.);
+        let (ix,iy)=(x-1.05*s,y+1.05*c);
+        let look=(hy-iy).atan2(hx-ix);
+        e.apply_training_scenario(&json!({"robots":{
+            "red-7":{"x":x,"y":y,"aim":yaw,"ammo":100},
+            "red-3":{"x":ix,"y":iy,"aim":look,"ammo":100}
+        }})).unwrap();
+        e.advance(&json!({"player_drive":true,"player_field":true}));
+        if large { e.tick=3600; }
+        let mut ai=RunePlanner::default();
+        let mut contributors=std::collections::HashSet::new();
+        let mut double=false;
+        let mut shots=0;
+        for _ in 0..450 {
+            let active=e.runes["red"].status=="activating";
+            let gun=e.robots.iter().find(|r|r.id=="red-3").unwrap();
+            let mut orders=json!({"red":{"3":face_hub(&e,gun,&Value::Null)},"blue":{}});
+            ai.apply(&e,&mut orders,|r|r.id=="red-7" || active && r.id=="red-3");
+            if orders["red"]["3"]["fire"]==true && orders["red"]["7"]["fire"]==true {
+                assert!(large);
+                double=true;
+                assert_ne!(orders["red"]["3"]["rune_target"]["arm"],orders["red"]["7"]["rune_target"]["arm"]);
+            }
+            if !large && (orders["red"]["3"]["fire"]==true || orders["red"]["7"]["fire"]==true) {
+                assert!(!e.projectiles.iter().any(|p|p.team=="red"));
+            }
+            e.advance(&orders);
+            for event in &e.events {
+                assert_ne!(event["type"],"rune_reset","{event}");
+                if event["type"]=="shot" && event["team"]=="red" {shots+=1;}
+                if event["type"]=="rune_hit" && event["valid"]==true {
+                    contributors.insert(event["robot"].as_str().unwrap().to_string());
+                }
+            }
+            if e.runes["red"].status=="active" {break;}
+        }
+        assert_eq!(e.runes["red"].status,"active");
+        if large {
+            assert!(double && contributors.len()==2,"double={double}, hits={contributors:?}");
+        } else {
+            assert_eq!(shots,5);
+            assert!(!double);
+        }
+    }
+
+    #[test]
+    fn stationary_eligible_infantry_can_start_but_a_masked_or_manual_seat_cannot() {
+        let mut e = game();
+        let mut ai = RunePlanner::default();
+        let cmd = crate::uc_command::Commander::default();
+        let idle=json!({"red":{},"blue":{"3":{"move":[0.,0.],"fire":false}}});
+        let mut orders=idle.clone();
+        ai.apply_coordinated(&e,&mut orders,&cmd,|r,on_station|r.id=="blue-3" && on_station);
+        assert!(ai.goal(&e,"blue",3).is_some());
+        let i=e.robots.iter().position(|r|r.id=="blue-3").unwrap();
+        e.robots[i].fpv_blocked_until=e.time()+1.;
+        orders=idle.clone();
+        ai.apply_coordinated(&e,&mut orders,&cmd,|r,_|r.id=="blue-3");
+        assert_eq!(orders,idle);
+        assert!(ai.goal(&e,"blue",3).is_none());
+        e.robots[i].fpv_blocked_until=0.;
+        ai.apply_coordinated(&e,&mut orders,&cmd,|_,_|false);
+        assert_eq!(orders,idle);
+        assert!(ai.goal(&e,"blue",3).is_none());
     }
 
     #[test]

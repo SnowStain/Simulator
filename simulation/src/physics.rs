@@ -3854,6 +3854,19 @@ impl PhysicsWorld {
         filter
     }
     pub fn visible(&self, observer: usize, target: usize, origin: [f64; 3], end: [f64; 3]) -> bool {
+        self.visible_from(self.handles[observer],target,origin,end)
+    }
+    pub(crate) fn drone_visible(&self, hangar:usize, channel:usize, target:usize, origin:[f64;3], end:[f64;3])->bool {
+        self.visible_from(self.drone_bodies[hangar][channel],target,origin,end)
+    }
+    pub(crate) fn drone_sees_point(&self, hangar: usize, channel: usize, origin: [f64; 3], end: [f64; 3]) -> bool {
+        let ray = Ray::new(point![origin[0], origin[1], origin[2]],
+            vector![end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]]);
+        self.queries.cast_ray(&self.bodies, &self.colliders, &ray, 1., true,
+            field_contact::ordinary().exclude_rigid_body(self.drone_bodies[hangar][channel]))
+            .is_none_or(|(_, t)| t >= 1. - 1e-7)
+    }
+    fn visible_from(&self, observer:RigidBodyHandle, target:usize, origin:[f64;3], end:[f64;3])->bool {
         let ray = Ray::new(
             point![origin[0], origin[1], origin[2]],
             vector![end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]],
@@ -3864,13 +3877,27 @@ impl PhysicsWorld {
             &ray,
             1.0,
             true,
-            self.sight_filter().exclude_rigid_body(self.handles[observer]),
+            self.sight_filter().exclude_rigid_body(observer),
         ) {
             Some((h, _)) => self.colliders[h].parent() == Some(self.handles[target]),
             None => true,
         }
     }
     pub fn visible_point(&self, observer: usize, origin: [f64; 3], end: [f64; 3]) -> bool {
+        self.visible_surface(observer, origin, end, None)
+    }
+    pub(super) fn visible_surface(&self, observer: usize, origin: [f64; 3], end: [f64; 3],
+                                  upper_base: Option<&Base>) -> bool {
+        // The measured upper plates sit inside the legacy chassis-blocking
+        // cylinder. As with field_contact, test the actual plate instead.
+        // Ignore only this target's column, not the shells or other cover.
+        let column = upper_base.and_then(|b| self.base_columns.iter().copied().find(|&h| {
+            let p = self.colliders[h].translation();
+            p.x == b.x && p.y == b.y
+        }));
+        let accept = |h: ColliderHandle, _: &Collider| Some(h) != column;
+        let mut filter = self.sight_filter().exclude_rigid_body(self.handles[observer]);
+        if column.is_some() { filter = filter.predicate(&accept); }
         let ray = Ray::new(
             point![origin[0], origin[1], origin[2]],
             vector![end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]],
@@ -3882,7 +3909,7 @@ impl PhysicsWorld {
                 &ray,
                 1.0,
                 true,
-                self.sight_filter().exclude_rigid_body(self.handles[observer]),
+                filter,
             )
             .map(|(_, toi)| toi >= 1.0 - 1e-7)
             .unwrap_or(true)
@@ -4241,11 +4268,11 @@ pub(super) fn assist_lens(r:&Robot)->Option<(Vector<f64>,UnitQuaternion<f64>)> {
         }
         2733=>{
             let x=0.0002+0.125*(r.transform_progress*OMNI_TUNNEL_TRAVEL).sin();
-            base+pan*vector![x,0.,r.muzzle_height_m]+head*vector![0.1397,-0.065,0.033]
+            base+pan*vector![x,0.,r.muzzle_height_m]+head*vector![0.181613,-0.06477,0.04165]
         }
         305|2771=>{
             let height=if slot==305 {0.4775} else {0.4775-0.044712852777499965};
-            base+pan*vector![-0.003,-0.00017,height]+head*vector![0.123662,0.,0.0475504]
+            base+pan*vector![-0.003,-0.00017,height]+head*vector![0.0644,0.,0.101]
         }
         2773=>{
             let lead=(5.*r.transform_progress).min(1.);
@@ -4253,7 +4280,7 @@ pub(super) fn assist_lens(r:&Robot)->Option<(Vector<f64>,UnitQuaternion<f64>)> {
             let major=body*UnitQuaternion::from_axis_angle(&Vector::z_axis(),yaw-minor);
             base+body*vector![0.0001,0.,0.]+major*vector![0.030,0.,0.]
                 +pan*vector![0.113*a234_fold(r.transform_progress).sin(),0.,r.muzzle_height_m]
-                +head*vector![0.190117,0.0451285,0.0072496]
+                +head*vector![0.20618,-0.0629,0.0037]
         }
         2711 | 2712 => {
             if !matches!(r.launcher.as_str(), "installed" | "fitted") {return None;}

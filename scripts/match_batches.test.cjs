@@ -848,9 +848,14 @@ test('one STEP lamp draw covers all ten-ring plates, strips, rims and logo and f
   assert.equal(indices(root),after);
   far.dispose();
   const states=uniform(batch,'uStates'),ids=[0,4,3,2,1];
+  const metal=rotor.getObjectByName('RuneMetalBatch');
+  assert.notEqual(metal.material,arm.material);
+  assert.equal(uniform(metal,'uStates'),states);
+  assert.equal(uniform(metal,'uTeam'),uniform(batch,'uTeam'));
   const state={status:'activating',mode:'large',lit:[1,4],rounds:2};
   display.update(state,2.125,ids);
   assert.equal(uniform(batch,'uProgress'),.4);
+  assert.equal(uniform(metal,'uProgress'),.4);
   assert.equal(uniform(batch,'uPhase'),.75);
   assert.equal(uniform(batch,'uLogo'),1);
   assert.deepEqual(Array.from(states,v=>v.x),[0,1,0,0,1]);
@@ -861,6 +866,7 @@ test('one STEP lamp draw covers all ten-ring plates, strips, rims and logo and f
   assert.ok(states.every(v=>v.z===1));
   display.update({status:'idle'},50,ids);
   assert.equal(uniform(batch,'uLogo'),0);
+  assert.equal(uniform(metal,'uLogo'),0);
   assert.ok(states.every(v=>v.length()===0));
   display.update(state,2.125,ids);
   assert.equal(uniform(batch,'uPhase'),.75);

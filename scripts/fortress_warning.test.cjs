@@ -83,3 +83,19 @@ test('the capture picks the leading occupant and ignores a stale contact',()=>{
  assert.equal(fortressCapture(f,'blue').robot,'red-7');
  f.robots[1].fortress_last_contact=198;assert.equal(fortressCapture(f,'blue').robot,'red-4');
 });
+
+test('both STEP curtains close with six straight edges without rewriting card contact',()=>{
+ const {fortressOutline}=load('fortressAlert');
+ const {zones}=require('../config/rules.json').maps.rmuc2027;
+ for(const id of ['red_fortress','blue_fortress']){
+  const z=zones.find(z=>z.id===id),p=structuredClone(z.polygon);
+  const rim=fortressOutline(z);
+  assert.equal(rim.length,6);
+  for(let i=0;i<5;i++)assert.deepEqual(rim[i],p[3*i+1]);
+  for(let i=0;i<3;i++){
+   assert.ok(Math.abs(rim[i][0]+rim[i+3][0]-2*z.x)<.001);
+   assert.ok(Math.abs(rim[i][1]+rim[i+3][1]-2*z.y)<.001);
+  }
+  assert.deepEqual(z.polygon,p);
+ }
+});

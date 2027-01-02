@@ -88,7 +88,7 @@ export function createLensPass(){
   }};
 }
 
-export function useSightRenderer(piloting:boolean) {
+export function useSightRenderer(piloting:boolean,bloom:(gl:THREE.WebGLRenderer)=>void) {
   const gl=useThree(s=>s.gl);
   const pass=useMemo(createLensPass,[gl]);
   useEffect(()=>{
@@ -110,6 +110,7 @@ export function useSightRenderer(piloting:boolean) {
     gl.setRenderTarget(null);
     if(drive)renderDriveFrame(gl,scene,camera);
     else gl.render(scene,camera);
+    bloom(gl);
     if(mix>.002)pass.draw(gl,fov,mix);
   };
 }

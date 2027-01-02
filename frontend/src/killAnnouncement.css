@@ -17,7 +17,6 @@
 .bc-stage .bc-clock .bc-adv{margin-top:3px}
 .bc-stage .bc-clock .bc-dmg{margin-top:1px;line-height:17px}
 .bc-stage .league-strip{max-width:calc(var(--stage-height) * 1.66)}
-.bc-stage:not(.operator-board):has(.kill-announcement) .bc-notices{--notice-top:27.5%}
 .frag-band{
   position:absolute;inset:15px -37px auto;height:30px;z-index:-1;
   background:linear-gradient(90deg,transparent,rgb(var(--beam) / .65) 21%,rgb(var(--core) / .94) 50%,rgb(var(--beam) / .65) 79%,transparent);
@@ -87,4 +86,4 @@
 .operator-ground:has(.operator-board .bc-clock) .operator-task:not(.fold){padding-block:3px;line-height:1.18}
 .operator-ground:has(.operator-board .bc-clock) .terrain-modes{height:44px;padding-block:2px}
 .operator-ground:has(.operator-board .league-strip) :is(.operator-task:not(.fold),.terrain-modes){top:27%}
-.operator-ground .operator-board:has(.kill-announcement) .bc-notices{top:27.5%}
+.operator-ground .operator-board:has(.kill-announcement) .bc-toasts{top:28%}

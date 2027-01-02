@@ -129,7 +129,7 @@ export function structureGlow(root:T.Object3D,mask:{value:number},base:boolean){
       const m=mesh.material as T.MeshStandardMaterial;
       if(!m.visible||!m.emissiveIntensity)continue;
       const c=m.emissive,level=m.emissiveIntensity/(m.emissiveIntensity+.64);
-      gain.set(c.r,c.g,c.b,level*(panel?.045:.058));
+      gain.set(c.r,c.g,c.b,level*(panel?.045:base?.064:.094));
       bounce.color.r+=weight*c.r*level;
       bounce.color.g+=weight*c.g*level;
       bounce.color.b+=weight*c.b*level;

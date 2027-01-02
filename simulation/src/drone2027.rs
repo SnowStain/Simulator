@@ -9,6 +9,8 @@ const STANDOFF: f64 = 0.9;
 const DASH_STANDOFF: f64 = 0.45;
 const POSITION_TOLERANCE: f64 = 0.07;
 const HOVER_SPEED: f64 = 0.35;
+// Approach between the two rear cover hinges, then fan out under the rail.
+const REAR_LANE: f64 = 0.105;
 
 // Timed final approach to the assigned cradle. Join the pad from the same
 // side as the strategy's gantry exit, clear of the upright beside the pad.
@@ -25,6 +27,22 @@ pub(crate) struct Homeward {
 }
 
 impl Drone {
+    /// A stable estimate for one acquisition or approach. This sequence is
+    /// independent of the physics RNG and of the number of controller calls.
+    pub(crate) fn sensor_error(&self, seed: i64, sample_tick: u64, channel: u32) -> f64 {
+        let mut x = (seed as u64).wrapping_mul(0x9e3779b97f4a7c15)
+            ^ (sample_tick << 16) ^ ((self.index as u64) << 8) ^ u64::from(channel);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 52) as f64 - 1.
+    }
+
+    pub(crate) fn rear_attack_heading(&self) -> Option<f64> {
+        let Mission::OnStation { station, .. } = &self.mission else { return None };
+        self.rear_base.filter(|&side| !station.site.outpost && station.site.side == side)
+            .map(structures::base_yaw)
+    }
+
     fn blocks_launch(&self, clear_by: f64) -> bool {
         // A grounded aircraft below the deck cannot use its retry slot.
         // Keep the physical deck-clearance check in both launch schedulers.
@@ -310,7 +328,8 @@ impl Site {
 }
 
 impl Engine {
-    pub(super) fn assign_flight(&mut self, i: usize, index: Option<u64>, mode: &str) -> Result<(),String> {
+    pub(super) fn assign_flight(&mut self, i: usize, index: Option<u64>, mode: &str,
+                                pilot: Option<crate::AiDifficulty>) -> Result<(),String> {
         let now = self.time();
         let r = &mut self.robots[i];
         if r.red_card || !r.alive {return Err("机库已停用".into());}
@@ -322,6 +341,8 @@ impl Engine {
                 continue;
             }
             accepted = true;
+            if d.air_skill != pilot || mode != "intercept" { d.guard = None; }
+            d.air_skill = pilot;
             if d.assignment.as_deref() == Some(mode) {continue;}
             d.assignment = Some(mode.into());
             // A new task on a waiting aircraft keeps its place and lift position.
@@ -358,7 +379,7 @@ impl Engine {
 
     // Single-player autopilot. Distinct bearings keep the approach corridors
     // apart. Continue a committed run only until contact or a missed pass.
-    fn attack_order(&self, i: usize, k: usize) -> (Value, Option<([f64; 3], f64)>) {
+    fn attack_order(&self, i: usize, k: usize) -> (Value, Option<([f64; 3], f64)>, Option<&'static str>) {
         let r = &self.robots[i];
         let d = &r.drones[k];
         let now = self.time();
@@ -369,7 +390,7 @@ impl Engine {
             o.hp > 0. && o.owner.as_deref() != Some(&r.team)
         });
         if site.is_none() && (self.bases[enemy].hp <= 0. || self.structure_defense(enemy, false) >= 1.) {
-            return (json!({"dock":true}), None);
+            return (json!({"dock":true}), None, None);
         }
         let outpost = site.is_some();
         let side = site.unwrap_or(enemy);
@@ -391,40 +412,81 @@ impl Engine {
         } else { angle };
         let (sin, cos) = bearing.sin_cos();
         let radial = (plate.center[0] - b.x).hypot(plate.center[1] - b.y);
-        // The steep STEP normals point into the detector rail. Approach
-        // the exposed outer edge from outside the carriage's swept width.
-        let normal = if outpost { [cos, sin, 0.] }
+        // The rear faces point up into the detector rail. Line up behind
+        // the base, 10 mm above the low edge of each inclined panel.
+        let rear = (!outpost && self.step_base_armor && plate.face > 3).then_some(side);
+        let normal = if rear.is_some() { [-b.yaw.cos(), 0., 0.] }
+            else if outpost { [cos, sin, 0.] }
             else if self.step_base_armor && plate.face >= 3 { [0.8*cos,0.8*sin,0.6] }
             else { plate.normal };
         let mut point = if outpost {
             [b.x + cos * radial, b.y + sin * radial, plate.center[2]]
         } else { plate.center };
         // Stagger aircraft sharing a fixed plate along its normal.
-        let standoff = if !outpost && self.step_base_armor && plate.face > 3 {
-            // Leave a guard diameter beyond the back edge of the rail.
-            0.60
+        let standoff = if rear.is_some() {
+            point[1] = b.y + REAR_LANE * sin.signum();
+            point[2] += 0.010 - plate.height * 0.5 * plate.normal[0].hypot(plate.normal[1]);
+            STANDOFF
         } else { DASH_STANDOFF };
-        let gap = standoff + 0.3 * (k / plates.len()) as f64;
+        let gap = if let Some(skill) = d.air_skill.filter(|_| spin != 0.) {
+            // Separate lanes already cover a rotating outpost. A longer,
+            // straight run-up builds enough normal speed for the 50 ms
+            // contact rule. Keep these points inside the legal 0.9 m ring.
+            [0.57, 0.62, 0.68, 0.75][skill.air_index()]
+        } else {
+            standoff + 0.3 * (k / plates.len()) as f64
+        };
         for j in 0..3 { point[j] += gap * normal[j]; }
         let go = json!({"goto": point});
         if d.mission.ready_target(now) != Some((outpost, side)) || active_until(d.recover_until,now) {
-            return (go, None);
+            return (go, None, rear);
         }
+        let hardware = &self.robot_models[&r.design_slot().to_string()]["drone"];
+        let rear_steering = || {
+            // Start the bank before the hinge so the guard clears it and
+            // reaches the outer corner with a lateral velocity component.
+            let lane = if (d.x - b.x).abs() < 0.80 { 0.220 } else { REAR_LANE };
+            let dy = b.y + lane * sin.signum() - d.y;
+            let speed = n(hardware, "speed_reference_mps");
+            [b.yaw.cos() * 3.1 / speed, (5. * dy - 0.35 * d.vy) / speed,
+                4. * (point[2] - d.z) / n(hardware, "climb_mps")]
+        };
         if let Some((direction, until)) = d.run {
-            if active_until(until,now) { return (json!({"move":direction}), d.run); }
+            if active_until(until,now) {
+                let direction = if rear.is_some() { rear_steering() } else { direction };
+                return (json!({"move":direction}), Some((direction,until)), rear);
+            }
         }
         let distance = (d.x-point[0]).hypot(d.y-point[1]).hypot(d.z-point[2]);
         if distance > POSITION_TOLERANCE || d.vx.hypot(d.vy).hypot(d.vz) > HOVER_SPEED {
-            return (go,None);
+            return (go,None,rear);
         }
-        let hardware = &self.robot_models[&r.design_slot().to_string()]["drone"];
         let acceleration = 9.81 * n(hardware,"tilt_limit_rad").tan();
         // Lead by the acceleration-limited run plus the attitude loop's rise time.
         let lead = (2. * (gap - n(hardware,"radius_m")) / acceleration).sqrt() + 0.125;
-        let error = angle + spin * lead - bearing;
-        if error.sin().atan2(error.cos()).abs() > 0.13 { return (go,None); }
-        let direction = normal.map(|x| -x);
-        (json!({"move":direction}), Some((direction,now + lead + 0.10)))
+        // A noisy estimate of the armour's motion needs a longer observation.
+        // This delays only the AI's decision, never the referee's ready time.
+        // Once a run starts its steering is held until contact or a missed pass.
+        let mut phase_bias = 0.;
+        let mut heading_bias = 0.;
+        if let (Some(skill), Mission::OnStation { ready_at, recognize_at, .. }) = (d.air_skill, &d.mission) {
+            let ix = skill.air_index();
+            let stamp = (*ready_at / DT).round() as u64;
+            let uncertainty = d.sensor_error(self.seed, stamp, 16) * [3.33, 1.82, 1.28, 1.087][ix];
+            let integration = (ready_at - recognize_at) * (uncertainty.powi(2) - 1.).max(0.);
+            if now + 1e-8 < ready_at + integration { return (go, None, rear); }
+            phase_bias = d.sensor_error(self.seed, stamp, 17) * [0.39, 0.26, 0.15, 0.025][ix];
+            heading_bias = d.sensor_error(self.seed, stamp, 18) * [0.24, 0.18, 0.12, 0.025][ix];
+        }
+        let error = angle + spin * lead - bearing + if spin == 0. { 0. } else { phase_bias };
+        if error.sin().atan2(error.cos()).abs() > 0.13 { return (go,None,rear); }
+        let mut direction = if rear.is_some() { rear_steering() } else { normal.map(|x| -x) };
+        if heading_bias != 0. {
+            let (s, c) = heading_bias.sin_cos();
+            let [x, y, z] = direction;
+            direction = [x*c - y*s, x*s + y*c, z];
+        }
+        (json!({"move":direction}), Some((direction,now + lead + 0.10)), rear)
     }
 
     pub(super) fn drone_orders(&mut self, i: usize, rpc: &mut Value) {
@@ -442,6 +504,7 @@ impl Engine {
         let home_s = n(flight, "return_s") + n(flight, "align_s") + n(flight, "descent_s");
         let team = self.robots[i].team.clone();
         for k in 0..self.robots[i].drones.len() {
+            self.robots[i].drones[k].rear_base = None;
             let r = &self.robots[i];
             let d = &r.drones[k];
             if !r.alive || d.state == "disabled" || d.battery_wh <= 0.0 {
@@ -489,9 +552,10 @@ impl Engine {
                 continue;
             }
             if rpc["drones"][&key]["attack"] == true {
-                let (order, run) = self.attack_order(i, k);
+                let (order, run, rear) = self.attack_order(i, k);
                 rpc["drones"][&key] = order;
                 self.robots[i].drones[k].run = run;
+                self.robots[i].drones[k].rear_base = rear;
             }
             let r = &self.robots[i];
             let d = &r.drones[k];
@@ -679,6 +743,47 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "aircrew calibration: run with --release --ignored"]
+    fn graded_drone_sorties_both_hangars() {
+        use crate::AiDifficulty::*;
+        let mut ratios = [0.; 4];
+        for pilot in [Group, Top16, Top8, Final] {
+            let mut hits = 0;
+            let mut sorties = 0;
+            for seed in 0..8 {
+                let mut m = Engine::new_with_terrain(seed, 420., "rmuc2027", Some([
+                    ("red".into(), vec![crate::Deployment {slot:6,model:2764}]),
+                    ("blue".into(), vec![crate::Deployment {slot:6,model:2761}]),
+                ].into()), None, true).unwrap();
+                m.set_ai_difficulty(pilot);
+                for team in ["red", "blue"] { m.disable_darts(team); }
+                let modes = json!({"red":{"6":"ai"},"blue":{"6":"ai"}});
+                let mut launched = std::collections::BTreeSet::new();
+                let controller = Default::default();
+                for tick in 0..1080 {
+                    let mut cmd = if tick == 0 {
+                        json!({"player_drive":true,"player_field":true,"step_base_armor":true})
+                    } else { json!({}) };
+                    m.command_ai_hangars(&modes, &mut cmd, &controller);
+                    m.advance(&cmd);
+                    for drone in m.robots.iter().flat_map(|r| &r.drones) {
+                        if drone.state == "flying" && drone.assignment.as_deref()==Some("attack") {
+                            launched.insert(drone.id.clone());
+                        }
+                    }
+                }
+                sorties += launched.len();
+                hits += m.robots.iter().flat_map(|r| &r.drones)
+                    .filter(|d| launched.contains(&d.id) && d.strikes > 0).count();
+            }
+            println!("{pilot:?} {hits}/{sorties} sorties with valid contact");
+            assert!(sorties > 0);
+            ratios[pilot.index()] = hits as f64 / sorties as f64;
+        }
+        assert!(ratios.windows(2).all(|w| w[0] < w[1]), "{ratios:?}");
+    }
+
     fn order(m: &mut Engine, i: usize, tick: u64, cmd: Value) -> Value {
         m.tick = tick;
         let mut rpc = json!({"drones":{"1":cmd}});
@@ -732,6 +837,87 @@ mod tests {
     }
 
     #[test]
+    fn drone_rear_base_launch_from_both_hangars() {
+        let mut m = Engine::new_with_lineups(42,80.,"rmuc2027",Some([
+            ("red".into(), vec![crate::Deployment {slot:6,model:2764}]),
+            ("blue".into(), vec![crate::Deployment {slot:6,model:2761}]),
+        ].into())).unwrap();
+        m.advance(&json!({"player_field":true,"step_base_armor":true}));
+        for team in ["blue","red"] {
+            m.outposts.get_mut(team).unwrap().hp=0.;
+            m.positions.get_mut(&format!("{team}_outpost")).unwrap().controller=opponent(team).into();
+        }
+        let mut hits = [[0; 2]; 2];
+        for tick in 0..740 {
+            let mut cmd=json!({});
+            if tick==0 {
+                cmd["commander"]=json!(["red","blue"].map(|team| json!({
+                    "team":team,"slot":6,"request_id":team,"action":{"drone_mode":"attack"}
+                })));
+            }
+            m.advance(&cmd);
+            for (i, r) in m.robots.iter().enumerate() {
+                for (lane, d) in r.drones[1..=2].iter().enumerate() {
+                    for e in m.events.iter().filter(|e| e["type"] == "drone_strike" && e["drone"] == d.id) {
+                        assert_eq!(e["target_team"], opponent(&r.team));
+                        assert_eq!(e["face"], lane + 4);
+                        assert_eq!(e["valid"], true, "{e}");
+                        assert_eq!(e["damage"], 200.);
+                        hits[i][lane] += 1;
+                    }
+                }
+            }
+        }
+        for team in hits {
+            assert!(team.iter().all(|&n| n > 0), "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn drone_rear_base_level_dash_hits_twice() {
+        for (team, id, sign) in [("blue","red-6",-1.),("red","blue-6",1.)] {
+            let mut m = Engine::new_with_lineups(42,80.,"rmuc2027",Some([
+                ("red".into(), vec![crate::Deployment {slot:6,model:2764}]),
+                ("blue".into(), vec![crate::Deployment {slot:6,model:2761}]),
+            ].into())).unwrap();
+            m.advance(&json!({"player_field":true,"step_base_armor":true}));
+            m.outposts.get_mut(team).unwrap().hp=0.;
+            m.positions.get_mut(&format!("{team}_outpost")).unwrap().controller=opponent(team).into();
+            // Cover both the closed and the fully opened shell.
+            m.bases.get_mut(team).unwrap().armor_open = team == "red";
+            let i=m.robots.iter().position(|r|r.id==id).unwrap();
+            let b=&m.bases[team];
+            let (x,y,z)=(b.x,b.y,b.z);
+            for k in 1..=2 {
+                let at=[x+sign*2.5,y+sign*(1.5-k as f64)*1.2,z+1.55];
+                let d=&mut m.robots[i].drones[k];
+                d.state="flying".into();
+                d.land_at=60.;
+                d.assignment=Some("attack".into());
+                d.mission=Mission::Positioning{until:0.,station:None};
+                [d.x,d.y,d.z]=at;
+                m.physics.as_mut().unwrap().place_drone(i,k,at,[0.;3]);
+            }
+            let before = b.hp;
+            for _ in 0..340 {
+                m.advance(&json!({}));
+                for d in &m.robots[i].drones[1..=2] {
+                    assert_eq!(d.state, "flying");
+                    if d.run.is_some() {
+                        assert!((0.83..0.89).contains(&(d.z - z)), "{} z={}", d.id, d.z - z);
+                        assert!(d.vz.abs() < 0.15);
+                    }
+                }
+            }
+            for d in &m.robots[i].drones[1..=2] {
+                assert_eq!(d.strikes, 2, "{}", d.id);
+                assert!((d.x - x) * sign < -0.6, "{} stuck after rebound", d.id);
+            }
+            assert_eq!(before - m.bases[team].hp, 800.);
+        }
+    }
+
+    #[test]
     fn drone_base_sortie_clears_receiver_after_attack() {
         let mut m = Engine::new_with_lineups(42,80.,"rmuc2027",Some([
             ("red".into(), vec![crate::Deployment {slot:6,model:2764}]),
@@ -754,7 +940,7 @@ mod tests {
             m.physics.as_mut().unwrap().place_drone(i,k,at,[0.;3]);
         }
         for tick in 0..250 {
-            if tick==170 { m.assign_flight(i,None,"dock").unwrap(); }
+            if tick==170 { m.assign_flight(i,None,"dock",None).unwrap(); }
             m.advance(&json!({}));
             for d in &m.robots[i].drones {
                 assert_eq!(d.state, "flying");

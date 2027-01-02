@@ -29,7 +29,7 @@ export function gallerySight(rotation:number,m:RobotHardware){
       const eye=read(lens.vision),muzzle=read(lens.muzzle);
       const court=t.kind?{...clear,obstacles:[{kind:t.kind,x:-s.scrollX-(t.step||t.tunnel?0:.0425),
         y:-.52,w:t.tunnel?.55:t.step?1.02:.085,h:1.04,bottom:t.tunnel?.25:0,height:t.tunnel?.055:t.height}]}:clear;
-      const sight=plateSight(court,{eye,muzzle,forward:read(lens.visionForward,1),up:read(lens.visionUp,1)});
+      const sight=plateSight(court,{eye,muzzle,focalMm:lens.focalMm,forward:read(lens.visionForward,1),up:read(lens.visionUp,1)});
       for(let face=0;face<panels.length;face++){
         const point=read(panels[face].getWorldPosition(center));
         const normal=read(panels[face].getWorldDirection(axis),1);

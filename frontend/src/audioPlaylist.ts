@@ -73,13 +73,17 @@ export function ownDeaths(events:MatchEvent[],self:string|null,last:Map<string,n
   }
   return own;
 }
-// Keep spatial sounds from the field. Referee prompts belong to the occupied seat.
+// Public match announcements follow the scoreboard. Local controls still use seat audio.
 export function cockpitSound(e:MatchEvent,robot:Robot){
   switch(e.type){
     case 'shot':case 'hit':case 'impact':case 'collision':case 'explosion':
     case 'base_hit':case 'outpost_hit':case 'finish':return true;
-    case 'destroy':return e.robot===robot.id||e.killer===robot.id;
-    case 'assembly_start':case 'assembly_success':case 'assembly_first_core':case 'assembly_failed':
+    case 'destroy':case 'respawn':case 'assembly_success':case 'rune_start':case 'rune_activated':
+    case 'outpost_rebuilt':case 'outpost_destroyed':case 'base_armor_opened':case 'control_changed':
+    case 'radar_double':case 'dart_gate_open':case 'dart_launch':case 'dart_hit':
+    case 'yellow_card':case 'yellow_both':case 'red_card':case 'penalty_damage':case 'forfeit':
+    case 'launcher_installed':case 'drone_strike':case 'capture':return true;
+    case 'assembly_start':case 'assembly_first_core':case 'assembly_failed':
       return robot.role==='heavy'&&e.team===robot.team&&(!e.robot||e.robot===robot.id);
     default:return e.robot===robot.id;
   }
@@ -92,6 +96,7 @@ export function audibleEvents(events:MatchEvent[],previous?:Frame|null,frame?:Fr
   // The referee emits both a judged hit and a generic contact for the same projectile.
   // Keep the richer steel impact once, rather than adding a second dry tap over it.
   const sounds=events.filter(e=>{
+    if(frame&&e.time!=null&&frame.time-e.time>4)return false;
     if(e.type==='base_hit')return !ended;
     if(e.type==='outpost_hit'&&e.target_team)return !events.some(h=>h.type==='outpost_destroyed'&&
       h.tick===e.tick&&h.team===e.target_team);

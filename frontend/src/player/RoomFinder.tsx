@@ -1,4 +1,5 @@
 import {tr} from './options';
+import {difficultyName,type RoomDifficulty} from './aiDifficulty';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Transfer} from './Transfer';
 import {Orbit} from './Identity';
@@ -6,7 +7,7 @@ import {ArrowRight,Cloud,Network,Radio} from 'lucide-react';
 import {request} from './transport';
 import {offline,playerWindow} from '../mobile/device';
 
-type Room={ip:string;port:number;used:number;capacity:number;busy:boolean;dedicated:boolean;instance:string};
+type Room=RoomDifficulty&{ip:string;port:number;used:number;capacity:number;busy:boolean;dedicated:boolean;instance:string};
 type Listing={available:boolean;rooms:Room[]};
 type Check=Omit<Room,'ip'|'port'>&{game:string};
 type CloudRoom={enabled:boolean;directory?:boolean;online?:boolean;used?:number;capacity?:number;busy?:boolean;compatible?:boolean};
@@ -193,7 +194,7 @@ export function RoomFinder({discovery,parse,installed=false,onConnection}:{onCon
         return <button className="room-row" key={address+room.instance} onClick={()=>void enter(room)}
           disabled={!!checking||label==='已满'} aria-label={label+' '+address}>
           <span><strong>{room.dedicated?tr('专职主持','專職主持','Dedicated host','専用ホスト'):tr('玩家主持','玩家主持','Player host','プレイヤーホスト')}</strong><small>{address}</small></span>
-          <span>{room.capacity===6?'3V3 · ':room.capacity===10?'5V5 · ':''}{room.used} / {room.capacity} 人</span>
+          <span>{room.capacity===6?'3V3 · ':room.capacity===10?'5V5 · ':''}{room.used} / {room.capacity} 人{room.ai_difficulty&&' · AI '+difficultyName(room.ai_difficulty)}</span>
           <b>{checking==='http://'+address+'/'?'连接中':label}{label==='可加入'&&<ArrowRight size={17}/>}</b>
         </button>;
       })}

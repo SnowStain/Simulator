@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
 const THREE=require('three');
-const deps={three:THREE,'./pilotHud':require('../frontend/src/pilotHud.ts')};
+const deps={three:THREE,'./levelArt':require('../frontend/src/levelArt.ts'),'./pilotHud':require('../frontend/src/pilotHud.ts')};
 function load(name,append=''){
   const scope={exports:{},require:id=>deps[id]??require(id),performance};
   const source=fs.readFileSync(path.join(__dirname,'../frontend/src',name),'utf8');
@@ -15,8 +15,79 @@ for(const name of ['collisionFlashes','player/options','fieldOcclusion','terrain
 const {fieldRelief}=deps['./fieldOcclusion'];
 deps['./fieldGrain']=load('fieldGrain.ts');
 const {setFieldSurface}=load('fieldSurfaces.ts');
+deps['./vehicleLight']=load('vehicleLight.ts');
 const {fieldLighting}=load('courtLighting.tsx');
-const {hallCues,setHallCues}=deps['./hallCues'];
+const {hallCues,setHallCues,matchWhiteBalance}=deps['./hallCues'];
+
+for(const low of [false,true])test('vehicle LED transport follows the lit window and receiving body, low='+low,()=>{
+  const light=deps['./vehicleLight'].vehicleLight(low);
+  const batch=deps['./lightStrips'].stripBatch(24,{value:1},light.emit);
+  const v=(x,y,z)=>new THREE.Vector3(x,y,z),red=new THREE.Color(1,.03,.02),blue=new THREE.Color(.02,.16,1);
+  const roots=['red-3','blue-3','red-7'].map(id=>{
+    const m=new THREE.MeshStandardMaterial(),root=new THREE.Mesh(new THREE.BoxGeometry(),m);
+    const old=m.onBeforeCompile,release=light.bind(id,root);
+    const shader={...THREE.ShaderLib.standard,uniforms:{}};
+    m.onBeforeCompile(shader);
+    assert.ok(shader.fragmentShader.includes('RE_Direct(directLight'));
+    const u=shader.uniforms;
+    return {id,count:u.uNeighbourCount,data:u.uNeighbourLamps,dispose(){
+      release();assert.equal(m.onBeforeCompile,old);m.dispose();root.geometry.dispose();
+    }};
+  });
+  const [left,right,ally]=roots,pose=new THREE.Matrix4();
+  const fire=(id,c,sign=1)=>{
+    light.select(id);
+    batch.add(pose,v(0,.14,0),v(0,.20,0),v(0,0,.004*sign),c,.85);
+  };
+  const place=(lit=true,x=.6)=>{
+    light.reset();batch.commit();
+    light.pose(left.id,v(-.25,0,0),.25,lit);
+    light.pose(right.id,v(x,0,0),.25,true);
+    light.pose(ally.id,v(.6,0,.65),.24,true);
+  };
+  try{
+    place();fire(left.id,red);
+    assert.equal(left.count.value,0);assert.equal(right.count.value,1);assert.equal(ally.count.value,1);
+    assert.ok(ally.data.value[8]>ally.data.value[10]);
+    pose.makeTranslation(.42,0,0);fire(right.id,blue,-1);
+    assert.equal(left.count.value,1);assert.ok(left.data.value[10]>left.data.value[8]);
+    assert.equal(ally.count.value,2);
+    assert.ok(Math.abs(ally.data.value[12]-.42)<1e-5);
+    pose.identity();place(false);fire(left.id,red);
+    assert.equal(right.count.value,0);
+    place();fire(left.id,red,-1);assert.equal(right.count.value,0);
+    place(true,2);fire(left.id,red);assert.equal(right.count.value,0);
+    place();light.pose(ally.id,v(.29,0,0),.22,false);fire(left.id,red);
+    assert.equal(right.count.value,0);assert.equal(ally.count.value,1);
+    const heights=new Uint8Array(128*128);
+    const map=new THREE.DataTexture(heights,128,128,THREE.RedFormat);
+    try{
+      light.relief({map,scale:v(.5,2,.5)});
+      for(let z=0;z<128;z++)heights.fill(96,128*z+73,128*z+80);
+      place();fire(left.id,red);assert.equal(right.count.value,0);
+      heights.fill(96);place();fire(left.id,red);assert.equal(right.count.value,1);
+      heights.fill(0);place();
+      const panel=new THREE.MeshStandardMaterial({emissive:blue});
+      light.select(left.id);light.panel(pose.makeRotationY(Math.PI/2),panel);
+      assert.equal(right.count.value,1);assert.ok(right.data.value[4]>.99);
+      panel.dispose();
+      pose.identity();for(let j=0;j<22;j++)fire(left.id,red);
+      assert.equal(right.count.value,low?8:16);
+      light.reset();assert.equal(right.count.value,0);
+    }finally{map.dispose();}
+  }finally{for(const root of roots)root.dispose();batch.dispose();}
+});
+
+test('both venues keep match light across camera cuts, countdown, pauses and replay seeks',()=>{
+  for(const lens of [false,true]){
+    assert.equal(matchWhiteBalance('ready','countdown',lens),1);
+    assert.equal(matchWhiteBalance('running',undefined,lens),1);
+    assert.equal(matchWhiteBalance('finished',undefined,lens),0);
+    assert.equal(matchWhiteBalance(undefined,undefined,lens),0);
+    assert.equal(matchWhiteBalance('ready','self_check',lens),Number(lens));
+  }
+  assert.equal(matchWhiteBalance('ready',undefined,false),0);
+});
 
 test('walk-on, inspection and countdown use the announced clock and support reduced motion',()=>{
   const c=hallCues(),f={time:0,status:'ready',winner:null};
@@ -87,11 +158,36 @@ test('hall and both field shaders share cues without tinting local plate spill',
     assert.ok(src.includes('fwidth(vMapUv)')&&src.includes('if(closeUp>0.)'));
     assert.equal(lighting.cues.uDriverView.value,0);
     assert.ok(src.includes('if(uDriverView>0.)')&&wall.fragmentShader.includes('if(uDriverView>0.)'));
-    lighting.cues.uDriverView.value=1;
+    lighting.cues.uDriverView.value=matchWhiteBalance('running',undefined,false);
     assert.equal(floor.uniforms.uDriverView.value,1);
     assert.equal(wall.uniforms.uDriverView.value,1);
     assert.ok(src.indexOf('if(uFinalWash.w>0.')>0&&src.indexOf('if(uFinalWash.w>0.')<src.indexOf('vec3 spill='));
     mat.dispose();hall.dispose();
+  }
+  grain.dispose();relief.map.dispose();
+});
+
+test('control stripes only modify the RMUL mat pigment before illumination and contact shadows',()=>{
+  const relief=fieldRelief(new THREE.Group(),12,8),grain=new THREE.Texture();
+  const markings={bounds:[new THREE.Vector4(0,.01,0,1.5)],colors:[new THREE.Color('#77e8a0')]};
+  for(const low of [true,false]){
+    const lighting=fieldLighting(6,low);
+    for(const [league,kind] of [[true,'rubber'],[true,'aggregate'],[false,'rubber']]){
+      const m=new THREE.MeshStandardMaterial();
+      lighting.bind(m,{relief,grain,stepFloor:true,league,markings},kind);
+      const shader={...THREE.ShaderLib.standard,uniforms:{}};
+      m.onBeforeCompile(shader);
+      const src=shader.fragmentShader;
+      assert.equal(shader.uniforms.uControlPaint?.value,league&&kind==='rubber'?markings.colors:undefined);
+      assert.ok(!src.includes('uZoneColor')&&!src.includes('ZONE_LIGHTS'));
+      if(shader.uniforms.uControlPaint){
+        assert.equal(shader.uniforms.uControlBounds.value,markings.bounds);
+        const i=src.indexOf('paint=mix(paint,uControlPaint[j]');
+        assert.ok(i>0&&i<src.indexOf('diffuseColor.rgb=paint'));
+        assert.ok(src.lastIndexOf('uControlPaint')<src.indexOf('vec3 spill='));
+      }
+      m.dispose();
+    }
   }
   grain.dispose();relief.map.dispose();
 });
@@ -105,6 +201,12 @@ test('only the detailed RMUL path reads the live display, both use its field bak
       lighting.bind(mat,{relief,grain,stepFloor:true,league},'rubber');
       const shader={...THREE.ShaderLib.standard,uniforms:{}};
       mat.onBeforeCompile(shader);
+      assert.equal(shader.uniforms.uDriverView,lighting.cues.uDriverView);
+      for(const onboard of [true,false]){
+        lighting.cues.uDriverView.value=matchWhiteBalance('running',undefined,onboard);
+        assert.equal(shader.uniforms.uDriverView.value,1);
+      }
+      assert.ok(shader.fragmentShader.includes('energy*uLightState[i].rgb+plateEnergy'));
       assert.equal(shader.fragmentShader.includes('texture2D(aoMap,vAoMapUv)'),league);
       assert.equal(shader.vertexShader.includes('vLeagueGloss=leagueGloss'),league&&!low);
       assert.equal(shader.uniforms.uLeagueScreen,league&&!low?lighting.screen.map:undefined);
@@ -113,6 +215,42 @@ test('only the detailed RMUL path reads the live display, both use its field bak
     }
   }
   grain.dispose();aoMap.dispose();relief.map.dispose();
+});
+
+test('RMUL and RMUC use the same live key, fill and sky without sharing the shadow frustum',()=>{
+  let tick;
+  const scene=new THREE.Scene();
+  deps.react={useMemo:fn=>fn(),useLayoutEffect:()=>{},useRef:current=>({current})};
+  deps['@react-three/fiber']={useThree:()=>({scene}),useFrame:fn=>{tick=fn;}};
+  try{
+    const {CourtLighting}=load('courtLighting.tsx','\nconst window={matchMedia:()=>({matches:false})};');
+    for(const league of [true,false]){
+      const cues=hallCues(),frame={status:'running',time:4,winner:null,reason:null};
+      const rig=CourtLighting({league,season:'2027',feed:{current:{frame}},cues});
+      const [sky,key,fill]=rig.props.children;
+      const ambient=sky.props.ref.current=new THREE.HemisphereLight();
+      const main=key.props.ref.current=new THREE.DirectionalLight();
+      const secondary=fill.props.ref.current=new THREE.DirectionalLight();
+      assert.equal(key.props['shadow-camera-right'],league?8:16);
+      for(const onboard of [false,true,false]){
+        cues.uDriverView.value=matchWhiteBalance(frame.status,undefined,onboard);
+        tick();
+        assert.equal(main.intensity,4.05);
+        assert.deepEqual(main.color.toArray(),[.99,1,1]);
+        assert.equal(secondary.intensity,.43);
+        assert.deepEqual(secondary.color.toArray(),[.84,.9,1]);
+        assert.equal(ambient.color.getHex(),0xf8faff);
+        assert.equal(ambient.groundColor.getHex(),0xafb0b8);
+      }
+      frame.status='finished';frame.reason='stopped';
+      cues.uDriverView.value=matchWhiteBalance(frame.status,undefined,false);
+      tick();
+      assert.equal(main.intensity,league?3.55*.94:3.55);
+    }
+  }finally{
+    delete deps.react;
+    delete deps['@react-three/fiber'];
+  }
 });
 
 test('an overheated speed module can render successive frames near the driver',()=>{
@@ -126,7 +264,7 @@ test('an overheated speed module can render successive frames near the driver',(
   const window=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({emissive:0x00ffff}));
   window.geometry.computeBoundingBox();
   const display={value:1},sensor={windows:[window],display,detectorGrid:()=>({grid:new THREE.Vector4(0,0,3,3),pitch:1})};
-  const lighting={capacity:1,windows:new Map([['sensor',sensor]]),strips:new Map(),plates:new Map(),cues:hallCues(),update(){}};
+  const lighting={capacity:1,vehicles:deps['./vehicleLight'].vehicleLight(false),windows:new Map([['sensor',sensor]]),strips:new Map(),plates:new Map(),cues:hallCues(),update(){}};
   try{
     const layer=ArmourHalos({lighting,feed:{current:{frame:{robots:[]}}}});
     const {geometry:geo,material:halo}=layer.props.object;
@@ -135,7 +273,7 @@ test('an overheated speed module can render successive frames near the driver',(
     assert.ok(halo.fragmentShader.includes('uDriverView'));
     for(const level of [1,2,2,1,0]){
       display.value=level;
-      tick();scene.onBeforeRender();
+      tick();scene.onBeforeRender({shadowMap:{autoUpdate:false,needsUpdate:level===1}});
       assert.equal(geo.instanceCount,level?2:0);
       if(!level)continue;
       const stream=geo.getAttribute('startPoint').data;
@@ -250,6 +388,38 @@ test('STEP print stays on its own floor and receives light in both effect modes'
   relief.map.dispose();grain.dispose();
 });
 
+test('UC floor paint rolls off before bloom without dimming unprinted rubber or the league mat',()=>{
+  const relief=fieldRelief(new THREE.Group(),28,15),grain=new THREE.Texture();
+  for(const low of [true,false]){
+    const lighting=fieldLighting(1,low);
+    for(const [name,league,printed] of [
+      ['MeasuredField',false,true],['MeasuredField',true,false],['MeasuredKerb',false,false],
+      ['RedFieldPaint',false,true],['BlueFieldPaint',false,true],['WhiteFieldPaint',false,true],
+      ['WarningAmber',false,true],['PadEnamel_red',false,true],['PadEnamel_blue',false,true]
+    ]){
+      const m=new THREE.MeshStandardMaterial({name}),kind=setFieldSurface(m);
+      assert.ok(kind);
+      lighting.bind(m,{relief,grain,stepFloor:true,league},kind);
+      const shader={...THREE.ShaderLib.standard,uniforms:{}};
+      m.onBeforeCompile(shader);
+      const s=shader.fragmentShader,roll=s.indexOf('float paintPeak=');
+      assert.equal(roll>=0,printed);
+      if(printed){
+        assert.ok(s.indexOf('outgoingLight+=spill')<s.indexOf('#include <tonemapping_fragment>'));
+        assert.ok(s.indexOf('#include <tonemapping_fragment>')<roll&&roll<s.indexOf('#include <colorspace_fragment>'));
+        assert.ok(s.includes('(.58+excess/(1.+5.*excess))/paintPeak'));
+        assert.equal(s.includes('bool fieldInk=max(diffuseColor.r,diffuseColor.b)>.5;'),name==='MeasuredField');
+        assert.equal(s.includes('if(fieldInk)\n{'),name==='MeasuredField');
+      }
+      m.dispose();
+    }
+  }
+  // Even the asymptote rounds below the most sensitive coloured LED knee.
+  const peak=new THREE.Color().setScalar(.58+1/5).convertLinearToSRGB().r;
+  assert.ok(Math.ceil(peak*255)/255<.906);
+  grain.dispose();relief.map.dispose();
+});
+
 test('pigment and relief keep the same real-world grain size across effect presets',()=>{
   const relief=fieldRelief(new THREE.Group(),4,2),grain=new THREE.Texture(),normal=new THREE.Texture();
   for(const [name,tiles] of [['MeasuredField',1.08],['MeasuredKerb',1.38],['MeasuredSide',1.38],['Step27_Powder',1.44]]){
@@ -330,19 +500,21 @@ test('the measured field shades the floor and paint together and scatters highli
   relief.map.dispose();grain.dispose();
 });
 
-test('low effects retain contact and team spill with no per-lamp uniforms or dynamic PCF',()=>{
+test('low effects keep separate FI02 and plate emitters without dynamic PCF or specular rays',()=>{
   const lighting=fieldLighting(2,true);
   const m=new THREE.MeshStandardMaterial();
   const relief=fieldRelief(new THREE.Group(),4,2),grain=new THREE.Texture();
   lighting.bind(m,{relief,grain},'rubber');
   const shader={...THREE.ShaderLib.standard,uniforms:{}};
   m.onBeforeCompile(shader);
-  const {uGroundCount,uGroundCentre,uGroundPower}=shader.uniforms;
-  for(const key of ['uWheelPair','uReaderOffset','uPlate','uReader','uMobileShadow'])assert.ok(!(key in shader.uniforms));
+  const {uGroundCount,uGroundCentre,uReader,uPlate,uLightState}=shader.uniforms;
+  for(const key of ['uWheelPair','uReaderOffset','uPlate','uReader','uTreadY'])assert.ok(key in shader.uniforms);
+  assert.ok(!shader.uniforms.uMobileShadow&&!shader.uniforms.uGroundPower);
   assert.ok(!shader.fragmentShader.includes('lightPath('));
   assert.ok(!shader.fragmentShader.includes('#include <lights_fragment_begin>'));
   assert.equal(shader.fragmentShader.split('textureLod(uRelief').length-1,1);
-  assert.ok(shader.fragmentShader.includes('outgoingLight=outgoingLight*(1.-.84*shadow)+spill'));
+  assert.ok(!shader.fragmentShader.includes('vec3 reflected=reflect'));
+  assert.ok(shader.fragmentShader.includes('energy*uLightState[i].rgb+plateEnergy'));
   const robot={id:'blue-3',team:'blue',role:'infantry',x:2,y:1,z:0,radius:.35,alive:true,grounded:true};
   const feed={paused:true,frame:{time:0,court:{width:4,height:2,terrain:[]},robots:[robot]}};
   const lamp=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({emissive:0x0000ff}));
@@ -351,18 +523,60 @@ test('low effects retain contact and team spill with no per-lamp uniforms or dyn
   lighting.update(feed);
   assert.equal(uGroundCount.value,1);
   assert.equal(uGroundCentre.value[0].w,-.35);
-  assert.equal(uGroundPower.value[0],1);
+  assert.equal(uReader.value[0].w,1);
+  assert.ok(uPlate.value[0].w>0);
+  assert.ok(uLightState.value[0].z>0);
   lighting.strips.set(robot.id,{mask:{value:1}});
   lighting.update(feed);
-  assert.equal(uGroundPower.value[0],Math.fround(.62));
+  assert.equal(uPlate.value[0].w,0);
+  assert.equal(uReader.value[0].w,1);
   robot.alive=false;
   lighting.update(feed);
   assert.equal(uGroundCount.value,1);
-  assert.equal(uGroundPower.value[0],0);
+  assert.equal(uReader.value[0].w,0);
+  assert.equal(uLightState.value[0].z,0);
   robot.grounded=false;
   lighting.update(feed);
   assert.equal(uGroundCount.value,0);
   relief.map.dispose();grain.dispose();lamp.geometry.dispose();lamp.material.dispose();m.dispose();
+});
+
+test('cached cast shadows follow the displayed chassis without advancing the depth baseline',()=>{
+  const lighting=fieldLighting(2,false),m=new THREE.MeshStandardMaterial();
+  const relief=fieldRelief(new THREE.Group(),32,16),grain=new THREE.Texture();
+  lighting.bind(m,{relief,grain},'rubber');
+  const shader={...THREE.ShaderLib.standard,uniforms:{}};
+  m.onBeforeCompile(shader);
+  const {uCasterMotion,uCasterMoving}=shader.uniforms;
+  const a=new THREE.Group(),b=new THREE.Group();
+  const robots=[a,b].map((body,i)=>{
+    const id='red-'+i;
+    lighting.casters.set(id,body);
+    return {id,team:'red',role:'infantry',x:16,y:8,z:0,radius:.35,alive:true,grounded:true};
+  });
+  const feed={paused:false,speed:1,replay:true,generation:'one',frame:{time:0,court:{width:32,height:16,terrain:[]},robots}};
+  const near=(i,n)=>assert(Math.abs(uCasterMotion.value[i]-n)<1e-6);
+  lighting.update(feed,true);
+  assert.equal(uCasterMoving.value,false);
+  for(let k=1;k<=3;k++){
+    a.position.set(.015*k,0,-.012*k);
+    a.rotation.y=.04*k;
+    lighting.update(feed,false);
+    assert.equal(uCasterMoving.value,true);
+    near(0,-.015*k);near(1,.012*k);near(2,Math.cos(.04*k)-1);near(3,Math.sin(.04*k));
+    near(4,0);near(5,0);
+  }
+  lighting.update(feed,true);
+  assert.equal(uCasterMoving.value,false);near(0,0);
+  a.position.y=.23;lighting.update(feed,false);near(0,.045);near(1,-.12);
+  a.position.x+=2;lighting.update(feed,false);
+  assert.equal(uCasterMoving.value,false);
+  robots[0].grounded=false;b.position.x=.05;lighting.update(feed,false);
+  assert.equal(uCasterMoving.value,false);
+  lighting.update(feed,true);
+  b.position.x=.1;feed.generation='two';lighting.update(feed,false);
+  assert.equal(uCasterMoving.value,false);
+  relief.map.dispose();grain.dispose();m.dispose();
 });
 
 test('desktop ground light grid preserves overlaps, edge cells and compacted chassis indices',()=>{
@@ -507,11 +721,21 @@ test('FI02 lenses drive local halos and floor reflection, including offsets and 
   }
   assert.equal(update(),1);
   assert.equal(lens.material.emissiveIntensity,plate.emissiveIntensity);
+  const irradiance=()=>shader.uniforms.uLightState.value[0].z*uReader.value[0].w;
+  const full=irradiance();
+  assert.ok(full>0);
   assert.ok(Math.abs(uReader.value[0].z-.1)<1e-6);
-  assert.ok(Math.abs(uReader.value[0].y+1)<1e-6);
+  function rotation(){
+    const a=uReader.value[0],b=uReaderOffset.value[0];
+    return new THREE.Quaternion(a.x,a.y,b.z,b.w);
+  }
+  assert.ok(rotation().angleTo(mount.quaternion)<1e-6);
+  mount.rotation.set(.38,0,Math.PI/2);root.updateMatrixWorld();update();
+  assert.ok(rotation().angleTo(mount.quaternion)<1e-6);
   assert.ok(Math.abs(uReaderOffset.value[0].x+.11)<1e-6);
   r.last_raw_zones=['blue_base'];
   assert.equal(update(),.24);
+  assert.ok(Math.abs(irradiance()/full-.24)<1e-6,'card pulse applied exactly once');
   assert.equal(lens.material.emissiveIntensity,plate.emissiveIntensity*.24);
   assert.equal(update(),.24);
   r.alive=false;assert.equal(update(),0);assert.equal(lens.material.emissiveIntensity,0);
@@ -521,6 +745,36 @@ test('FI02 lenses drive local halos and floor reflection, including offsets and 
   root.visible=false;assert.equal(update(),0);
   root.visible=true;r.role='aerial';assert.equal(update(),0);
   relief.map.dispose();grain.dispose();floor.dispose();lens.geometry.dispose();lens.material.dispose();plate.dispose();
+});
+
+test('adjacent red and blue emitters retain independent positions, masks and tyre heights',()=>{
+  const relief=fieldRelief(new THREE.Group(),4,2),grain=new THREE.Texture();
+  const robots=['red','blue'].map((team,k)=>({id:team+'-3',team,slot:3,role:'infantry',x:1.6+.8*k,y:1,z:0,radius:.35,alive:true,grounded:true}));
+  const feed={paused:true,frame:{time:0,court:{width:4,height:2,terrain:[]},robots,robot_models:{3:{wheel_radius_m:.075}}}};
+  for(const low of [true,false]){
+    const lighting=fieldLighting(2,low),floor=new THREE.MeshStandardMaterial();
+    lighting.bind(floor,{relief,grain},'rubber');
+    const shader={...THREE.ShaderLib.standard,uniforms:{}};
+    floor.onBeforeCompile(shader);
+    const {uStripHalf,uPlateRGB,uTreadY}=shader.uniforms;
+    const mounts=robots.map((r,i)=>{
+      const plate=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({emissive:i?0x0000ff:0xff0000}));
+      plate.position.set(r.x-2,.15,0);plate.rotation.y=i?Math.PI/2:0;plate.updateMatrixWorld();
+      const wheel=new THREE.Group();wheel.position.set(r.x-2,.075+i*.12,0);wheel.updateMatrixWorld();
+      lighting.axles.set(r.id,[wheel]);lighting.plates.set(r.id,[plate]);
+      lighting.strips.set(r.id,{mask:{value:0},centres:[{mesh:plate,point:new THREE.Vector3(),left:new THREE.Vector3(0,0,.065)}]});
+      return plate;
+    });
+    lighting.update(feed);
+    assert.ok(Math.abs(uStripHalf.value[0].y-.065)<1e-6&&Math.abs(uStripHalf.value[2].x-.065)<1e-6);
+    assert.equal(uTreadY.value[0].x,0);assert.ok(Math.abs(uTreadY.value[1].x-.12)<1e-6);
+    assert.equal(uPlateRGB.value[0].x,0xff0000);assert.equal(uPlateRGB.value[1].x,0x0000ff);
+    lighting.strips.get(robots[0].id).mask.value=1;lighting.update(feed);
+    assert.equal(uPlateRGB.value[0].x,0);assert.equal(uPlateRGB.value[1].x,0x0000ff);
+    for(const m of mounts){m.geometry.dispose();m.material.dispose();}
+    floor.dispose();
+  }
+  relief.map.dispose();grain.dispose();
 });
 
 test('the 17 mm tracer emits only the moving projectile with no chassis-space glow',()=>{

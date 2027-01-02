@@ -783,6 +783,81 @@ fn safety_stop_deadline_and_air_red_card_stop_the_entire_fleet() {
 }
 
 #[test]
+fn drone_airspace_brakes_at_both_stations_enemy_supply_and_sidelines() {
+    for (start, direction, stop) in [
+        ([18., 2., 2.2], 1., 24.49),
+        ([9., 0.8, 2.2], -1., 2.3),
+        ([19., 14.2, 2.2], 1., 25.7),
+        ([20., 10., 2.2], 1., 28.),
+        ([8., 13., 2.2], -1., 0.), // own supply is open
+    ] {
+        let mut m = Engine::new_with_lineups(42, 60., "rmuc2027",
+            Some(["red","blue"].map(|team| (team.to_string(),vec![crate::Deployment {slot:6,model:2761}])).into())).unwrap();
+        let i = robot(&m,"red-6");
+        let d = &mut m.robots[i].drones[0];
+        d.state = "flying".into();
+        [d.x,d.y,d.z] = start;
+        d.land_at = 40.;
+        m.physics.as_mut().unwrap().place_drone(i,0,start,[0.;3]);
+        let cmd = json!({"red":{"6":{"drones":{"1":{"move":[direction,0.,0.]}}}}});
+        for _ in 0..180 {
+            m.advance(&cmd);
+            assert!(!m.robots[i].red_card, "{start:?} {:?}", m.events);
+        }
+        let d = &m.robots[i].drones[0];
+        assert!((0.07..0.55).contains(&((stop-d.x)*direction)), "{start:?} {} {} {}", d.x,d.y,d.z);
+    }
+}
+
+#[test]
+fn drone_routes_past_both_rune_faces() {
+    for side in [-1.,1.] {
+        let mut m = Engine::new_with_lineups(42, 60., "rmuc2027",
+            Some(["red","blue"].map(|team| (team.to_string(),vec![crate::Deployment {slot:6,model:2761}])).into())).unwrap();
+        let i = robot(&m,"red-6");
+        let rune = &m.court.rune;
+        let (x,y) = (n(rune,"x"),n(rune,"y"));
+        let (s,c) = n(rune,"axis_yaw").sin_cos();
+        let start = [x-4.*side*c,y-4.*side*s,2.2];
+        let goal = [x+4.*side*c,y+4.*side*s,2.2];
+        let d = &mut m.robots[i].drones[0];
+        d.state = "flying".into();
+        [d.x,d.y,d.z] = start;
+        d.land_at = 40.;
+        m.physics.as_mut().unwrap().place_drone(i,0,start,[0.;3]);
+        let cmd = json!({"red":{"6":{"drones":{"1":{"goto":goal}}}}});
+        for tick in 0..220 {
+            m.advance(&cmd);
+            let d = &m.robots[i].drones[0];
+            let axial = (d.x-x)*c+(d.y-y)*s;
+            let lateral = (d.y-y)*c-(d.x-x)*s;
+            assert!(axial.abs()>0.60 || lateral.abs()>0.98, "{tick} {axial} {lateral}");
+        }
+        let d = &m.robots[i].drones[0];
+        assert!((d.x-goal[0]).hypot(d.y-goal[1])<0.2, "{side} {} {}",d.x,d.y);
+    }
+}
+
+#[test]
+fn drone_guard_over_sideline_or_inside_dart_station_is_a_red_card() {
+    for (id, x, y, rule) in [
+        ("blue-6", 0.01, 5., "R51"),
+        ("red-6", 27.99, 5., "R51"),
+        ("blue-6", 1., 1., "R67"),
+        ("red-6", 27., 14., "R67"),
+        ("blue-6", 2., 13., "R61"),
+    ] {
+        let mut m = court();
+        let i = robot(&m,id);
+        m.robots[i].drones[0].state = "flying".into();
+        m.physics.as_mut().unwrap().place_drone(i,0,[x,y,2.2],[0.;3]);
+        m.advance(&json!({}));
+        assert!(m.robots[i].red_card, "{id} {rule} {x} {y}");
+        assert!(m.events.iter().any(|e| e["reason"]==rule), "{:?}",m.events);
+    }
+}
+
+#[test]
 fn drone_guard_touching_an_enemy_supply_prism_is_a_red_card() {
     let mut m = court();
     let i = robot(&m,"red-6");
