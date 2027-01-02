@@ -17,6 +17,54 @@ fn player_held_trigger_stops_before_overheat_and_resumes() {
     assert!(m.robots[i].ammo < 50);
 }
 
+#[test]
+fn player_strafe_brakes_the_old_course_without_snapping_or_losing_thrust() {
+    for (model, side, legacy) in [(2733, -1., true), (2733, -1., false), (2734, 1., false), (2738, -1., false)] {
+        let squad = vec![Deployment { slot: 4, model }];
+        let teams = [("red".into(), squad.clone()), ("blue".into(), squad)].into();
+        let mut m = Engine::new_with_terrain(42, 420., "rmuc2027", Some(teams), None, true).unwrap();
+        m.court.terrain.clear();
+        m.court.obstacles.clear();
+        m.court.floor_slope_deg = 0.;
+        m.apply_training_scenario(&json!({"robots":{"red-4":{"x":6.,"y":6.,"heading":0.}}})).unwrap();
+        m.advance(&json!({"player_drive":true,"player_field":true,
+            "red":{"4":{"profile":{"chassis":"power","weapon":"cooling"}}}}));
+        for _ in 0..32 {
+            m.advance(&json!({"red":{"4":{"heading":0.,"move":[0,0]}}}));
+        }
+        let drive = |x: f64, y: f64| {
+            let mut action = json!({"heading":0.,"aim":0.,"power":60.,"move":[x,y]});
+            if !legacy { action["direction_brake"] = json!(true); }
+            json!({"red":{"4":action}})
+        };
+        for _ in 0..40 {
+            m.advance(&drive(1., 0.));
+            if m.robots[0].vx >= 2. { break; }
+        }
+        let r = &m.robots[0];
+        assert!((2.0..2.1).contains(&r.vx));
+        let start = r.x;
+        for tick in 1..=20 {
+            m.advance(&drive(0., side));
+            let r = &m.robots[0];
+            if tick == 1 { assert!(r.vx > 1. && r.vy * side > 0.); }
+            if !legacy {
+                let drift = r.x - start;
+                assert!((0.0..0.5).contains(&drift), "{model} tick {tick}: drift {drift} m");
+            }
+            assert!(r.powered && r.motor_power_w <= 60.01, "{model}: {} W", r.motor_power_w);
+        }
+        let r = &m.robots[0];
+        let drift = r.x - start;
+        println!("{model} legacy={legacy} drift {drift:.3} m, vx {:.3}, vy {:.3}", r.vx, r.vy);
+        if legacy {
+            assert!((1.6..1.8).contains(&drift), "old replay changed: {drift}");
+        } else {
+            assert!(r.vx.abs() < 0.05 && r.vy * side > 1.);
+        }
+    }
+}
+
 fn rolling_balance(power: f64) -> Engine {
     let squad = vec![Deployment { slot: 4, model: 305 }];
     let lineups = [("red".into(), squad.clone()), ("blue".into(), squad)].into();

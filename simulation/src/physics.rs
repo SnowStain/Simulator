@@ -140,7 +140,7 @@ impl HeavyFollow {
 // Resolve throttle and braking in the requested world direction. Negative
 // work on the previous course cannot pay for new acceleration, and a turn
 // must not weaken the brakes used to shed lateral or reverse velocity.
-fn heavy_traction(
+fn directional_traction(
     d: &Value, mass: f64, desired: Vector<f64>, planar: Vector<f64>,
     grip: f64, authority: f64, watts: f64,
 ) -> (Vector<f64>, f64) {
@@ -2576,7 +2576,17 @@ impl PhysicsWorld {
                 / v.max(0.55))
             .min(n(d, "motor_force_max_n"))
             .min(grip);
-            if magnitude > available && magnitude > 0.0 {
+            // New pilot inputs opt in so archived matches and AI keep their original controller.
+            // Brake the old course independently of the power needed to accelerate on the new one.
+            if self.season == 2027 && a.rpc["direction_brake"] == true && commanded && !disabled
+                && matches!(r.role.as_str(), "infantry" | "sentry") && !legged
+                && a.yaw_rate.is_none() && a.climb == 0. && dog_step.is_none()
+                // Keep straight-line acceleration unchanged below 1 cm/s of lateral motion.
+                && (planar.dot(&desired) < 0. || planar.cross(&desired).norm() > 0.01 * desired.norm())
+            {
+                drive = directional_traction(d, r.mass_kg, desired, planar, grip, 1.,
+                    (motor_budget - 3.).max(0.)).0;
+            } else if magnitude > available && magnitude > 0.0 {
                 drive *= available / magnitude;
             }
             // Turning costs forward speed: the wheels that generate the yaw couple also have to carry
@@ -2825,7 +2835,7 @@ impl PhysicsWorld {
                 load = 3. + (yaw * angular.z).abs() / 0.75;
                 if commanded {
                     let cost = 1. + turn_cost * angular.z.abs().min(12.);
-                    let (traction, draw) = heavy_traction(d, r.mass_kg, desired, planar,
+                    let (traction, draw) = directional_traction(d, r.mass_kg, desired, planar,
                         grip, swerve_yaw_factor / cost, (budget - load).max(0.));
                     drive = traction;
                     load += draw;

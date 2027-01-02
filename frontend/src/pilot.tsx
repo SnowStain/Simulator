@@ -101,13 +101,13 @@ const CHASSIS_KEYS=['KeyW','KeyA','KeyS','KeyD','KeyC','ShiftLeft','ShiftRight']
 const assemblyDriveKey=(code:string)=>code==='KeyQ'||CHASSIS_KEYS.includes(code)||code==='ArrowLeft'||code==='ArrowRight';
 const HELD_KEYS=['Space','KeyF','KeyI','KeyJ','KeyX',...CHASSIS_KEYS,'ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
 
-export type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;track_launcher?:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;heavy_follow?:true;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;remove_launcher?:boolean;pick_unit?:boolean;return_unit?:number;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;assist_face?:number;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
+export type PilotAction={move:[number,number];aim:number;pitch:number;fire:boolean;track_launcher?:boolean;brake?:boolean;power?:number;yaw_rate?:number;yaw_boost?:number;heading?:number;heavy_follow?:true;direction_brake?:true;leg_height?:number;jump?:number;climb?:number;rune_start?:boolean;rune_target?:RuneLock&{last_shot_time?:number};buy_ammo?:{remote:boolean;amount?:number};remote_heal?:boolean;revive?:boolean;install_launcher?:boolean;remove_launcher?:boolean;pick_unit?:boolean;return_unit?:number;assembly?:number;assembly_insert?:boolean;assembly_lift?:boolean;assembly_flip?:boolean;assembly_rotate?:number;assembly_confirm?:boolean;assembly_extract?:boolean;assembly_cancel?:boolean;assist_face?:number;aim_point?:[number,number,number];posture?:Posture;posture_enhanced?:boolean;confirm_revive?:boolean};
 const wrap=(a:number)=>((a%(Math.PI*2))+Math.PI*2)%(Math.PI*2);
 const pct=(value:number,max:number)=>`${Math.max(0,Math.min(1,max>0?value/max:0))*100}%`;
 
 // Only identical steering levels may be coalesced. Explicit orders, assist,
 // transformations and every change of trigger state stay in the ordered lane.
-const LEVEL_FIELDS=new Set(['move','aim','pitch','fire','track_launcher','yaw_rate','power','brake','heading','heavy_follow','yaw_boost','leg_height']);
+const LEVEL_FIELDS=new Set(['move','aim','pitch','fire','track_launcher','yaw_rate','power','brake','heading','heavy_follow','direction_brake','yaw_boost','leg_height']);
 function steeringCadence(){
   let previous='',last=0,refreshing=false,revision=0;
   return (action:PilotAction,assist:string|undefined,edge:boolean,now:number)=>{
@@ -143,10 +143,7 @@ function command(yaw:number,pitch:number,keys:Set<string>,spin=0,options:{stick?
     const length=options.stick?Math.max(1,Math.hypot(dx,dy)):Math.hypot(dx,dy);
     mx=dx/length;my=dy/length;
   }
-  // Releasing the throttle sends a zero move on purpose: powered motors then hold the chassis and
-  // brake at the model's brake force, which stops it in a fraction of the time that driving
-  // backwards against the motion would (that route is limited by motor power and even overshoots
-  // into reverse), and it cannot creep backwards once the robot has stopped.
+  // A zero move engages the powered holding brake without commanding reverse motion.
   const driving=!!forward||!!strafe;
   const action:PilotAction={move:[mx,my],aim:wrap(yaw),pitch:Math.min(PITCH_MAX,Math.max(options.minPitch??PITCH_MIN,pitch)),fire:options.fire};
   // Use the same absolute world bearing as the gimbal even at rest. A yaw
@@ -157,6 +154,7 @@ function command(yaw:number,pitch:number,keys:Set<string>,spin=0,options:{stick?
     // AI and a parked arm can also command an absolute heading. Record the
     // pilot's choice explicitly so replay and offline physics agree.
     if(options.heavyFollow)action.heavy_follow=true;
+    else if(driving&&!options.twoWheels)action.direction_brake=true;
     // Two-wheel robots cannot strafe. Turn only for the lateral component
     // and drive S in reverse; never pick the opposite nose from a stale pose.
     if(options.twoWheels&&strafe){

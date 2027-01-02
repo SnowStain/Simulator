@@ -101,6 +101,15 @@ test('empty coalesced input falls back to the event, pitch stops are applied in 
   assert.equal(aim.pitch,.78-10*PITCH_SENSITIVITY);
 });
 
+test('direction braking is recorded for normal wheel drive only',()=>{
+  assert.equal(input(['KeyD']).direction_brake,true);
+  assert.equal(input().direction_brake,undefined);
+  assert.equal(input(['KeyW'],4).direction_brake,undefined);
+  const drive=options=>command(0,0,new Set(),0,{stick:[1,0],fire:false,boost:false,limit:60,...options});
+  assert.equal(drive({}).direction_brake,true);
+  assert.equal(drive({twoWheels:true}).direction_brake,undefined);
+  assert.equal(drive({heavyFollow:true}).direction_brake,undefined);
+});
 test('follow the gimbal at rest, turning, strafing and in reverse; spin and coast remain independent',()=>{
   for(const yaw of [0,Math.PI/2,-Math.PI/2,Math.PI*2+0.01,Math.PI*2-0.01]){
     for(const key of ['KeyW','KeyA','KeyS','KeyD']){
